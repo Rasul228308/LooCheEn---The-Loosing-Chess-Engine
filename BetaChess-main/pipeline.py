@@ -1,0 +1,310 @@
+#!/usr/bin/env python
+
+import json
+import os
+import pickle
+import random
+import shutil
+import signal
+import sys
+import time
+
+import numpy as np
+import torch
+import torch.multiprocessing as mp
+
+from beta_chess import (
+    CHECKPOINT_PREFIX,
+    ChessNet,
+    create_beta_net,
+    load_model_checkpoint,
+    save_model_checkpoint,
+    train,
+)
+from evaluation import append_promotion_log, evaluate_candidate_checkpoints
+from MCTS import MCTS_self_play
+
+NUM_PROCESSES_MCTS = 4
+NUM_ITERATIONS = 20
+MAX_CURRENT_ITERATION_POSITIONS = 100000
+EVALUATION_ENABLED = False
+EVALUATION_NUM_GAMES = 20
+EVALUATION_NUM_READS = 128
+EVALUATION_MAX_FULLMOVES = 120
+PROMOTION_SCORE = 0.55
+PROMOTION_LOG = "promotion_history.jsonl"
+
+
+def load_settings():
+    global NUM_PROCESSES_MCTS, NUM_ITERATIONS, MAX_CURRENT_ITERATION_POSITIONS
+    global EVALUATION_ENABLED, EVALUATION_NUM_GAMES, EVALUATION_NUM_READS
+    global EVALUATION_MAX_FULLMOVES, PROMOTION_SCORE, PROMOTION_LOG
+    with open("settings.json") as f:
+        settings = json.load(f)
+    NUM_PROCESSES_MCTS = int(settings["general"]["num_processes"])
+    NUM_ITERATIONS = int(settings["general"]["num_iterations"])
+    MAX_CURRENT_ITERATION_POSITIONS = int(
+        settings.get("training", {}).get(
+            "max_current_iteration_positions", MAX_CURRENT_ITERATION_POSITIONS
+        )
+    )
+    eval_settings = settings.get("evaluation", {})
+    EVALUATION_ENABLED = bool(eval_settings.get("enabled", EVALUATION_ENABLED))
+    EVALUATION_NUM_GAMES = int(eval_settings.get("num_games", EVALUATION_NUM_GAMES))
+    EVALUATION_NUM_READS = int(eval_settings.get("num_reads", EVALUATION_NUM_READS))
+    EVALUATION_MAX_FULLMOVES = int(
+        eval_settings.get("max_fullmoves", EVALUATION_MAX_FULLMOVES)
+    )
+    PROMOTION_SCORE = float(eval_settings.get("promotion_score", PROMOTION_SCORE))
+    PROMOTION_LOG = str(eval_settings.get("promotion_log", PROMOTION_LOG))
+
+    print("Loaded pipeline settings")
+    print(f"NUM_PROCESSES_MCTS: {NUM_PROCESSES_MCTS}")
+    print(f"NUM_ITERATIONS: {NUM_ITERATIONS}")
+    print(f"MAX_CURRENT_ITERATION_POSITIONS: {MAX_CURRENT_ITERATION_POSITIONS}")
+    print(f"EVALUATION_ENABLED: {EVALUATION_ENABLED}")
+    print(f"EVALUATION_NUM_GAMES: {EVALUATION_NUM_GAMES}")
+    print(f"EVALUATION_NUM_READS: {EVALUATION_NUM_READS}")
+    print(f"EVALUATION_MAX_FULLMOVES: {EVALUATION_MAX_FULLMOVES}")
+    print(f"PROMOTION_SCORE: {PROMOTION_SCORE}")
+
+
+def get_best_available_device():
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+DEVICE = get_best_available_device()
+
+
+def checkpoint_path(iteration):
+    return os.path.join("./model_data/", f"{CHECKPOINT_PREFIX}_iter{iteration}.pth.tar")
+
+
+def save_checkpoint(iteration, status="paused"):
+    checkpoint = {
+        "last_completed_iteration": iteration,
+        "status": status,
+        "timestamp": time.time(),
+        "device": str(DEVICE),
+    }
+    with open("training_checkpoint.json", "w") as f:
+        json.dump(checkpoint, f, indent=4)
+    print(f"\nCheckpoint saved: completed up to iteration {iteration}")
+
+
+def load_checkpoint():
+    if os.path.exists("training_checkpoint.json"):
+        with open("training_checkpoint.json", "r") as f:
+            checkpoint = json.load(f)
+        if int(checkpoint.get("last_completed_iteration", -1)) < 0:
+            return None
+        return checkpoint
+    return None
+
+
+def ensure_checkpoint(iteration):
+    path = checkpoint_path(iteration)
+    net = ChessNet()
+
+    if os.path.exists(path) and load_model_checkpoint(net, path, strict=True):
+        return path
+
+    if iteration == 0:
+        print("Creating a fresh initial checkpoint for the current architecture")
+        create_beta_net(iteration=0)
+        return path
+
+    raise RuntimeError(
+        f"Checkpoint {path} is missing or incompatible. Restart from iteration 0 "
+        "or provide a compatible model checkpoint."
+    )
+
+
+def run_MCTS(iteration):
+    mp.set_start_method("spawn", force=True)
+    current_net_filename = ensure_checkpoint(iteration)
+    net = ChessNet()
+
+    print("#############################")
+    print(f"# MCTS using {DEVICE} #")
+    print("#############################")
+
+    net.to(DEVICE)
+    if not load_model_checkpoint(net, current_net_filename, strict=True):
+        raise RuntimeError(f"Could not load {current_net_filename}")
+    net.share_memory()
+    net.eval()
+
+    data_dir = f"./datasets/iter{iteration}/"
+    os.makedirs(data_dir, exist_ok=True)
+
+    processes = []
+    for worker_id in range(NUM_PROCESSES_MCTS):
+        process = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration))
+        process.start()
+        processes.append(process)
+
+    for process in processes:
+        process.join()
+        if process.exitcode != 0:
+            raise RuntimeError(f"MCTS worker exited with code {process.exitcode}")
+
+    print(f"MCTS iteration {iteration} completed")
+
+
+def run_net_training(iteration):
+    net_to_train = checkpoint_path(iteration)
+    save_as = checkpoint_path(iteration + 1)
+
+    data_path = f"./datasets/iter{iteration}/"
+    if not os.path.exists(data_path):
+        print(f"Warning: {data_path} not found, skipping training")
+        return
+
+    datasets = []
+    for file in os.listdir(data_path):
+        filename = os.path.join(data_path, file)
+        try:
+            with open(filename, "rb") as fo:
+                datasets.extend(pickle.load(fo, encoding="bytes"))
+            if (
+                MAX_CURRENT_ITERATION_POSITIONS > 0
+                and len(datasets) > MAX_CURRENT_ITERATION_POSITIONS
+            ):
+                datasets = random.sample(datasets, MAX_CURRENT_ITERATION_POSITIONS)
+        except Exception as e:
+            print(f"Error loading {filename}: {e}")
+
+    if len(datasets) == 0:
+        print(f"No data found in {data_path}, skipping training")
+        return
+
+    datasets = np.array(datasets, dtype=object)
+
+    mp.set_start_method("spawn", force=True)
+    net = ChessNet()
+
+    print("#############################")
+    print(f"# Training using {DEVICE} #")
+    print("#############################")
+
+    net.to(DEVICE)
+    if not load_model_checkpoint(net, net_to_train, strict=True):
+        raise RuntimeError(f"Could not load {net_to_train}")
+    net.share_memory()
+    net.train()
+
+    best_checkpoint = train(net, datasets, iteration)
+    if best_checkpoint is None:
+        save_model_checkpoint(net, save_as)
+    elif os.path.abspath(best_checkpoint) != os.path.abspath(save_as):
+        save_model_checkpoint(net, save_as)
+
+    print(f"Training iteration {iteration} completed, saved to {save_as}")
+    apply_promotion_gate(iteration, net_to_train, save_as)
+
+
+def apply_promotion_gate(iteration, baseline_path, candidate_path):
+    if not EVALUATION_ENABLED:
+        print("Promotion gate disabled; accepting trained candidate")
+        return True
+
+    if EVALUATION_NUM_GAMES <= 0:
+        print("Promotion gate enabled but num_games <= 0; accepting trained candidate")
+        return True
+
+    print("#############################")
+    print("# Candidate evaluation gate #")
+    print("#############################")
+    print(f"Baseline: {baseline_path}")
+    print(f"Candidate: {candidate_path}")
+
+    results = evaluate_candidate_checkpoints(
+        candidate_path,
+        baseline_path,
+        num_games=EVALUATION_NUM_GAMES,
+        num_reads=EVALUATION_NUM_READS,
+        max_fullmoves=EVALUATION_MAX_FULLMOVES,
+        promotion_score=PROMOTION_SCORE,
+        verbose=False,
+    )
+    results["iteration"] = iteration
+    append_promotion_log(PROMOTION_LOG, results)
+
+    print(
+        f"Candidate score: {results['candidate_score_rate']:.3f} "
+        f"({results['candidate_score']:.1f}/{results['games']})"
+    )
+    print(
+        f"W/D/L from candidate perspective: "
+        f"{results['candidate_wins']}/{results['draws']}/{results['baseline_wins']}"
+    )
+
+    if results["promoted"]:
+        print("Candidate promoted")
+        return True
+
+    print("Candidate rejected; carrying forward baseline checkpoint")
+    shutil.copy2(baseline_path, candidate_path)
+    return False
+
+
+def _handle_interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGINT, _handle_interrupt)
+    torch.backends.cudnn.benchmark = torch.cuda.is_available()
+
+    os.makedirs("./datasets/", exist_ok=True)
+    os.makedirs("./model_data/", exist_ok=True)
+
+    load_settings()
+    ensure_checkpoint(0)
+
+    checkpoint = load_checkpoint()
+    start_iteration = 0
+
+    if checkpoint is not None:
+        print("\nFound training checkpoint")
+        print(f"   Last completed iteration: {checkpoint['last_completed_iteration']}")
+        print(f"   Status: {checkpoint['status']}")
+
+        resume = input("Resume training from this point? (y/n): ")
+        if resume.lower() == "y":
+            start_iteration = int(checkpoint["last_completed_iteration"]) + 1
+            print(f"Resuming from iteration {start_iteration}...\n")
+        else:
+            print("Starting fresh training...\n")
+
+    try:
+        for iteration in range(start_iteration, NUM_ITERATIONS):
+            print(f"\n{'=' * 70}")
+            print(f"ITERATION {iteration + 1}/{NUM_ITERATIONS} (index {iteration})")
+            print(f"{'=' * 70}\n")
+
+            try:
+                run_MCTS(iteration)
+                run_net_training(iteration)
+                save_checkpoint(iteration, status="completed")
+
+            except KeyboardInterrupt:
+                print(f"\nInterrupted during iteration {iteration}")
+                save_checkpoint(iteration - 1, status="interrupted")
+                print("Progress saved. Resume later with: python pipeline.py")
+                sys.exit(0)
+            except Exception as e:
+                print(f"Error during iteration {iteration}: {e}")
+                save_checkpoint(iteration - 1, status="error")
+                raise
+
+        print(f"\n{'=' * 70}")
+        print("Training completed")
+        print(f"{'=' * 70}\n")
+
+    except KeyboardInterrupt:
+        print("\nTraining interrupted by user")
+        save_checkpoint(start_iteration - 1, status="interrupted")
+        print("Progress saved. Resume later with: python pipeline.py")
+        sys.exit(0)

@@ -1,0 +1,69 @@
+{
+  "general": {
+    "num_processes": 6,
+    "num_iterations": 20
+  },
+  "mcts": {
+    "mode": "selfplay",
+    "num_games": 16,
+    "num_reads": 128,
+    "game_move_limit": 80,
+    "probability_of_subtree_reuse": 0.25,
+    "inference_batch_size": 32,
+    "enable_inference_batching": true,
+    "c_puct": 1.5,
+    "fpu_reduction": 0.2,
+    "dirichlet_alpha": 0.3,
+    "dirichlet_epsilon": 0.25,
+    "add_root_noise": true,
+    "self_play_temperature": 1.0,
+    "temperature_moves": 12
+  },
+  "training": {
+    "input_channels": 16,
+    "num_epochs": 256,
+    "learning_rate": 0.002,
+    "lr_step_size": 64,
+    "lr_gamma": 0.5,
+    "batch_size": 64,
+    "patience": 32,
+    "print_interval": 16,
+    "num_residual_blocks": 6,
+    "conv_channels": 128,
+    "se_channels": 32,
+    "policy_channels": 80,
+    "value_fc_size": 128,
+    "policy_loss_weight": 1.0,
+    "value_loss_weight": 1.0,
+    "max_current_iteration_positions": 100000,
+    "max_replay_positions": 50000,
+    "max_train_positions": 150000
+  },
+  "data": {
+    "selfplay_policy_weight": 1.0,
+    "selfplay_value_weight": 1.0,
+    "solved_policy_weight": 1.0,
+    "solved_value_weight": 1.0,
+    "book_policy_weight": 0.2,
+    "book_value_weight": 0.0,
+    "lichess_policy_weight": 0.15,
+    "lichess_value_weight": 0.0,
+    "unknown_policy_weight": 1.0,
+    "unknown_value_weight": 1.0,
+    "human_data_dir": "datasets/human_antichess",
+    "book_data_dir": "datasets/book",
+    "solved_data_dir": "datasets/solved",
+    "max_external_positions": 50000,
+    "max_lichess_fraction": 0.2,
+    "max_book_fraction": 0.1,
+    "max_solved_fraction": 0.1
+  },
+  "evaluation": {
+    "enabled": false,
+    "num_games": 20,
+    "num_reads": 128,
+    "max_fullmoves": 120,
+    "promotion_score": 0.55,
+    "promotion_log": "promotion_history.jsonl"
+  }
+}

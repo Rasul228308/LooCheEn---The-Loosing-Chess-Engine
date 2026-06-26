@@ -1,0 +1,336 @@
+import random
+import os
+import pickle
+import tempfile
+import unittest
+
+import chess
+import chess.pgn
+import chess.variant
+import numpy as np
+import torch
+
+import encoding
+import MCTS
+import beta_chess
+import evaluation
+import human_import
+import benchmark
+
+
+class UniformNet(torch.nn.Module):
+    def forward(self, x):
+        batch_size = x.shape[0]
+        policy = torch.full(
+            (batch_size, encoding.MOVE_REPRESENTATION_SIZE),
+            1.0 / encoding.MOVE_REPRESENTATION_SIZE,
+            dtype=torch.float32,
+            device=x.device,
+        )
+        value = torch.zeros((batch_size, 3), dtype=torch.float32, device=x.device)
+        value[:, 1] = 1.0
+        return policy, value
+
+
+class CountingUniformNet(UniformNet):
+    def __init__(self):
+        super().__init__()
+        self.rows_seen = 0
+
+    def forward(self, x):
+        self.rows_seen += int(x.shape[0])
+        return super().forward(x)
+
+
+class EncodingTests(unittest.TestCase):
+    def test_start_position_legal_moves_roundtrip(self):
+        board = chess.variant.AntichessBoard()
+        for move in board.legal_moves:
+            encoded = encoding.encode_action(move, board)
+            self.assertEqual(encoding.decode_action(encoded, board), move)
+
+    def test_random_antichess_legal_moves_roundtrip(self):
+        rng = random.Random(7)
+
+        for _ in range(8):
+            board = chess.variant.AntichessBoard()
+            for _ in range(24):
+                legal_moves = list(board.legal_moves)
+                if not legal_moves or board.outcome(claim_draw=True) is not None:
+                    break
+
+                for move in legal_moves:
+                    encoded = encoding.encode_action(move, board)
+                    self.assertEqual(encoding.decode_action(encoded, board), move)
+
+                board.push(rng.choice(legal_moves))
+
+
+class MCTSTests(unittest.TestCase):
+    def test_terminal_value_is_side_to_move_perspective(self):
+        white_to_move_win = chess.variant.AntichessBoard.empty()
+        self.assertEqual(MCTS.terminal_value(white_to_move_win), 1.0)
+        self.assertEqual(MCTS.white_result_value(white_to_move_win), 1.0)
+
+        black_to_move_win = chess.variant.AntichessBoard(
+            "8/8/8/8/8/8/P7/8 b - - 0 1"
+        )
+        self.assertEqual(MCTS.terminal_value(black_to_move_win), 1.0)
+        self.assertEqual(MCTS.white_result_value(black_to_move_win), -1.0)
+
+        stalemate_draw = chess.variant.AntichessBoard(
+            "8/8/8/8/8/8/8/K7 w - - 0 1"
+        )
+        self.assertEqual(MCTS.terminal_value(stalemate_draw), 0.0)
+        self.assertEqual(MCTS.white_result_value(stalemate_draw), 0.0)
+
+    def test_eval_search_can_disable_root_noise(self):
+        board = chess.variant.AntichessBoard()
+        net = UniformNet()
+
+        _, root = MCTS.UCT_search(board, 1, net, search_mode="eval")
+
+        expected_prior = 1.0 / len(root.action_idxes)
+        self.assertTrue(root.is_expanded)
+        self.assertAlmostEqual(float(root.child_priors.sum()), 1.0, places=5)
+        self.assertTrue(
+            np.allclose(
+                root.child_priors,
+                np.full(root.action_idxes.shape, expected_prior, dtype=np.float32),
+                atol=1e-6,
+            )
+        )
+
+    def test_mcts_profiler_records_phase_times(self):
+        board = chess.variant.AntichessBoard()
+        net = UniformNet()
+        profiler = MCTS.MCTSProfiler()
+
+        MCTS.UCT_search(board, 2, net, search_mode="eval", profiler=profiler)
+
+        rows = profiler.summary_rows()
+        phases = {row["phase"] for row in rows}
+        self.assertGreater(profiler.total_seconds(), 0.0)
+        self.assertIn("select_leaf", phases)
+        self.assertIn("network_inference", phases)
+        self.assertIn("backup", phases)
+
+    def test_pending_leaf_batch_deduplicates_network_inputs(self):
+        board = chess.variant.AntichessBoard()
+        net = CountingUniformNet()
+        profiler = MCTS.MCTSProfiler()
+        root = MCTS.UCTNode(
+            board,
+            move=None,
+            parent=MCTS.DummyNode(),
+            search_mode="eval",
+            profiler=profiler,
+        )
+
+        MCTS._evaluate_leaf_batch([root, root, root], net, profiler=profiler)
+
+        self.assertEqual(net.rows_seen, 1)
+        self.assertEqual(profiler.counts["requested_leaf_evaluations"], 3)
+        self.assertEqual(profiler.counts["network_leaf_evaluations"], 1)
+        self.assertEqual(profiler.counts["deduplicated_pending_leaf"], 2)
+        self.assertTrue(root.is_expanded)
+
+    def test_node_terminal_value_is_cached(self):
+        board = chess.variant.AntichessBoard.empty()
+        node = MCTS.UCTNode(board, move=None, parent=MCTS.DummyNode())
+
+        self.assertEqual(node.get_terminal_value(), 1.0)
+        self.assertIsNot(node._terminal_value, MCTS.UNKNOWN_TERMINAL_VALUE)
+        self.assertEqual(node.get_terminal_value(), 1.0)
+
+
+class EvaluationTests(unittest.TestCase):
+    def test_candidate_score_respects_color(self):
+        self.assertEqual(evaluation.score_for_candidate("1-0", chess.WHITE), 1.0)
+        self.assertEqual(evaluation.score_for_candidate("0-1", chess.WHITE), 0.0)
+        self.assertEqual(evaluation.score_for_candidate("0-1", chess.BLACK), 1.0)
+        self.assertEqual(evaluation.score_for_candidate("1-0", chess.BLACK), 0.0)
+        self.assertEqual(evaluation.score_for_candidate("1/2-1/2", chess.WHITE), 0.5)
+
+    def test_promotion_passed_uses_score_rate(self):
+        self.assertTrue(
+            evaluation.promotion_passed(
+                {"games": 4, "candidate_score_rate": 0.625},
+                promotion_score=0.55,
+            )
+        )
+        self.assertFalse(
+            evaluation.promotion_passed(
+                {"games": 4, "candidate_score_rate": 0.5},
+                promotion_score=0.55,
+            )
+        )
+        self.assertFalse(
+            evaluation.promotion_passed(
+                {"games": 0, "candidate_score_rate": 1.0},
+                promotion_score=0.55,
+            )
+        )
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_compile_helper_noop_when_disabled(self):
+        net = UniformNet()
+        returned, compiled = benchmark.maybe_compile_model(
+            net, enabled=False, mode="reduce-overhead"
+        )
+
+        self.assertIs(returned, net)
+        self.assertFalse(compiled)
+
+
+class TrainingDataTests(unittest.TestCase):
+    def test_dict_row_can_use_move_index_and_source_weights(self):
+        beta_chess.load_settings()
+        board = chess.variant.AntichessBoard()
+        move = next(iter(board.legal_moves))
+        move_index = encoding.encode_action(move, board)
+        state = encoding.encode_board(board)
+
+        rows = beta_chess._coerce_dataset_rows(
+            [
+                {
+                    "state": state,
+                    "move_index": move_index,
+                    "source": "lichess",
+                    "value": 1.0,
+                    "value_weight": 0.0,
+                }
+            ]
+        )
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][1].shape, (encoding.MOVE_REPRESENTATION_SIZE,))
+        self.assertEqual(int(rows[0][1].argmax()), move_index)
+        self.assertAlmostEqual(float(rows[0][1].sum()), 1.0)
+        self.assertEqual(rows[0][5], "lichess")
+        self.assertAlmostEqual(rows[0][3], 0.15)
+        self.assertAlmostEqual(rows[0][4], 0.0)
+
+    def test_old_selfplay_rows_remain_dataset_compatible(self):
+        beta_chess.load_settings()
+        board = chess.variant.AntichessBoard()
+        state = encoding.encode_board(board)
+        policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
+        policy[encoding.legal_action_indices(board)[0]] = 1.0
+
+        rows = beta_chess._coerce_dataset_rows([[state, policy, -1.0]])
+        dataset = beta_chess.BoardData(np.array(rows, dtype=object))
+        sample = dataset[0]
+
+        self.assertEqual(len(sample), 6)
+        self.assertEqual(sample[0].shape, (encoding.INPUT_CHANNELS, 8, 8))
+        self.assertEqual(sample[1].shape, (encoding.MOVE_REPRESENTATION_SIZE,))
+        self.assertEqual(sample[5], "selfplay")
+
+    def test_chess_loss_respects_zero_value_weight(self):
+        criterion = beta_chess.ChessLoss()
+        target_policy = torch.tensor([[1.0, 0.0], [1.0, 0.0]])
+        policy_pred = torch.tensor([[0.5, 0.5], [0.5, 0.5]])
+        target_value = torch.tensor([1.0, -1.0])
+        value_pred = torch.tensor([[0.99, 0.005, 0.005], [0.005, 0.005, 0.99]])
+        policy_weight = torch.ones(2)
+        value_weight = torch.zeros(2)
+
+        loss, policy_loss, value_loss = criterion(
+            target_value,
+            value_pred,
+            target_policy,
+            policy_pred,
+            policy_weight,
+            value_weight,
+            return_parts=True,
+        )
+
+        self.assertAlmostEqual(float(loss), float(policy_loss), places=6)
+        self.assertAlmostEqual(float(value_loss), 0.0, places=6)
+
+    def test_npz_shard_loading_and_source_fraction_limits(self):
+        beta_chess.load_settings()
+        board = chess.variant.AntichessBoard()
+        state = encoding.encode_board(board)
+        move_index = encoding.legal_action_indices(board)[0]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            shard_path = human_import.write_npz_shard(
+                [
+                    {
+                        "state": state,
+                        "move_index": move_index,
+                        "value": 0.0,
+                        "source": "lichess",
+                        "policy_weight": 0.15,
+                        "value_weight": 0.0,
+                    }
+                ],
+                tmpdir,
+                0,
+            )
+            rows = beta_chess._load_training_shard(shard_path, "lichess")
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][5], "lichess")
+        self.assertAlmostEqual(rows[0][3], 0.15)
+        self.assertAlmostEqual(rows[0][4], 0.0)
+
+        selfplay_rows = [
+            [state, move_index, 0.0, "selfplay", 1.0] for _ in range(10)
+        ]
+        lichess_rows = [
+            [state, move_index, 0.0, "lichess", 0.15, 0.0] for _ in range(100)
+        ]
+        combined = beta_chess._coerce_dataset_rows(selfplay_rows + lichess_rows)
+        limited = beta_chess.apply_source_fraction_limits(combined)
+        lichess_count = sum(1 for row in limited if row[5] == "lichess")
+        self.assertLessEqual(lichess_count / len(limited), 0.2)
+
+    def test_external_pickle_rows_use_directory_fallback_source(self):
+        beta_chess.load_settings()
+        board = chess.variant.AntichessBoard()
+        state = encoding.encode_board(board)
+        policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
+        policy[encoding.legal_action_indices(board)[0]] = 1.0
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "legacy_rows.pkl")
+            with open(path, "wb") as out:
+                pickle.dump([[state, policy, 0.0]], out)
+            rows = beta_chess._load_training_shard(path, "lichess")
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][5], "lichess")
+
+    def test_human_import_filters_and_encodes_antichess_game(self):
+        game = chess.pgn.Game()
+        game.headers["Event"] = "Rated Antichess game"
+        game.headers["Variant"] = "Antichess"
+        game.headers["WhiteElo"] = "2100"
+        game.headers["BlackElo"] = "2200"
+        game.headers["TimeControl"] = "180+0"
+        game.headers["Termination"] = "Normal"
+        game.headers["Result"] = "1-0"
+
+        board = chess.variant.AntichessBoard()
+        node = game
+        for _ in range(8):
+            move = list(board.legal_moves)[0]
+            node = node.add_variation(move)
+            board.push(move)
+
+        args = human_import.parse_args(["dummy.pgn"])
+        self.assertTrue(human_import.game_is_acceptable(game, args))
+
+        rows = human_import.game_to_rows(game, policy_weight=0.15, value_weight=0.0)
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(rows[0]["source"], "lichess")
+        self.assertEqual(rows[0]["value_weight"], 0.0)
+        self.assertEqual(rows[0]["state"].shape, (8, 8, encoding.INPUT_CHANNELS))
+
+
+if __name__ == "__main__":
+    unittest.main()
