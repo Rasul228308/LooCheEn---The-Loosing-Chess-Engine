@@ -5,6 +5,7 @@ import os
 import pickle
 import random
 from collections import Counter, defaultdict
+import gc
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -45,6 +46,7 @@ MOVES_LEFT_FC_SIZE = 64
 LR_SCHEDULER = "cosine"
 GRADIENT_ACCUMULATION_STEPS = 1
 SAVE_LOSS_PLOT = False
+PROFILE_RESOURCES = False
 CHECKPOINT_PREFIX = "current_net_trained8"
 MAX_REPLAY_POSITIONS = 50000
 MAX_TRAIN_POSITIONS = 150000
@@ -78,7 +80,7 @@ def load_settings():
     global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR
     global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS
     global WEIGHT_DECAY, WARMUP_EPOCHS, GRAD_CLIP_NORM, MOVES_LEFT_LOSS_WEIGHT, MOVES_LEFT_FC_SIZE, LR_SCHEDULER
-    global GRADIENT_ACCUMULATION_STEPS, SAVE_LOSS_PLOT
+    global GRADIENT_ACCUMULATION_STEPS, SAVE_LOSS_PLOT, PROFILE_RESOURCES
     global _settings_loaded
 
     if _settings_loaded:
@@ -90,6 +92,8 @@ def load_settings():
 
     settings = data.get("training", {})
     data_settings = data.get("data", {})
+    general_settings = data.get("general", {})
+    PROFILE_RESOURCES = bool(general_settings.get("profile_resources", PROFILE_RESOURCES))
     INPUT_CHANNELS = int(settings.get("input_channels", encoding.INPUT_CHANNELS))
     NUM_RESIDUAL_BLOCKS = int(settings.get("num_residual_blocks", NUM_RESIDUAL_BLOCKS))
     BATCH_SIZE = int(settings.get("batch_size", BATCH_SIZE))
@@ -215,6 +219,26 @@ def get_best_available_device():
 
 
 DEVICE = get_best_available_device()
+
+
+def compile_model(net, mode="reduce-overhead"):
+    """Compile a ChessNet. Returns compiled module or original on failure."""
+    if not hasattr(torch, "compile"):
+        print("torch.compile is unavailable in this PyTorch build; keeping eager model")
+        return net
+    try:
+        compiled = torch.compile(net, mode=mode)
+    except Exception as exc:
+        print(f"torch.compile failed during setup: {exc}; keeping eager model")
+        return net
+    try:
+        with torch.inference_mode():
+            dummy = torch.randn(1, INPUT_CHANNELS, 8, 8, device=next(net.parameters()).device)
+            compiled(dummy)
+    except Exception as exc:
+        print(f"compiled model failed warm-up; falling back to eager: {exc}")
+        return net
+    return compiled
 
 
 class BoardData(Dataset):
@@ -912,6 +936,28 @@ def load_model_checkpoint(net, path, strict=True):
         )
     return True
 
+try:
+    import psutil
+    _HAS_PSUTIL = True
+except ImportError:
+    _HAS_PSUTIL = False
+
+
+def _log_memory(label):
+    if not _HAS_PSUTIL:
+        return
+    try:
+        process = psutil.Process(os.getpid())
+        rss_mb = process.memory_info().rss / (1024 * 1024)
+        parts = [f"[MEM] {label}: RSS={rss_mb:.1f}MB"]
+        if torch.cuda.is_available():
+            alloc_mb = torch.cuda.memory_allocated() / (1024 * 1024)
+            peak_mb = torch.cuda.max_memory_allocated() / (1024 * 1024)
+            parts.append(f" GPU_alloc={alloc_mb:.1f}MB GPU_peak={peak_mb:.1f}MB")
+        print("".join(parts))
+    except Exception:
+        pass
+
 
 def train(net, dataset, iteration=0):
     load_settings()
@@ -992,6 +1038,10 @@ def train(net, dataset, iteration=0):
     val_losses = []
 
     print(f"Process ID: {os.getpid()} Training...")
+
+    if PROFILE_RESOURCES:
+        _log_memory("Train start")
+        gc.collect()
 
     for epoch in range(NUM_EPOCHS):
         net.train()
@@ -1123,6 +1173,9 @@ def train(net, dataset, iteration=0):
             f"({cum_data_ms/batches:.2f}/{cum_fwd_ms/batches:.2f}/{cum_bwd_opt_ms/batches:.2f}ms per batch)"
         )
 
+        if PROFILE_RESOURCES:
+            _log_memory(f"Epoch {epoch+1} end")
+
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
             counter = 0
@@ -1141,6 +1194,9 @@ def train(net, dataset, iteration=0):
             break
 
         scheduler.step()
+
+    if PROFILE_RESOURCES:
+        _log_memory("Train complete")
 
     if SAVE_LOSS_PLOT:
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))

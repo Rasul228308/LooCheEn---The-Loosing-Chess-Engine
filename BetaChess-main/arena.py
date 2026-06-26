@@ -5,6 +5,7 @@ import torch
 from beta_chess import ChessNet, load_model_checkpoint
 from evaluation import play_eval_game
 from MCTS import load_settings
+import book_starts
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -110,12 +111,14 @@ def update_model_stats(model_stats, model_white, model_black, result):
     return model_stats
 
 
-def compete(model_white, model_black, num_reads=256, max_fullmoves=120):
+def compete(model_white, model_black, num_reads=256, max_fullmoves=120, iteration=0):
+    start_board, _ = book_starts.sample_book_board(iteration)
     return play_eval_game(
         model_white,
         model_black,
         num_reads=num_reads,
         max_fullmoves=max_fullmoves,
+        start_board=start_board,
         verbose=True,
     )
 
@@ -125,6 +128,7 @@ def arena():
     model_stats = init_model_stats()
     model_names = list(model_stats.keys())
 
+    game_counter = 0
     for i, white_model_name in enumerate(model_names):
         for j, black_model_name in enumerate(model_names):
             if i == j:
@@ -137,7 +141,8 @@ def arena():
             if model_white is None or model_black is None:
                 continue
 
-            result = compete(model_white, model_black)
+            result = compete(model_white, model_black, iteration=game_counter)
+            game_counter += 1
             model_stats = update_model_stats(
                 model_stats, white_model_name, black_model_name, result
             )

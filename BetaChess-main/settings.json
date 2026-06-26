@@ -1,7 +1,8 @@
 {
   "general": {
     "num_processes": 6,
-    "num_iterations": 20
+    "num_iterations": 20,
+    "profile_resources": false
   },
   "mcts": {
     "mode": "selfplay",

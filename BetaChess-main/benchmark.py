@@ -277,6 +277,17 @@ def main():
     print(f"device: {DEVICE}")
     print(f"checkpoint: {args.checkpoint}")
     print(f"torch_threads: {torch.get_num_threads()}")
+    try:
+        import psutil
+        p = psutil.Process()
+        print(f"rss_mb: {p.memory_info().rss/ (1024*1024):.1f}")
+        print(f"cpu_count_logical: {psutil.cpu_count(logical=True)}")
+        print(f"cpu_count_physical: {psutil.cpu_count(logical=False)}")
+        if torch.cuda.is_available():
+            print(f"gpu_allocated_mb: {torch.cuda.memory_allocated()/ (1024*1024):.1f}")
+            print(f"gpu_reserved_mb: {torch.cuda.memory_reserved()/ (1024*1024):.1f}")
+    except ImportError:
+        pass
     print(f"compiled_model: {compiled}")
     print(f"inference_positions: {len(positions)}")
     print(f"inference_repeats: {args.inference_repeats}")

@@ -16,6 +16,7 @@ import torch.multiprocessing as mp
 from beta_chess import (
     CHECKPOINT_PREFIX,
     ChessNet,
+    compile_model,
     create_beta_net,
     load_model_checkpoint,
     save_model_checkpoint,
@@ -33,6 +34,9 @@ EVALUATION_NUM_READS = 128
 EVALUATION_MAX_FULLMOVES = 120
 PROMOTION_SCORE = 0.55
 PROMOTION_LOG = "promotion_history.jsonl"
+
+_compile_model = False
+_compile_mode = "reduce-overhead"
 
 _settings_loaded = False
 
@@ -146,6 +150,8 @@ def run_MCTS(iteration):
         raise RuntimeError(f"Could not load {current_net_filename}")
     net.share_memory()
     net.eval()
+    if _compile_model:
+        net = compile_model(net, _compile_mode)
 
     data_dir = f"./datasets/iter{iteration}/"
     os.makedirs(data_dir, exist_ok=True)
@@ -209,6 +215,8 @@ def run_net_training(iteration):
         raise RuntimeError(f"Could not load {net_to_train}")
     net.share_memory()
     net.train()
+    if _compile_model:
+        net = compile_model(net, _compile_mode)
 
     best_checkpoint = train(net, datasets, iteration)
     if best_checkpoint is None:
@@ -273,6 +281,17 @@ def _handle_interrupt(signum, frame):
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="BetaChess training pipeline")
+    parser.add_argument("--compile-model", action="store_true",
+                        help="Apply torch.compile to the model for training and inference")
+    parser.add_argument("--compile-mode", default="reduce-overhead",
+                        choices=["default", "reduce-overhead", "max-autotune"],
+                        help="torch.compile mode (default: reduce-overhead)")
+    args, _ = parser.parse_known_args()
+    _compile_model = args.compile_model
+    _compile_mode = args.compile_mode
+
     signal.signal(signal.SIGINT, _handle_interrupt)
     torch.backends.cudnn.benchmark = torch.cuda.is_available()
 

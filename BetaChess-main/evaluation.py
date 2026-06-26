@@ -10,6 +10,7 @@ import torch
 import encoding
 from beta_chess import ChessNet, load_model_checkpoint
 from MCTS import UCT_search
+import book_starts
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -111,6 +112,7 @@ def evaluate_candidate(
     }
 
     for game_idx in range(num_games):
+        start_board, _ = book_starts.sample_book_board(iteration)
         candidate_color = chess.WHITE if game_idx % 2 == 0 else chess.BLACK
         if candidate_color == chess.WHITE:
             result, moves = play_eval_game(
@@ -118,6 +120,7 @@ def evaluate_candidate(
                 baseline_net,
                 num_reads=num_reads,
                 max_fullmoves=max_fullmoves,
+                start_board=start_board,
                 verbose=verbose,
             )
         else:
@@ -126,6 +129,7 @@ def evaluate_candidate(
                 candidate_net,
                 num_reads=num_reads,
                 max_fullmoves=max_fullmoves,
+                start_board=start_board,
                 verbose=verbose,
             )
 

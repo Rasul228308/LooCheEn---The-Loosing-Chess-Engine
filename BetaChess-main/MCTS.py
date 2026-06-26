@@ -41,6 +41,8 @@ INFERENCE_BACKEND = "pytorch"
 ONNX_SESSION = None
 _eval_cache = None
 
+PROFILE_RESOURCES = False
+
 _settings_loaded = False
 
 
@@ -50,7 +52,7 @@ def load_settings():
     global DIRICHLET_ALPHA, DIRICHLET_EPSILON, SELF_PLAY_TEMPERATURE
     global TEMPERATURE_MOVES, ADD_ROOT_NOISE, SEARCH_MODE
     global VIRTUAL_LOSS, EVAL_TEMPERATURE, INFERENCE_BACKEND
-    global ONNX_SESSION, _settings_loaded
+    global ONNX_SESSION, PROFILE_RESOURCES, _settings_loaded
 
     if _settings_loaded:
         return
@@ -59,6 +61,8 @@ def load_settings():
     with open("settings.json") as f:
         data = json.load(f)
 
+    general = data.get("general", {})
+    PROFILE_RESOURCES = bool(general.get("profile_resources", PROFILE_RESOURCES))
     settings = data.get("mcts", {})
     NUM_GAMES = int(settings.get("num_games", NUM_GAMES))
     NUM_READS = int(settings.get("num_reads", NUM_READS))
@@ -459,7 +463,7 @@ class DummyNode:
         self.child_number_visits = defaultdict(float)
 
 
-def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, profiler=None):
+def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, tt=None, profiler=None):
     unique_leaf_batch = []
     leaf_counts = []
     seen_leaf_ids = {}
@@ -482,8 +486,25 @@ def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, profiler=None):
     need_inference = []
 
     for leaf_node in unique_leaf_batch:
+        fen = leaf_node.game.fen()
+
+        if tt is not None:
+            entry = tt.probe(fen)
+            if entry is not None:
+                q_cache[id(leaf_node)] = entry.q_value
+                if profiler is not None:
+                    profiler.increment("tt_hits")
+                if entry.raw_priors is not None and entry.action_indices is not None:
+                    full_priors = np.zeros(MOVE_REPRESENTATION_SIZE, dtype=np.float32)
+                    for i, action_idx in enumerate(entry.action_indices):
+                        full_priors[int(action_idx)] = float(entry.raw_priors[i])
+                    leaf_node.expand(full_priors)
+                    if profiler is not None:
+                        profiler.increment("tt_policy_hits")
+                continue
+
         if eval_cache is not None:
-            cached = eval_cache.get(leaf_node.game.fen())
+            cached = eval_cache.get(fen)
             if cached is not None:
                 q_cache[id(leaf_node)] = cached
                 if profiler is not None:
@@ -506,6 +527,11 @@ def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, profiler=None):
         if profiler is not None:
             profiler.record_inference_batch_size(len(need_inference))
 
+        gpu_track = PROFILE_RESOURCES and torch.cuda.is_available()
+        if gpu_track:
+            torch.cuda.reset_peak_memory_stats()
+            mem_before = torch.cuda.memory_allocated()
+
         with profile_section(profiler, "network_inference"):
             if INFERENCE_BACKEND == "onnx" and ONNX_SESSION is not None:
                 policy_np, value_np, _ = ONNX_SESSION.run(None, {"input": batch_np})
@@ -522,9 +548,25 @@ def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, profiler=None):
         for idx, leaf_node in enumerate(need_inference):
             q_val = float(q_batch[idx])
             q_cache[id(leaf_node)] = q_val
-            if eval_cache is not None:
-                eval_cache.put(leaf_node.game.fen(), q_val)
+            fen = leaf_node.game.fen()
             leaf_node.expand(child_priors_batch[idx])
+
+            if tt is not None:
+                action_idxs = leaf_node.action_idxes
+                if action_idxs.size > 0:
+                    raw_legal = child_priors_batch[idx][action_idxs].astype(np.float32)
+                    tt.store(fen, q_val, raw_priors=raw_legal,
+                             action_indices=action_idxs.astype(np.int16))
+                else:
+                    tt.store_q_only(fen, q_val)
+
+            if eval_cache is not None:
+                eval_cache.put(fen, q_val)
+
+        if gpu_track:
+            delta = (torch.cuda.memory_allocated() - mem_before) / (1024 * 1024)
+            peak = torch.cuda.max_memory_allocated() / (1024 * 1024)
+            print(f"[MEM] MCTS batch={len(need_inference)}: delta={delta:.1f}MB peak={peak:.1f}MB")
 
     for idx, leaf_node in enumerate(unique_leaf_batch):
         q_val = q_cache[id(leaf_node)]
@@ -565,6 +607,7 @@ def UCT_search_with_batching(
     add_root_noise=None,
     search_mode=None,
     profiler=None,
+    tt=None,
 ):
     if root is None:
         with profile_section(profiler, "root_copy"):
@@ -584,14 +627,17 @@ def UCT_search_with_batching(
         root.profiler = profiler
 
     eval_cache = transposition.EvalCache()
+    if tt is None:
+        tt = transposition.TranspositionTable()
     if not root.is_expanded:
         leaf = root.select_leaf()
         with profile_section(profiler, "terminal_check"):
             value = leaf.get_terminal_value()
         if value is not None:
+            tt.store_q_only(leaf.game.fen(), value)
             leaf.backup(value)
             return _best_visited_move(game_state, root), root
-        _evaluate_leaf_batch([leaf], net, eval_cache=eval_cache, profiler=profiler)
+        _evaluate_leaf_batch([leaf], net, eval_cache=eval_cache, tt=tt, profiler=profiler)
         num_reads = max(0, num_reads - 1)
 
     leaf_batch = []
@@ -601,17 +647,18 @@ def UCT_search_with_batching(
         with profile_section(profiler, "terminal_check"):
             value = leaf.get_terminal_value()
         if value is not None:
+            tt.store_q_only(leaf.game.fen(), value)
             leaf.backup(value)
             continue
 
         leaf_batch.append(leaf)
 
         if len(leaf_batch) >= BATCH_SIZE_INFERENCE or i == num_reads - 1:
-            _evaluate_leaf_batch(leaf_batch, net, eval_cache=eval_cache, profiler=profiler)
+            _evaluate_leaf_batch(leaf_batch, net, eval_cache=eval_cache, tt=tt, profiler=profiler)
             leaf_batch = []
 
     if leaf_batch:
-        _evaluate_leaf_batch(leaf_batch, net, eval_cache=eval_cache, profiler=profiler)
+        _evaluate_leaf_batch(leaf_batch, net, eval_cache=eval_cache, tt=tt, profiler=profiler)
 
     with profile_section(profiler, "best_move"):
         best_move = _best_visited_move(game_state, root)
@@ -626,6 +673,7 @@ def UCT_search(
     add_root_noise=None,
     search_mode=None,
     profiler=None,
+    tt=None,
 ):
     if ENABLE_INFERENCE_BATCHING:
         return UCT_search_with_batching(
@@ -636,6 +684,7 @@ def UCT_search(
             add_root_noise=add_root_noise,
             search_mode=search_mode,
             profiler=profiler,
+            tt=tt,
         )
 
     if root is None:
@@ -656,15 +705,25 @@ def UCT_search(
         root.profiler = profiler
 
     eval_cache = transposition.EvalCache()
+    if tt is None:
+        tt = transposition.TranspositionTable()
     for _ in range(num_reads):
         leaf = root.select_leaf()
         with profile_section(profiler, "terminal_check"):
             value = leaf.get_terminal_value()
         if value is not None:
+            tt.store_q_only(leaf.game.fen(), value)
             leaf.backup(value)
             continue
 
-        cached_q = eval_cache.get(leaf.game.fen())
+        fen = leaf.game.fen()
+        cached_q = eval_cache.get(fen)
+        if cached_q is None:
+            entry = tt.probe(fen)
+            if entry is not None:
+                cached_q = entry.q_value
+                if profiler is not None:
+                    profiler.increment("tt_hits")
         if cached_q is not None:
             if profiler is not None:
                 profiler.increment("eval_cache_hits")
@@ -683,8 +742,15 @@ def UCT_search(
             with profile_section(profiler, "network_output_to_numpy"):
                 child_priors = child_priors.detach().cpu().numpy().reshape(-1)
                 q_value = float(network_value_to_q(value_output).item())
-            eval_cache.put(leaf.game.fen(), q_value)
+            fen = leaf.game.fen()
             leaf.expand(child_priors)
+            action_idxs = leaf.action_idxes
+            if action_idxs.size > 0:
+                raw_legal = child_priors[action_idxs].astype(np.float32)
+                tt.store(fen, q_value, raw_priors=raw_legal, action_indices=action_idxs.astype(np.int16))
+            else:
+                tt.store_q_only(fen, q_value)
+            eval_cache.put(fen, q_value)
 
         leaf.backup(q_value)
 
