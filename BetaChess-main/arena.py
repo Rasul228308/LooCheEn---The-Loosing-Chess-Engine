@@ -2,12 +2,12 @@ import os
 
 import torch
 
-from beta_chess import ChessNet, load_model_checkpoint
+from beta_chess import ChessNet, get_device, load_model_checkpoint
 from evaluation import play_eval_game
 from MCTS import load_settings
 import book_starts
 
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+DEVICE = get_device()
 
 
 def load_model(model_name):

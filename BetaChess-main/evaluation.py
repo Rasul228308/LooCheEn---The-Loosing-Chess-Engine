@@ -8,11 +8,11 @@ import chess.variant
 import torch
 
 import encoding
-from beta_chess import ChessNet, load_model_checkpoint
+from beta_chess import ChessNet, get_device, load_model_checkpoint
 from MCTS import UCT_search
 import book_starts
 
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+DEVICE = get_device()
 
 
 def load_net_from_checkpoint(path):

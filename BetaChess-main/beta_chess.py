@@ -23,11 +23,11 @@ matplotlib.use("Agg")
 
 INPUT_CHANNELS = encoding.INPUT_CHANNELS
 MOVE_REPRESENTATION_SIZE = encoding.MOVE_REPRESENTATION_SIZE
-NUM_RESIDUAL_BLOCKS = 6
+NUM_RESIDUAL_BLOCKS = 8
 CONV_CHANNELS = 128
-SE_CHANNELS = 32
-POLICY_CHANNELS = 80
-VALUE_FC_SIZE = 128
+SE_CHANNELS = 16
+POLICY_CHANNELS = 32
+VALUE_FC_SIZE = 64
 BATCH_SIZE = 64
 PATIENCE = 32
 PRINT_INTERVAL = 16
@@ -46,6 +46,8 @@ MOVES_LEFT_FC_SIZE = 64
 LR_SCHEDULER = "cosine"
 GRADIENT_ACCUMULATION_STEPS = 1
 SAVE_LOSS_PLOT = False
+USE_AMSGRAD = False
+MAX_TRAIN_POSITIONS_AUTO = True
 PROFILE_RESOURCES = False
 CHECKPOINT_PREFIX = "current_net_trained8"
 MAX_REPLAY_POSITIONS = 50000
@@ -80,7 +82,9 @@ def load_settings():
     global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR
     global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS
     global WEIGHT_DECAY, WARMUP_EPOCHS, GRAD_CLIP_NORM, MOVES_LEFT_LOSS_WEIGHT, MOVES_LEFT_FC_SIZE, LR_SCHEDULER
-    global GRADIENT_ACCUMULATION_STEPS, SAVE_LOSS_PLOT, PROFILE_RESOURCES
+    global GRADIENT_ACCUMULATION_STEPS, SAVE_LOSS_PLOT, PROFILE_RESOURCES, USE_AMSGRAD
+    global DEVICE_SETTING, _DEVICE
+    global MAX_TRAIN_POSITIONS_AUTO
     global _settings_loaded
 
     if _settings_loaded:
@@ -93,6 +97,9 @@ def load_settings():
     settings = data.get("training", {})
     data_settings = data.get("data", {})
     general_settings = data.get("general", {})
+    DEVICE_SETTING = str(general_settings.get("device", DEVICE_SETTING))
+    global _DEVICE
+    _DEVICE = get_best_available_device(DEVICE_SETTING)
     PROFILE_RESOURCES = bool(general_settings.get("profile_resources", PROFILE_RESOURCES))
     INPUT_CHANNELS = int(settings.get("input_channels", encoding.INPUT_CHANNELS))
     NUM_RESIDUAL_BLOCKS = int(settings.get("num_residual_blocks", NUM_RESIDUAL_BLOCKS))
@@ -118,6 +125,8 @@ def load_settings():
     LR_SCHEDULER = str(settings.get("lr_scheduler", LR_SCHEDULER))
     GRADIENT_ACCUMULATION_STEPS = int(settings.get("gradient_accumulation_steps", GRADIENT_ACCUMULATION_STEPS))
     SAVE_LOSS_PLOT = bool(settings.get("save_loss_plot", SAVE_LOSS_PLOT))
+    USE_AMSGRAD = bool(settings.get("use_amsgrad", USE_AMSGRAD))
+    MAX_TRAIN_POSITIONS_AUTO = bool(settings.get("max_train_positions_auto", MAX_TRAIN_POSITIONS_AUTO))
     MAX_REPLAY_POSITIONS = int(
         settings.get("max_replay_positions", MAX_REPLAY_POSITIONS)
     )
@@ -214,11 +223,38 @@ def get_model_config():
     }
 
 
-def get_best_available_device():
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+_DEVICE = None
+DEVICE_SETTING = "auto"
 
 
-DEVICE = get_best_available_device()
+def get_best_available_device(device_setting="auto"):
+    if device_setting not in ("auto", ""):
+        requested = torch.device(device_setting)
+        if requested.type == "cuda" and not torch.cuda.is_available():
+            print(f"CUDA requested but not available; falling back to CPU")
+            return torch.device("cpu")
+        if requested.type == "cuda":
+            vram = torch.cuda.get_device_properties(requested.index or 0).total_memory / (1024**3)
+            print(f"Using {requested} ({vram:.1f}GB VRAM)")
+        return requested
+    if torch.cuda.is_available():
+        vram = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+        if vram > 1.0:
+            print(f"Auto-detected CUDA ({vram:.1f}GB VRAM)")
+            return torch.device("cuda")
+        print(f"CUDA available but only {vram:.1f}GB VRAM; using CPU")
+    return torch.device("cpu")
+
+
+def get_device():
+    global _DEVICE
+    if _DEVICE is not None:
+        return _DEVICE
+    _DEVICE = get_best_available_device(DEVICE_SETTING)
+    return _DEVICE
+
+
+DEVICE = get_device()
 
 
 def compile_model(net, mode="reduce-overhead"):
@@ -959,8 +995,26 @@ def _log_memory(label):
         pass
 
 
+def detect_optimal_dataset_sizes():
+    try:
+        import psutil
+        avail_mb = psutil.virtual_memory().available / (1024**2)
+    except ImportError:
+        return 150000, 50000, 50000
+    max_positions = int((avail_mb * 1024**2) * 0.25 / (40 * 1024))
+    max_positions = max(10000, min(max_positions, 500000))
+    replay = int(max_positions * 0.33)
+    external = int(max_positions * 0.33)
+    print(f"[AUTO] RAM={avail_mb:.0f}MB -> max_train={max_positions}, replay={replay}, ext={external}")
+    return max_positions, replay, external
+
+
 def train(net, dataset, iteration=0):
     load_settings()
+
+    global MAX_TRAIN_POSITIONS, MAX_REPLAY_POSITIONS, MAX_EXTERNAL_POSITIONS
+    if MAX_TRAIN_POSITIONS_AUTO:
+        MAX_TRAIN_POSITIONS, MAX_REPLAY_POSITIONS, MAX_EXTERNAL_POSITIONS = detect_optimal_dataset_sizes()
 
     rows = _cap_rows(_coerce_dataset_rows(dataset), MAX_TRAIN_POSITIONS)
     previous_games = load_some_previous_games(iteration - 1)
@@ -976,6 +1030,18 @@ def train(net, dataset, iteration=0):
 
     describe_rows(rows, "combined training data")
 
+    # Deduplicate by state tensor (same FEN = same state bytes)
+    seen = set()
+    deduped = []
+    for row in rows:
+        key = np.asarray(row[0]).tobytes()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(row)
+    if len(deduped) < len(rows):
+        print(f"Deduplication: {len(rows)} -> {len(deduped)} ({len(rows)-len(deduped)} duplicates removed)")
+        rows = deduped
+
     if len(rows) < 2:
         print("Not enough compatible training rows; skipping training")
         return None
@@ -988,7 +1054,7 @@ def train(net, dataset, iteration=0):
     torch.set_num_threads(4)
 
     criterion = ChessLoss().to(DEVICE)
-    optimizer = optim.AdamW(net.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    optimizer = optim.AdamW(net.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY, amsgrad=USE_AMSGRAD)
     if LR_SCHEDULER == "cosine":
         warmup_scheduler = optim.lr_scheduler.LinearLR(
             optimizer, start_factor=0.001, total_iters=max(1, WARMUP_EPOCHS)
@@ -1176,18 +1242,26 @@ def train(net, dataset, iteration=0):
         if PROFILE_RESOURCES:
             _log_memory(f"Epoch {epoch+1} end")
 
-        if avg_val_loss < best_val_loss:
-            best_val_loss = avg_val_loss
-            counter = 0
-            print("Early stopping counter reset")
-            if epoch % 4 == 0 or epoch == NUM_EPOCHS - 1:
-                save_model_checkpoint(net, best_checkpoint_path)
-                saved_best = True
+        val_did_run = epoch % 4 == 3 or epoch == NUM_EPOCHS - 1
+        if val_did_run:
+            if 'ema_val' not in dir():
+                ema_val = avg_val_loss
+            else:
+                ema_val = 0.9 * ema_val + 0.1 * avg_val_loss
+            if ema_val < best_val_loss - 1e-5:
+                best_val_loss = ema_val
+                counter = 0
+                print("Early stopping counter reset (EMA smoothed)")
+                if epoch % 4 == 0 or epoch == NUM_EPOCHS - 1:
+                    save_model_checkpoint(net, best_checkpoint_path)
+                    saved_best = True
+            else:
+                counter += 1
+                print(f"Early stopping counter: {counter} out of {PATIENCE} (EMA val: {ema_val:.6f})")
+                print(f"Best val loss: {best_val_loss}")
         else:
             counter += 1
             print(f"Early stopping counter: {counter} out of {PATIENCE}")
-            print(f"Best val loss: {best_val_loss}")
-            print(f"Avg val loss: {avg_val_loss}")
 
         if counter >= PATIENCE:
             print("Early stopping")
@@ -1219,8 +1293,23 @@ def train(net, dataset, iteration=0):
 
     if saved_best:
         load_model_checkpoint(net, best_checkpoint_path, strict=True)
+        _cleanup_old_checkpoints()
         return best_checkpoint_path
     return None
+
+
+def _cleanup_old_checkpoints(keep_last=3):
+    import glob
+    pattern = f"model_data/{CHECKPOINT_PREFIX}_iter*.pth.tar"
+    files = sorted(glob.glob(pattern))
+    if len(files) <= keep_last:
+        return
+    for path in files[:-keep_last]:
+        try:
+            os.remove(path)
+            print(f"Cleaned up old checkpoint: {path}")
+        except OSError:
+            pass
 
 
 def create_beta_net(iteration=0):

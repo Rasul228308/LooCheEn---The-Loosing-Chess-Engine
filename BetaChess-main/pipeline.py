@@ -18,6 +18,7 @@ from beta_chess import (
     ChessNet,
     compile_model,
     create_beta_net,
+    get_device,
     load_model_checkpoint,
     save_model_checkpoint,
     train,
@@ -80,11 +81,7 @@ def load_settings():
     print(f"PROMOTION_SCORE: {PROMOTION_SCORE}")
 
 
-def get_best_available_device():
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-
-DEVICE = get_best_available_device()
+DEVICE = get_device()
 
 
 def checkpoint_path(iteration):

@@ -16,6 +16,7 @@ import torch
 import encoding
 import book_starts
 import transposition
+from beta_chess import get_device
 
 MOVE_REPRESENTATION_SIZE = encoding.MOVE_REPRESENTATION_SIZE
 UNKNOWN_TERMINAL_VALUE = object()
@@ -28,6 +29,7 @@ C_PUCT = 1.5
 FPU_REDUCTION = 0.2
 DIRICHLET_ALPHA = 0.3
 DIRICHLET_EPSILON = 0.25
+DIRICHLET_ALPHA_DECAY = 0.95
 ADD_ROOT_NOISE = True
 SEARCH_MODE = "selfplay"
 BATCH_SIZE_INFERENCE = 32
@@ -49,7 +51,7 @@ _settings_loaded = False
 def load_settings():
     global NUM_GAMES, NUM_READS, GAME_MOVE_LIMIT, PROBABILITY_OF_SUBTREE_REUSE
     global BATCH_SIZE_INFERENCE, ENABLE_INFERENCE_BATCHING, C_PUCT, FPU_REDUCTION
-    global DIRICHLET_ALPHA, DIRICHLET_EPSILON, SELF_PLAY_TEMPERATURE
+    global DIRICHLET_ALPHA, DIRICHLET_EPSILON, DIRICHLET_ALPHA_DECAY, SELF_PLAY_TEMPERATURE
     global TEMPERATURE_MOVES, ADD_ROOT_NOISE, SEARCH_MODE
     global VIRTUAL_LOSS, EVAL_TEMPERATURE, INFERENCE_BACKEND
     global ONNX_SESSION, PROFILE_RESOURCES, _settings_loaded
@@ -80,6 +82,7 @@ def load_settings():
     FPU_REDUCTION = float(settings.get("fpu_reduction", FPU_REDUCTION))
     DIRICHLET_ALPHA = float(settings.get("dirichlet_alpha", DIRICHLET_ALPHA))
     DIRICHLET_EPSILON = float(settings.get("dirichlet_epsilon", DIRICHLET_EPSILON))
+    DIRICHLET_ALPHA_DECAY = float(settings.get("dirichlet_alpha_decay", DIRICHLET_ALPHA_DECAY))
     ADD_ROOT_NOISE = bool(settings.get("add_root_noise", ADD_ROOT_NOISE))
     SEARCH_MODE = str(settings.get("mode", SEARCH_MODE))
     SELF_PLAY_TEMPERATURE = float(
@@ -98,6 +101,7 @@ def load_settings():
     print(f"FPU_REDUCTION: {FPU_REDUCTION}")
     print(f"DIRICHLET_ALPHA: {DIRICHLET_ALPHA}")
     print(f"DIRICHLET_EPSILON: {DIRICHLET_EPSILON}")
+    print(f"DIRICHLET_ALPHA_DECAY: {DIRICHLET_ALPHA_DECAY}")
     print(f"ADD_ROOT_NOISE: {ADD_ROOT_NOISE}")
     print(f"SEARCH_MODE: {SEARCH_MODE}")
     print(f"PROBABILITY_OF_SUBTREE_REUSE: {PROBABILITY_OF_SUBTREE_REUSE}")
@@ -125,11 +129,7 @@ def load_settings():
     book_starts.load_settings_book_starts()
 
 
-def get_best_available_device():
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-
-DEVICE = get_best_available_device()
+DEVICE = get_device()
 
 
 class MCTSProfiler:
@@ -397,12 +397,13 @@ class UCTNode:
             self.children[move].profiler = self.profiler
         return self.children[move]
 
-    def add_dirichlet_noise(self, child_priors):
+    def add_dirichlet_noise(self, child_priors, alpha=None):
         if child_priors.size == 0 or DIRICHLET_EPSILON <= 0.0:
             return child_priors
-
+        if alpha is None:
+            alpha = DIRICHLET_ALPHA
         noise = np.random.dirichlet(
-            np.full([child_priors.size], DIRICHLET_ALPHA, dtype=np.float32)
+            np.full([child_priors.size], alpha, dtype=np.float32)
         ).astype(np.float32)
         return ((1.0 - DIRICHLET_EPSILON) * child_priors) + (
             DIRICHLET_EPSILON * noise
@@ -860,6 +861,10 @@ def MCTS_self_play(chessnet, cpu, iteration):
     draws = 0
     all_games = []
 
+    global DIRICHLET_ALPHA
+    saved_alpha = DIRICHLET_ALPHA
+    DIRICHLET_ALPHA = DIRICHLET_ALPHA * (DIRICHLET_ALPHA_DECAY ** max(0, iteration))
+
     for game_idx in range(NUM_GAMES):
         current_board, used_book = book_starts.sample_book_board(iteration)
         if used_book:
@@ -923,6 +928,8 @@ def MCTS_self_play(chessnet, cpu, iteration):
             })
 
         all_games.append(dataset_with_values)
+
+    DIRICHLET_ALPHA = saved_alpha
 
     path = save_as_npz(all_games, cpu, iteration)
     print(f"Saved {len(all_games)} games to {path}")
