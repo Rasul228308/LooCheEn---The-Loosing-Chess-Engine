@@ -36,6 +36,15 @@ LR_GAMMA = 0.5
 NUM_EPOCHS = 256
 POLICY_LOSS_WEIGHT = 1.0
 VALUE_LOSS_WEIGHT = 1.0
+Q_LOSS_WEIGHT = 0.5
+WEIGHT_DECAY = 1e-2
+WARMUP_EPOCHS = 5
+GRAD_CLIP_NORM = 1.0
+MOVES_LEFT_LOSS_WEIGHT = 0.1
+MOVES_LEFT_FC_SIZE = 64
+LR_SCHEDULER = "cosine"
+GRADIENT_ACCUMULATION_STEPS = 1
+SAVE_LOSS_PLOT = False
 CHECKPOINT_PREFIX = "current_net_trained8"
 MAX_REPLAY_POSITIONS = 50000
 MAX_TRAIN_POSITIONS = 150000
@@ -49,21 +58,32 @@ SOURCE_FRACTION_LIMITS = {
     "solved": 0.1,
 }
 SOURCE_WEIGHTS = {
-    "selfplay": (1.0, 1.0),
-    "solved": (1.0, 1.0),
-    "book": (0.2, 0.0),
-    "lichess": (0.15, 0.0),
-    "unknown": (1.0, 1.0),
+    "selfplay": (1.0, 1.0, 1.0),
+    "solved": (1.0, 1.0, 0.0),
+    "book": (0.2, 0.0, 0.0),
+    "lichess": (0.15, 0.0, 0.0),
+    "unknown": (1.0, 1.0, 0.0),
 }
+PER_BATCH_SOURCE_QUOTAS = False
+SOURCE_BATCH_QUOTAS = {}
+
+_settings_loaded = False
 
 
 def load_settings():
     global INPUT_CHANNELS, NUM_RESIDUAL_BLOCKS, BATCH_SIZE, PATIENCE, PRINT_INTERVAL
     global LEARNING_RATE, LR_STEP_SIZE, LR_GAMMA, NUM_EPOCHS, CONV_CHANNELS
     global SE_CHANNELS, POLICY_CHANNELS, VALUE_FC_SIZE, POLICY_LOSS_WEIGHT
-    global VALUE_LOSS_WEIGHT, MAX_REPLAY_POSITIONS, MAX_TRAIN_POSITIONS
+    global VALUE_LOSS_WEIGHT, Q_LOSS_WEIGHT, MAX_REPLAY_POSITIONS, MAX_TRAIN_POSITIONS
     global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR
-    global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS
+    global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS
+    global WEIGHT_DECAY, WARMUP_EPOCHS, GRAD_CLIP_NORM, MOVES_LEFT_LOSS_WEIGHT, MOVES_LEFT_FC_SIZE, LR_SCHEDULER
+    global GRADIENT_ACCUMULATION_STEPS, SAVE_LOSS_PLOT
+    global _settings_loaded
+
+    if _settings_loaded:
+        return
+    _settings_loaded = True
 
     with open("settings.json") as f:
         data = json.load(f)
@@ -85,6 +105,15 @@ def load_settings():
     VALUE_FC_SIZE = int(settings.get("value_fc_size", VALUE_FC_SIZE))
     POLICY_LOSS_WEIGHT = float(settings.get("policy_loss_weight", POLICY_LOSS_WEIGHT))
     VALUE_LOSS_WEIGHT = float(settings.get("value_loss_weight", VALUE_LOSS_WEIGHT))
+    Q_LOSS_WEIGHT = float(settings.get("q_loss_weight", Q_LOSS_WEIGHT))
+    MOVES_LEFT_LOSS_WEIGHT = float(settings.get("moves_left_loss_weight", MOVES_LEFT_LOSS_WEIGHT))
+    MOVES_LEFT_FC_SIZE = int(settings.get("moves_left_fc_size", MOVES_LEFT_FC_SIZE))
+    WEIGHT_DECAY = float(settings.get("weight_decay", WEIGHT_DECAY))
+    WARMUP_EPOCHS = int(settings.get("warmup_epochs", WARMUP_EPOCHS))
+    GRAD_CLIP_NORM = float(settings.get("grad_clip_norm", GRAD_CLIP_NORM))
+    LR_SCHEDULER = str(settings.get("lr_scheduler", LR_SCHEDULER))
+    GRADIENT_ACCUMULATION_STEPS = int(settings.get("gradient_accumulation_steps", GRADIENT_ACCUMULATION_STEPS))
+    SAVE_LOSS_PLOT = bool(settings.get("save_loss_plot", SAVE_LOSS_PLOT))
     MAX_REPLAY_POSITIONS = int(
         settings.get("max_replay_positions", MAX_REPLAY_POSITIONS)
     )
@@ -104,24 +133,31 @@ def load_settings():
         "selfplay": (
             float(data_settings.get("selfplay_policy_weight", 1.0)),
             float(data_settings.get("selfplay_value_weight", 1.0)),
+            float(data_settings.get("selfplay_moves_left_weight", 1.0)),
         ),
         "solved": (
             float(data_settings.get("solved_policy_weight", 1.0)),
             float(data_settings.get("solved_value_weight", 1.0)),
+            float(data_settings.get("solved_moves_left_weight", 0.0)),
         ),
         "book": (
             float(data_settings.get("book_policy_weight", 0.2)),
             float(data_settings.get("book_value_weight", 0.0)),
+            float(data_settings.get("book_moves_left_weight", 0.0)),
         ),
         "lichess": (
             float(data_settings.get("lichess_policy_weight", 0.15)),
             float(data_settings.get("lichess_value_weight", 0.0)),
+            float(data_settings.get("lichess_moves_left_weight", 0.0)),
         ),
         "unknown": (
             float(data_settings.get("unknown_policy_weight", 1.0)),
             float(data_settings.get("unknown_value_weight", 1.0)),
+            float(data_settings.get("unknown_moves_left_weight", 0.0)),
         ),
     }
+    PER_BATCH_SOURCE_QUOTAS = bool(data_settings.get("per_batch_source_quotas", PER_BATCH_SOURCE_QUOTAS))
+    SOURCE_BATCH_QUOTAS = data_settings.get("source_batch_quotas", SOURCE_BATCH_QUOTAS)
 
     if INPUT_CHANNELS != encoding.INPUT_CHANNELS:
         raise ValueError(
@@ -136,8 +172,18 @@ def load_settings():
     print(f"SE_CHANNELS: {SE_CHANNELS}")
     print(f"POLICY_CHANNELS: {POLICY_CHANNELS}")
     print(f"VALUE_FC_SIZE: {VALUE_FC_SIZE}")
+    print(f"POLICY_LOSS_WEIGHT: {POLICY_LOSS_WEIGHT}")
+    print(f"VALUE_LOSS_WEIGHT: {VALUE_LOSS_WEIGHT}")
+    print(f"Q_LOSS_WEIGHT: {Q_LOSS_WEIGHT}")
+    print(f"MOVES_LEFT_LOSS_WEIGHT: {MOVES_LEFT_LOSS_WEIGHT}")
     print(f"BATCH_SIZE: {BATCH_SIZE}")
     print(f"LEARNING_RATE: {LEARNING_RATE}")
+    print(f"WEIGHT_DECAY: {WEIGHT_DECAY}")
+    print(f"WARMUP_EPOCHS: {WARMUP_EPOCHS}")
+    print(f"GRAD_CLIP_NORM: {GRAD_CLIP_NORM}")
+    print(f"LR_SCHEDULER: {LR_SCHEDULER}")
+    print(f"GRADIENT_ACCUMULATION_STEPS: {GRADIENT_ACCUMULATION_STEPS}")
+    print(f"SAVE_LOSS_PLOT: {SAVE_LOSS_PLOT}")
     print(f"NUM_EPOCHS: {NUM_EPOCHS}")
     print(f"MAX_REPLAY_POSITIONS: {MAX_REPLAY_POSITIONS}")
     print(f"MAX_TRAIN_POSITIONS: {MAX_TRAIN_POSITIONS}")
@@ -176,9 +222,11 @@ class BoardData(Dataset):
         self.X = dataset[:, 0]
         self.y_p = dataset[:, 1]
         self.y_v = dataset[:, 2]
-        self.policy_weights = dataset[:, 3]
-        self.value_weights = dataset[:, 4]
-        self.sources = dataset[:, 5]
+        self.y_q = dataset[:, 3]
+        self.policy_weights = dataset[:, 4]
+        self.value_weights = dataset[:, 5]
+        self.sources = dataset[:, 6]
+        self.moves_left = dataset[:, 7]
 
     def __len__(self):
         return len(self.X)
@@ -187,13 +235,79 @@ class BoardData(Dataset):
         state = np.asarray(self.X[idx], dtype=np.float32).transpose(2, 0, 1)
         policy = np.asarray(self.y_p[idx], dtype=np.float32)
         value = np.float32(self.y_v[idx])
+        q_value = np.float32(self.y_q[idx])
         policy_weight = np.float32(self.policy_weights[idx])
         value_weight = np.float32(self.value_weights[idx])
         source = str(self.sources[idx])
-        return state, policy, value, policy_weight, value_weight, source
+        moves_left = np.float32(self.moves_left[idx])
+        return state, policy, value, q_value, policy_weight, value_weight, source, moves_left
 
     def source_counts(self):
         return Counter(str(source) for source in self.sources)
+
+
+class SourceQuotaBatchSampler:
+    def __init__(self, dataset, batch_size, source_quotas):
+        self.batch_size = batch_size
+        self.source_indices = defaultdict(list)
+        for idx, source in enumerate(dataset.sources):
+            self.source_indices[str(source)].append(idx)
+        self.quotas = {}
+        for src, val in source_quotas.items():
+            if isinstance(val, float):
+                self.quotas[str(src)] = int(val * batch_size)
+            else:
+                self.quotas[str(src)] = int(val)
+        self.quota_sources = set(self.quotas.keys())
+        total = sum(len(v) for v in self.source_indices.values())
+        self._num_batches = max(1, (total + batch_size - 1) // batch_size)
+
+    def __len__(self):
+        return self._num_batches
+
+    def __iter__(self):
+        import random
+        pools = {s: list(idxs) for s, idxs in self.source_indices.items()}
+        for s in pools:
+            random.shuffle(pools[s])
+        ptrs = {s: 0 for s in pools}
+        total_available = sum(len(v) for v in pools.values())
+        emitted = 0
+        while emitted < total_available:
+            batch = []
+            for src, max_count in self.quotas.items():
+                pool = pools.get(src, [])
+                avail = min(max_count, len(pool) - ptrs.get(src, 0))
+                batch.extend(pool[ptrs[src]:ptrs[src] + avail])
+                ptrs[src] += avail
+            needed = self.batch_size - len(batch)
+            if needed > 0:
+                remaining = []
+                source_of = {}
+                for src, pool in pools.items():
+                    start = ptrs.get(src, 0)
+                    for idx in pool[start:]:
+                        remaining.append(idx)
+                        source_of[idx] = src
+                if len(remaining) <= needed:
+                    take = remaining
+                    for src in pools:
+                        ptrs[src] = len(pools[src])
+                else:
+                    take = random.sample(remaining, needed)
+                    consumed = set(take)
+                    for src, pool in pools.items():
+                        start = ptrs.get(src, 0)
+                        for offset, idx in enumerate(pool[start:], start=start):
+                            if idx not in consumed:
+                                ptrs[src] = offset
+                                break
+                        else:
+                            ptrs[src] = len(pool)
+            random.shuffle(batch)
+            if batch:
+                yield batch
+                emitted += len(batch)
 
 
 class ConvBlock(nn.Module):
@@ -258,6 +372,11 @@ class OutBlock(nn.Module):
         self.value_fc1 = nn.Linear(32 * 8 * 8, VALUE_FC_SIZE)
         self.value_fc2 = nn.Linear(VALUE_FC_SIZE, 3)
 
+        self.moves_left_conv = nn.Conv2d(CONV_CHANNELS, 32, kernel_size=1)
+        self.moves_left_bn = nn.BatchNorm2d(32)
+        self.moves_left_fc1 = nn.Linear(32 * 8 * 8, MOVES_LEFT_FC_SIZE)
+        self.moves_left_fc2 = nn.Linear(MOVES_LEFT_FC_SIZE, 1)
+
     def forward(self, x):
         policy = F.relu(self.policy_bn1(self.policy_conv1(x)))
         policy = self.policy_conv2(policy)
@@ -266,11 +385,17 @@ class OutBlock(nn.Module):
         policy = F.softmax(policy, dim=1)
 
         value = F.relu(self.value_bn(self.value_conv(x)))
-        value = value.view(-1, 32 * 8 * 8)
+        value = value.reshape(-1, 32 * 8 * 8)
         value = F.relu(self.value_fc1(value))
         value = F.softmax(self.value_fc2(value), dim=1)
 
-        return policy, value
+        moves_left = F.relu(self.moves_left_bn(self.moves_left_conv(x)))
+        moves_left = moves_left.reshape(-1, 32 * 8 * 8)
+        moves_left = F.relu(self.moves_left_fc1(moves_left))
+        moves_left = self.moves_left_fc2(moves_left)
+        moves_left = torch.sigmoid(moves_left)
+
+        return policy, value, moves_left
 
 
 class ChessNet(nn.Module):
@@ -292,10 +417,10 @@ class ChessNet(nn.Module):
 
 def scalar_value_to_wdl(value):
     value = value.view(-1)
-    target = torch.zeros((value.shape[0], 3), device=value.device, dtype=torch.float32)
+    target = torch.empty((value.shape[0], 3), device=value.device, dtype=torch.float32)
     target[:, 0] = (value > 0.5).float()
-    target[:, 1] = (value.abs() <= 0.5).float()
     target[:, 2] = (value < -0.5).float()
+    target[:, 1] = 1.0 - target[:, 0] - target[:, 2]
     return target
 
 
@@ -319,10 +444,13 @@ class ChessLoss(nn.Module):
         policy_pred,
         policy_weight=None,
         value_weight=None,
+        target_moves_left=None,
+        moves_left_pred=None,
+        moves_left_weight=None,
         return_parts=False,
     ):
-        policy_pred = policy_pred.clamp_min(1e-8)
-        value_pred = value_pred.clamp_min(1e-8)
+        policy_pred = policy_pred.clamp_min_(1e-8)
+        value_pred = value_pred.clamp_min_(1e-8)
 
         policy_error = -(target_policy.float() * policy_pred.log()).sum(dim=1)
         target_wdl = scalar_value_to_wdl(target_value.float())
@@ -338,15 +466,35 @@ class ChessLoss(nn.Module):
 
         policy_component = POLICY_LOSS_WEIGHT * policy_weight * policy_error
         value_component = VALUE_LOSS_WEIGHT * value_weight * value_error
-        total_error = (policy_component + value_component).mean()
+
+        if target_moves_left is not None and moves_left_pred is not None:
+            valid = ~torch.isnan(target_moves_left)
+            if valid.any():
+                ml_error = F.smooth_l1_loss(
+                    moves_left_pred.view(-1)[valid],
+                    target_moves_left.view(-1)[valid],
+                    reduction='none'
+                )
+                if moves_left_weight is None:
+                    moves_left_weight = torch.ones_like(ml_error)
+                else:
+                    moves_left_weight = moves_left_weight.float().view(-1)[valid]
+                moves_left_component = MOVES_LEFT_LOSS_WEIGHT * moves_left_weight * ml_error
+            else:
+                moves_left_component = torch.zeros(1, device=value_pred.device)
+        else:
+            moves_left_component = torch.zeros(1, device=value_pred.device)
+
+        total_error = (policy_component + value_component + moves_left_component).mean()
         if return_parts:
-            return total_error, policy_component.mean(), value_component.mean()
+            return total_error, policy_component.mean(), value_component.mean(), moves_left_component.mean()
         return total_error
 
 
 def _source_weights(source):
     source = str(source or "unknown").lower()
-    return SOURCE_WEIGHTS.get(source, SOURCE_WEIGHTS["unknown"])
+    pw, vw, mw = SOURCE_WEIGHTS.get(source, SOURCE_WEIGHTS["unknown"])
+    return pw, vw, mw
 
 
 def _one_hot_policy(move_index):
@@ -391,11 +539,10 @@ def _coerce_dict_row(row):
 
     has_value = "value" in row
     value = float(row.get("value", 0.0))
+    q_value = float(row.get("q_value", value))
     source = str(row.get("source", "selfplay")).lower()
-    policy_weight, value_weight = _source_weights(source)
+    policy_weight, value_weight, moves_left_weight = _source_weights(source)
 
-    if not has_value and "value_weight" not in row:
-        value_weight = 0.0
     if "weight" in row:
         policy_weight = float(row["weight"])
         value_weight = float(row["weight"])
@@ -403,14 +550,20 @@ def _coerce_dict_row(row):
         policy_weight = float(row["policy_weight"])
     if "value_weight" in row:
         value_weight = float(row["value_weight"])
+    if not has_value:
+        value_weight = 0.0
+
+    moves_left = float(row.get("moves_left", float("nan")))
 
     return [
         state.astype(np.float32),
         policy.astype(np.float32),
         value,
+        q_value,
         policy_weight,
         value_weight,
         source,
+        moves_left,
     ]
 
 
@@ -447,7 +600,9 @@ def _coerce_sequence_row(row):
     if len(row) >= 6 and np.isscalar(row[5]):
         value_weight = float(row[5])
 
-    source_policy_weight, source_value_weight = _source_weights(source)
+    q_value = value
+
+    source_policy_weight, source_value_weight, _ = _source_weights(source)
     if explicit_weight is not None:
         source_policy_weight = explicit_weight
         source_value_weight = explicit_weight
@@ -460,9 +615,11 @@ def _coerce_sequence_row(row):
         state.astype(np.float32),
         policy.astype(np.float32),
         value,
+        q_value,
         source_policy_weight,
         source_value_weight,
         source,
+        float("nan"),
     ]
 
 
@@ -486,10 +643,10 @@ def describe_rows(rows, label):
     policy_weight_sums = defaultdict(float)
     value_weight_sums = defaultdict(float)
     for row in rows:
-        source = str(row[5])
+        source = str(row[6])
         counts[source] += 1
-        policy_weight_sums[source] += float(row[3])
-        value_weight_sums[source] += float(row[4])
+        policy_weight_sums[source] += float(row[4])
+        value_weight_sums[source] += float(row[5])
 
     if not counts:
         print(f"{label}: no compatible rows")
@@ -561,23 +718,32 @@ def _rows_from_npz(path, fallback_source):
             if "sources" in shard
             else np.full(len(states), fallback_source, dtype=object)
         )
+        q_values = shard["q_values"] if "q_values" in shard else None
+        moves_left_arr = shard["moves_left"] if "moves_left" in shard else None
         policy_weights = shard["policy_weights"] if "policy_weights" in shard else None
         value_weights = shard["value_weights"] if "value_weights" in shard else None
 
+        spw, svw, smw = _source_weights(fallback_source)
         for idx in range(len(states)):
-            row = {
-                "state": states[idx],
-                "policy_or_move": policies_or_moves[idx],
-                "value": values[idx],
-                "source": str(sources[idx]),
-            }
-            if policy_weights is not None:
-                row["policy_weight"] = float(policy_weights[idx])
-            if value_weights is not None:
-                row["value_weight"] = float(value_weights[idx])
-            rows.append(row)
+            policy = _coerce_policy(policies_or_moves[idx])
+            val = float(values[idx])
+            q_v = float(q_values[idx]) if q_values is not None else val
+            ml = float(moves_left_arr[idx]) if moves_left_arr is not None else float("nan")
+            src = str(sources[idx])
+            pw = float(policy_weights[idx]) if policy_weights is not None else spw
+            vw = float(value_weights[idx]) if value_weights is not None else svw
+            rows.append([
+                np.asarray(states[idx], dtype=np.float32),
+                policy.astype(np.float32),
+                val,
+                q_v,
+                pw,
+                vw,
+                src,
+                ml,
+            ])
 
-    return _coerce_dataset_rows(rows)
+    return rows
 
 
 def _load_training_shard(path, fallback_source):
@@ -629,12 +795,12 @@ def apply_source_fraction_limits(rows):
         if limit >= 1.0:
             continue
         if limit <= 0.0:
-            kept = [row for row in kept if str(row[5]) != source]
+            kept = [row for row in kept if str(row[6]) != source]
             continue
 
         while kept:
             total = len(kept)
-            source_rows = [row for row in kept if str(row[5]) == source]
+            source_rows = [row for row in kept if str(row[6]) == source]
             max_source_rows = int(limit * total)
             if len(source_rows) <= max_source_rows:
                 break
@@ -645,7 +811,7 @@ def apply_source_fraction_limits(rows):
             kept = [
                 row
                 for row in kept
-                if str(row[5]) != source or id(row) in keep_source
+                if str(row[6]) != source or id(row) in keep_source
             ]
 
     return kept
@@ -689,9 +855,10 @@ def load_some_previous_games(iteration):
             try:
                 with open(file, "rb") as pickle_in:
                     loaded_rows.extend(_coerce_dataset_rows(pickle.load(pickle_in)))
-                loaded_rows = _cap_rows(loaded_rows, MAX_REPLAY_POSITIONS)
             except Exception as e:
                 print(f"Error loading {file}: {e}")
+
+        loaded_rows = _cap_rows(loaded_rows, MAX_REPLAY_POSITIONS)
 
     print(f"loaded {total_loaded_files} files")
 
@@ -750,17 +917,14 @@ def train(net, dataset, iteration=0):
     load_settings()
 
     rows = _cap_rows(_coerce_dataset_rows(dataset), MAX_TRAIN_POSITIONS)
-    describe_rows(rows, "current iteration data")
     previous_games = load_some_previous_games(iteration - 1)
     if len(previous_games) > 0:
         rows.extend(previous_games.tolist())
         rows = _cap_rows(rows, MAX_TRAIN_POSITIONS)
-    describe_rows(rows, "self-play plus replay data")
 
     external_rows = load_external_training_rows()
     if external_rows:
         rows.extend(external_rows)
-        describe_rows(rows, "combined data before source limits")
         rows = apply_source_fraction_limits(rows)
         rows = _cap_rows(rows, MAX_TRAIN_POSITIONS)
 
@@ -775,12 +939,26 @@ def train(net, dataset, iteration=0):
 
     net.to(DEVICE)
     net.train()
+    torch.set_num_threads(4)
 
     criterion = ChessLoss().to(DEVICE)
-    optimizer = optim.AdamW(net.parameters(), lr=LEARNING_RATE, weight_decay=1e-4)
-    scheduler = optim.lr_scheduler.StepLR(
-        optimizer, step_size=LR_STEP_SIZE, gamma=LR_GAMMA
-    )
+    optimizer = optim.AdamW(net.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    if LR_SCHEDULER == "cosine":
+        warmup_scheduler = optim.lr_scheduler.LinearLR(
+            optimizer, start_factor=0.001, total_iters=max(1, WARMUP_EPOCHS)
+        )
+        cosine_scheduler = optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=max(1, NUM_EPOCHS - WARMUP_EPOCHS), eta_min=1e-5
+        )
+        scheduler = optim.lr_scheduler.SequentialLR(
+            optimizer,
+            [warmup_scheduler, cosine_scheduler],
+            milestones=[max(1, WARMUP_EPOCHS)],
+        )
+    else:
+        scheduler = optim.lr_scheduler.StepLR(
+            optimizer, step_size=LR_STEP_SIZE, gamma=LR_GAMMA
+        )
     scaler = GradScaler(enabled=torch.cuda.is_available())
 
     split_idx = max(1, int(len(dataset) * 0.85))
@@ -793,11 +971,17 @@ def train(net, dataset, iteration=0):
     print(f"validation source counts: {dict(val_set.source_counts())}")
 
     pin_memory = torch.cuda.is_available()
-    train_loader = DataLoader(
-        train_set, batch_size=BATCH_SIZE, shuffle=True, num_workers=0, pin_memory=pin_memory
-    )
+    if PER_BATCH_SOURCE_QUOTAS and SOURCE_BATCH_QUOTAS:
+        batch_sampler = SourceQuotaBatchSampler(train_set, BATCH_SIZE, SOURCE_BATCH_QUOTAS)
+        train_loader = DataLoader(
+            train_set, batch_sampler=batch_sampler, num_workers=2, pin_memory=pin_memory
+        )
+    else:
+        train_loader = DataLoader(
+            train_set, batch_size=BATCH_SIZE, shuffle=True, num_workers=2, pin_memory=pin_memory
+        )
     val_loader = DataLoader(
-        val_set, batch_size=BATCH_SIZE, shuffle=False, num_workers=0, pin_memory=pin_memory
+        val_set, batch_size=BATCH_SIZE, shuffle=False, num_workers=2, pin_memory=pin_memory
     )
 
     best_val_loss = float("inf")
@@ -814,34 +998,54 @@ def train(net, dataset, iteration=0):
         total_train_loss = 0.0
         total_train_policy_loss = 0.0
         total_train_value_loss = 0.0
+        total_train_moves_left_loss = 0.0
+        cum_data_ms = 0.0
+        cum_fwd_ms = 0.0
+        cum_bwd_opt_ms = 0.0
 
         for i, data in enumerate(train_loader, 0):
-            state, policy, value, policy_weight, value_weight, _ = data
+            t0 = time.perf_counter()
+            state, policy, z_value, q_value, policy_weight, value_weight, _, moves_left = data
             state = state.to(DEVICE).float()
             policy = policy.to(DEVICE).float()
-            value = value.to(DEVICE).float()
+            z_value = z_value.to(DEVICE).float()
+            q_value = q_value.to(DEVICE).float()
+            value = (1.0 - Q_LOSS_WEIGHT) * z_value + Q_LOSS_WEIGHT * q_value
             policy_weight = policy_weight.to(DEVICE).float()
             value_weight = value_weight.to(DEVICE).float()
+            moves_left = moves_left.to(DEVICE).float()
+            t1 = time.perf_counter()
 
             with autocast(enabled=torch.cuda.is_available()):
-                policy_pred, value_pred = net(state)
-                loss, policy_loss, value_loss = criterion(
+                policy_pred, value_pred, moves_left_pred = net(state)
+                loss, policy_loss, value_loss, moves_left_loss = criterion(
                     value,
                     value_pred,
                     policy,
                     policy_pred,
                     policy_weight,
                     value_weight,
+                    target_moves_left=moves_left,
+                    moves_left_pred=moves_left_pred,
                     return_parts=True,
                 )
+            t2 = time.perf_counter()
 
             scaler.scale(loss).backward()
-            scaler.step(optimizer)
-            scaler.update()
-            optimizer.zero_grad(set_to_none=True)
+            if (i + 1) % GRADIENT_ACCUMULATION_STEPS == 0:
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(net.parameters(), GRAD_CLIP_NORM)
+                scaler.step(optimizer)
+                scaler.update()
+                optimizer.zero_grad(set_to_none=True)
+            t3 = time.perf_counter()
             total_train_loss += loss.item()
             total_train_policy_loss += policy_loss.item()
             total_train_value_loss += value_loss.item()
+            total_train_moves_left_loss += moves_left_loss.item()
+            cum_data_ms += (t1 - t0) * 1000.0
+            cum_fwd_ms += (t2 - t1) * 1000.0
+            cum_bwd_opt_ms += (t3 - t2) * 1000.0
 
             if (i + 1) % PRINT_INTERVAL == 0:
                 q_pred = wdl_to_q(value_pred[0]).item()
@@ -857,56 +1061,75 @@ def train(net, dataset, iteration=0):
                 print(f"Policy: target={policy[0].argmax().item()}, pred={policy_pred[0].argmax().item()}")
                 print(f"Value: target={value[0].item()}, pred_q={q_pred:.4f}")
 
-        net.eval()
-        total_val_loss = 0.0
-        total_val_policy_loss = 0.0
-        total_val_value_loss = 0.0
+        if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1:
+            net.eval()
+            total_val_loss = 0.0
+            total_val_policy_loss = 0.0
+            total_val_value_loss = 0.0
+            total_val_moves_left_loss = 0.0
 
-        with torch.no_grad():
-            for i, data in enumerate(val_loader, 0):
-                state, policy, value, policy_weight, value_weight, _ = data
-                state = state.to(DEVICE).float()
-                policy = policy.to(DEVICE).float()
-                value = value.to(DEVICE).float()
-                policy_weight = policy_weight.to(DEVICE).float()
-                value_weight = value_weight.to(DEVICE).float()
+            with torch.no_grad():
+                for i, data in enumerate(val_loader, 0):
+                    state, policy, value, _, policy_weight, value_weight, _, moves_left = data
+                    state = state.to(DEVICE).float()
+                    policy = policy.to(DEVICE).float()
+                    value = value.to(DEVICE).float()
+                    policy_weight = policy_weight.to(DEVICE).float()
+                    value_weight = value_weight.to(DEVICE).float()
+                    moves_left = moves_left.to(DEVICE).float()
 
-                policy_pred, value_pred = net(state)
-                loss, policy_loss, value_loss = criterion(
-                    value,
-                    value_pred,
-                    policy,
-                    policy_pred,
-                    policy_weight,
-                    value_weight,
-                    return_parts=True,
-                )
-                total_val_loss += loss.item()
-                total_val_policy_loss += policy_loss.item()
-                total_val_value_loss += value_loss.item()
+                    policy_pred, value_pred, moves_left_pred = net(state)
+                    loss, policy_loss, value_loss, moves_left_loss = criterion(
+                        value,
+                        value_pred,
+                        policy,
+                        policy_pred,
+                        policy_weight,
+                        value_weight,
+                        target_moves_left=moves_left,
+                        moves_left_pred=moves_left_pred,
+                        return_parts=True,
+                    )
+                    total_val_loss += loss.item()
+                    total_val_policy_loss += policy_loss.item()
+                    total_val_value_loss += value_loss.item()
+                    total_val_moves_left_loss += moves_left_loss.item()
 
-        avg_train_loss = total_train_loss / max(1, len(train_loader))
-        avg_val_loss = total_val_loss / max(1, len(val_loader))
-        avg_train_policy_loss = total_train_policy_loss / max(1, len(train_loader))
-        avg_train_value_loss = total_train_value_loss / max(1, len(train_loader))
-        avg_val_policy_loss = total_val_policy_loss / max(1, len(val_loader))
-        avg_val_value_loss = total_val_value_loss / max(1, len(val_loader))
+            avg_val_loss = total_val_loss / max(1, len(val_loader))
+            avg_val_policy_loss = total_val_policy_loss / max(1, len(val_loader))
+            avg_val_value_loss = total_val_value_loss / max(1, len(val_loader))
+            avg_val_moves_left_loss = total_val_moves_left_loss / max(1, len(val_loader))
+        else:
+            avg_val_loss = best_val_loss
+            avg_val_policy_loss = 0.0
+            avg_val_value_loss = 0.0
+            avg_val_moves_left_loss = 0.0
 
         train_losses.append(avg_train_loss)
         val_losses.append(avg_val_loss)
         print(
             f"Epoch {epoch + 1}: train_loss={avg_train_loss:.6f} "
-            f"(policy={avg_train_policy_loss:.6f}, value={avg_train_value_loss:.6f}), "
-            f"val_loss={avg_val_loss:.6f} "
-            f"(policy={avg_val_policy_loss:.6f}, value={avg_val_value_loss:.6f})"
+            f"(policy={avg_train_policy_loss:.6f}, value={avg_train_value_loss:.6f}, "
+            f"moves_left={avg_train_moves_left_loss:.6f})"
+            + (f", val_loss={avg_val_loss:.6f} "
+               f"(policy={avg_val_policy_loss:.6f}, value={avg_val_value_loss:.6f}, "
+               f"moves_left={avg_val_moves_left_loss:.6f})"
+               if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1 else "")
+        )
+        batches = max(1, len(train_loader))
+        print(
+            f"Epoch timing: data_load={cum_data_ms:.0f}ms "
+            f"forward={cum_fwd_ms:.0f}ms backward+opt={cum_bwd_opt_ms:.0f}ms "
+            f"({cum_data_ms/batches:.2f}/{cum_fwd_ms/batches:.2f}/{cum_bwd_opt_ms/batches:.2f}ms per batch)"
         )
 
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
             counter = 0
             print("Early stopping counter reset")
-            save_model_checkpoint(net, best_checkpoint_path)
-            saved_best = True
+            if epoch % 4 == 0 or epoch == NUM_EPOCHS - 1:
+                save_model_checkpoint(net, best_checkpoint_path)
+                saved_best = True
         else:
             counter += 1
             print(f"Early stopping counter: {counter} out of {PATIENCE}")
@@ -919,23 +1142,24 @@ def train(net, dataset, iteration=0):
 
         scheduler.step()
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
-    epoch_range = range(1, len(train_losses) + 1)
+    if SAVE_LOSS_PLOT:
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
+        epoch_range = range(1, len(train_losses) + 1)
 
-    ax1.plot(epoch_range, train_losses, label="Train Loss")
-    ax1.set_xlabel("Epoch")
-    ax1.set_ylabel("Loss")
-    ax1.set_title("Train Loss vs Epoch")
-    ax1.legend()
+        ax1.plot(epoch_range, train_losses, label="Train Loss")
+        ax1.set_xlabel("Epoch")
+        ax1.set_ylabel("Loss")
+        ax1.set_title("Train Loss vs Epoch")
+        ax1.legend()
 
-    ax2.plot(epoch_range, val_losses, label="Validation Loss")
-    ax2.set_xlabel("Epoch")
-    ax2.set_ylabel("Loss")
-    ax2.set_title("Validation Loss vs Epoch")
-    ax2.legend()
+        ax2.plot(epoch_range, val_losses, label="Validation Loss")
+        ax2.set_xlabel("Epoch")
+        ax2.set_ylabel("Loss")
+        ax2.set_title("Validation Loss vs Epoch")
+        ax2.legend()
 
-    plt.savefig(f"loss_vs_epoch_iter{iteration}.png")
-    plt.close(fig)
+        plt.savefig(f"loss_vs_epoch_iter{iteration}.png")
+        plt.close(fig)
 
     if saved_best:
         load_model_checkpoint(net, best_checkpoint_path, strict=True)

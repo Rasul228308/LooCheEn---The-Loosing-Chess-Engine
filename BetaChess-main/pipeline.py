@@ -34,11 +34,18 @@ EVALUATION_MAX_FULLMOVES = 120
 PROMOTION_SCORE = 0.55
 PROMOTION_LOG = "promotion_history.jsonl"
 
+_settings_loaded = False
+
 
 def load_settings():
     global NUM_PROCESSES_MCTS, NUM_ITERATIONS, MAX_CURRENT_ITERATION_POSITIONS
     global EVALUATION_ENABLED, EVALUATION_NUM_GAMES, EVALUATION_NUM_READS
     global EVALUATION_MAX_FULLMOVES, PROMOTION_SCORE, PROMOTION_LOG
+    global _settings_loaded
+
+    if _settings_loaded:
+        return
+    _settings_loaded = True
     with open("settings.json") as f:
         settings = json.load(f)
     NUM_PROCESSES_MCTS = int(settings["general"]["num_processes"])
@@ -122,6 +129,11 @@ def ensure_checkpoint(iteration):
 
 def run_MCTS(iteration):
     mp.set_start_method("spawn", force=True)
+    torch.set_num_threads(2)
+    try:
+        torch.set_num_interop_threads(1)
+    except RuntimeError:
+        pass
     current_net_filename = ensure_checkpoint(iteration)
     net = ChessNet()
 
@@ -162,11 +174,12 @@ def run_net_training(iteration):
         return
 
     datasets = []
+    t_pickle = time.time()
     for file in os.listdir(data_path):
         filename = os.path.join(data_path, file)
         try:
             with open(filename, "rb") as fo:
-                datasets.extend(pickle.load(fo, encoding="bytes"))
+                datasets.extend(pickle.load(fo))
             if (
                 MAX_CURRENT_ITERATION_POSITIONS > 0
                 and len(datasets) > MAX_CURRENT_ITERATION_POSITIONS
@@ -174,6 +187,9 @@ def run_net_training(iteration):
                 datasets = random.sample(datasets, MAX_CURRENT_ITERATION_POSITIONS)
         except Exception as e:
             print(f"Error loading {filename}: {e}")
+
+    pickle_sec = time.time() - t_pickle
+    print(f"Loaded {len(datasets)} positions in {pickle_sec:.2f}s ({len(datasets)/max(1e-6,pickle_sec):.0f} pos/s)")
 
     if len(datasets) == 0:
         print(f"No data found in {data_path}, skipping training")
@@ -219,6 +235,7 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
     print(f"Baseline: {baseline_path}")
     print(f"Candidate: {candidate_path}")
 
+    pgn_dir = "eval_pgns" if EVALUATION_ENABLED else None
     results = evaluate_candidate_checkpoints(
         candidate_path,
         baseline_path,
@@ -227,6 +244,8 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
         max_fullmoves=EVALUATION_MAX_FULLMOVES,
         promotion_score=PROMOTION_SCORE,
         verbose=False,
+        pgn_dir=pgn_dir,
+        iteration=iteration,
     )
     results["iteration"] = iteration
     append_promotion_log(PROMOTION_LOG, results)

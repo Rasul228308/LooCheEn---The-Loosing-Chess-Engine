@@ -23,10 +23,20 @@ def load_net_from_checkpoint(path):
     return net
 
 
-def play_eval_game(model_white, model_black, num_reads=128, max_fullmoves=120, verbose=False):
-    board = chess.variant.AntichessBoard()
+def _safe_outcome(board):
+    try:
+        result = board.outcome(claim_draw=True)
+    except TypeError:
+        result = board.outcome()
+    return result
 
-    while board.outcome(claim_draw=True) is None and board.fullmove_number <= max_fullmoves:
+
+def play_eval_game(model_white, model_black, num_reads=128, max_fullmoves=120, 
+                   start_board=None, verbose=False):
+    board = start_board if start_board is not None else chess.variant.AntichessBoard()
+    moves = []
+
+    while _safe_outcome(board) is None and board.fullmove_number <= max_fullmoves:
         model = model_white if board.turn == chess.WHITE else model_black
         best_move, _ = UCT_search(
             board,
@@ -36,14 +46,38 @@ def play_eval_game(model_white, model_black, num_reads=128, max_fullmoves=120, v
             search_mode="eval",
         )
         decoded_move = encoding.decode_action(best_move, board)
+        moves.append(decoded_move.uci())
         board.push(decoded_move)
 
         if verbose:
             print(board)
             print()
 
-    outcome = board.outcome(claim_draw=True)
-    return outcome.result() if outcome is not None else "1/2-1/2"
+    outcome = _safe_outcome(board)
+    result = outcome.result() if outcome is not None else "1/2-1/2"
+    return result, moves
+
+
+def game_to_pgn(moves, result, white_name, black_name):
+    pgn_moves = []
+    for i, uci in enumerate(moves):
+        move_num = i // 2 + 1
+        if i % 2 == 0:
+            pgn_moves.append(f"{move_num}. {uci}")
+        else:
+            pgn_moves.append(uci)
+    pgn_moves.append(result)
+    
+    pgn = (
+        f'[Event "BetaChess Evaluation"]\n'
+        f'[White "{white_name}"]\n'
+        f'[Black "{black_name}"]\n'
+        f'[Result "{result}"]\n'
+        f'[Variant "Antichess"]\n'
+        f'\n'
+        f'{" ".join(pgn_moves)}\n'
+    )
+    return pgn
 
 
 def score_for_candidate(result, candidate_color):
@@ -64,6 +98,8 @@ def evaluate_candidate(
     num_reads=128,
     max_fullmoves=120,
     verbose=False,
+    pgn_dir=None,
+    iteration=0,
 ):
     results = {
         "games": 0,
@@ -77,7 +113,7 @@ def evaluate_candidate(
     for game_idx in range(num_games):
         candidate_color = chess.WHITE if game_idx % 2 == 0 else chess.BLACK
         if candidate_color == chess.WHITE:
-            result = play_eval_game(
+            result, moves = play_eval_game(
                 candidate_net,
                 baseline_net,
                 num_reads=num_reads,
@@ -85,13 +121,22 @@ def evaluate_candidate(
                 verbose=verbose,
             )
         else:
-            result = play_eval_game(
+            result, moves = play_eval_game(
                 baseline_net,
                 candidate_net,
                 num_reads=num_reads,
                 max_fullmoves=max_fullmoves,
                 verbose=verbose,
             )
+
+        if pgn_dir:
+            os.makedirs(pgn_dir, exist_ok=True)
+            white_name = "candidate" if candidate_color == chess.WHITE else "baseline"
+            black_name = "baseline" if candidate_color == chess.WHITE else "candidate"
+            pgn = game_to_pgn(moves, result, white_name, black_name)
+            pgn_path = os.path.join(pgn_dir, f"iter{iteration}_game{game_idx}.pgn")
+            with open(pgn_path, "w") as f:
+                f.write(pgn)
 
         score = score_for_candidate(result, candidate_color)
         results["games"] += 1
@@ -133,6 +178,8 @@ def evaluate_candidate_checkpoints(
     max_fullmoves=120,
     promotion_score=0.55,
     verbose=False,
+    pgn_dir=None,
+    iteration=0,
 ):
     candidate_net = load_net_from_checkpoint(candidate_path)
     baseline_net = load_net_from_checkpoint(baseline_path)
@@ -143,6 +190,8 @@ def evaluate_candidate_checkpoints(
         num_reads=num_reads,
         max_fullmoves=max_fullmoves,
         verbose=verbose,
+        pgn_dir=pgn_dir,
+        iteration=iteration,
     )
     results["candidate_path"] = candidate_path
     results["baseline_path"] = baseline_path

@@ -5,6 +5,9 @@ import numpy as np
 INPUT_CHANNELS = 16
 MOVE_REPRESENTATION_SIZE = 8 * 8 * 73
 
+UNDERPROMOTION_TO_IDX = {chess.ROOK: 0, chess.KNIGHT: 1, chess.BISHOP: 2}
+IDX_TO_UNDERPROMOTION = {0: chess.ROOK, 1: chess.KNIGHT, 2: chess.BISHOP}
+
 KNIGHT_MOVEMENT_DXDY_TO_IDX = {
     (2, -1): 0,
     (2, 1): 1,
@@ -60,7 +63,7 @@ def encode_board(board):
 
     encoded[:, :, 12] = 1.0 if board.turn == chess.WHITE else 0.0
 
-    has_captures = any(board.is_capture(move) for move in board.legal_moves)
+    has_captures = next(board.generate_legal_captures(), None) is not None
     encoded[:, :, 13] = 1.0 if has_captures else 0.0
 
     encoded[:, :, 14] = min(board.halfmove_clock / 100.0, 1.0)
@@ -115,8 +118,8 @@ def encode_action(move, board):
     to_square = move.to_square
     promotion = move.promotion
 
-    from_row, from_col = divmod(from_square, 8)
-    to_row, to_col = divmod(to_square, 8)
+    from_row, from_col = from_square >> 3, from_square & 7
+    to_row, to_col = to_square >> 3, to_square & 7
 
     dx, dy = to_row - from_row, to_col - from_col
     piece = board.piece_type_at(from_square)
@@ -136,13 +139,12 @@ def encode_action(move, board):
     elif piece == chess.KNIGHT:
         idx = 56 + KNIGHT_MOVEMENT_DXDY_TO_IDX[(dx, dy)]
     elif piece == chess.PAWN and to_row in [0, 7] and promotion is not None:
-        underpromotion_dict = {chess.ROOK: 0, chess.KNIGHT: 1, chess.BISHOP: 2}
         if abs(dx) == 1 and dy == 0:
-            idx = 64 + underpromotion_dict[promotion]
+            idx = 64 + UNDERPROMOTION_TO_IDX[promotion]
         elif abs(dx) == 1 and dy == -1:
-            idx = 67 + underpromotion_dict[promotion]
+            idx = 67 + UNDERPROMOTION_TO_IDX[promotion]
         elif abs(dx) == 1 and dy == 1:
-            idx = 70 + underpromotion_dict[promotion]
+            idx = 70 + UNDERPROMOTION_TO_IDX[promotion]
 
     if idx is None:
         raise ValueError(f"Cannot encode move {move.uci()} from board {board.fen()}")
@@ -192,9 +194,7 @@ def decode_action(encoded, board):
     else:
         dx = 1 if board.turn == chess.WHITE else -1
         dy = [0, -1, 1][((idx - 64) // 3) % 3]
-        promotion = {0: chess.ROOK, 1: chess.KNIGHT, 2: chess.BISHOP}[
-            (idx - 64) % 3
-        ]
+        promotion = IDX_TO_UNDERPROMOTION[(idx - 64) % 3]
 
     to_row = from_row + dx
     if piece == chess.PAWN and promotion is None and to_row in [0, 7]:

@@ -85,6 +85,30 @@ def benchmark_inference(net, batch, repeats, warmup_repeats):
     return total_positions / elapsed, elapsed
 
 
+def benchmark_onnx_inference(onnx_path, positions, repeats, warmup_repeats):
+    import onnxruntime as ort
+
+    try:
+        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    except Exception:
+        providers = ["CPUExecutionProvider"]
+    session = ort.InferenceSession(onnx_path, providers=providers)
+
+    encoded = [encoding.encode_board(board).transpose(2, 0, 1) for board in positions]
+    batch_np = np.stack(encoded).astype(np.float32)
+
+    for _ in range(max(1, warmup_repeats)):
+        session.run(None, {"input": batch_np})
+
+    start = time.perf_counter()
+    for _ in range(repeats):
+        session.run(None, {"input": batch_np})
+    elapsed = max(time.perf_counter() - start, 1e-9)
+
+    total_positions = len(positions) * repeats
+    return total_positions / elapsed, elapsed
+
+
 def benchmark_search(net, positions, reads, searches, profile_mcts=False):
     profiler = MCTS.MCTSProfiler() if profile_mcts else None
     start = time.perf_counter()
@@ -102,6 +126,29 @@ def benchmark_search(net, positions, reads, searches, profile_mcts=False):
 
     total_reads = reads * searches
     return total_reads / elapsed, elapsed, profiler
+
+
+def benchmark_selfplay(net, num_games, num_reads, max_moves):
+    total_moves = 0
+    start = time.perf_counter()
+
+    for game_idx in range(num_games):
+        board = chess.variant.AntichessBoard()
+        root = None
+        while board.outcome(claim_draw=True) is None and board.fullmove_number <= max_moves:
+            best_move, root = MCTS.UCT_search(
+                board, num_reads, net, root=root, search_mode="eval",
+            )
+            decoded = encoding.decode_action(best_move, board)
+            board.push(decoded)
+            root = MCTS.update_root_node(root, best_move, board)
+            total_moves += 1
+
+    elapsed = max(time.perf_counter() - start, 1e-9)
+    moves_per_sec = total_moves / elapsed
+    games_per_hour = (num_games / elapsed) * 3600.0
+    avg_moves = total_moves / max(1, num_games)
+    return moves_per_sec, games_per_hour, avg_moves, total_moves, elapsed
 
 
 def parse_args():
@@ -170,6 +217,22 @@ def parse_args():
         action="store_true",
         help="Print a per-phase MCTS timing breakdown.",
     )
+    parser.add_argument(
+        "--onnx",
+        default=None,
+        help="Path to ONNX model for inference (e.g. model_data/chessnet.onnx).",
+    )
+    parser.add_argument(
+        "--benchmark-selfplay",
+        action="store_true",
+        help="Benchmark full self-play game throughput (moves/sec, games/hour).",
+    )
+    parser.add_argument(
+        "--selfplay-games",
+        type=int,
+        default=4,
+        help="Number of full self-play games to simulate.",
+    )
     return parser.parse_args()
 
 
@@ -198,9 +261,17 @@ def main():
     inference_rate, inference_seconds = benchmark_inference(
         net, inference_batch, args.inference_repeats, args.warmup_repeats
     )
+    if args.onnx:
+        onnx_rate, onnx_seconds = benchmark_onnx_inference(
+            args.onnx, positions, args.inference_repeats, args.warmup_repeats
+        )
     search_rate, search_seconds, profiler = benchmark_search(
         net, positions, args.reads, args.searches, profile_mcts=args.profile_mcts
     )
+    if args.benchmark_selfplay:
+        selfplay_moves_sec, selfplay_games_hour, selfplay_avg_moves, selfplay_total_moves, selfplay_seconds = benchmark_selfplay(
+            net, args.selfplay_games, args.reads, MCTS.GAME_MOVE_LIMIT
+        )
 
     print("Benchmark results")
     print(f"device: {DEVICE}")
@@ -228,8 +299,24 @@ def main():
             "avg_network_leaf_batch_size: "
             f"{(actual / max(1, calls)):.2f}"
         )
+        min_bs, avg_bs, max_bs = profiler.inference_batch_stats()
+        if avg_bs is not None:
+            print(f"inference_batch_size_min: {min_bs}")
+            print(f"inference_batch_size_avg: {avg_bs:.2f}")
+            print(f"inference_batch_size_max: {max_bs}")
         print()
         print(profiler.format())
+    if args.onnx:
+        print(f"onnx_inference_seconds: {onnx_seconds:.4f}")
+        print(f"onnx_inference_positions_per_second: {onnx_rate:.2f}")
+    if args.benchmark_selfplay:
+        print(f"selfplay_games: {args.selfplay_games}")
+        print(f"selfplay_reads_per_move: {args.reads}")
+        print(f"selfplay_total_moves: {selfplay_total_moves}")
+        print(f"selfplay_avg_moves_per_game: {selfplay_avg_moves:.1f}")
+        print(f"selfplay_seconds: {selfplay_seconds:.4f}")
+        print(f"selfplay_moves_per_second: {selfplay_moves_sec:.2f}")
+        print(f"selfplay_games_per_hour: {selfplay_games_hour:.2f}")
 
 
 if __name__ == "__main__":

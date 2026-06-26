@@ -1,7 +1,5 @@
 #!/usr/bin/env python
 
-import copy
-import datetime
 import json
 import math
 import os
@@ -16,6 +14,8 @@ import numpy as np
 import torch
 
 import encoding
+import book_starts
+import transposition
 
 MOVE_REPRESENTATION_SIZE = encoding.MOVE_REPRESENTATION_SIZE
 UNKNOWN_TERMINAL_VALUE = object()
@@ -34,6 +34,14 @@ BATCH_SIZE_INFERENCE = 32
 ENABLE_INFERENCE_BATCHING = True
 SELF_PLAY_TEMPERATURE = 1.0
 TEMPERATURE_MOVES = 12
+VIRTUAL_LOSS = 1.0
+EVAL_TEMPERATURE = 0.0
+INFERENCE_BACKEND = "pytorch"
+
+ONNX_SESSION = None
+_eval_cache = None
+
+_settings_loaded = False
 
 
 def load_settings():
@@ -41,6 +49,12 @@ def load_settings():
     global BATCH_SIZE_INFERENCE, ENABLE_INFERENCE_BATCHING, C_PUCT, FPU_REDUCTION
     global DIRICHLET_ALPHA, DIRICHLET_EPSILON, SELF_PLAY_TEMPERATURE
     global TEMPERATURE_MOVES, ADD_ROOT_NOISE, SEARCH_MODE
+    global VIRTUAL_LOSS, EVAL_TEMPERATURE, INFERENCE_BACKEND
+    global ONNX_SESSION, _settings_loaded
+
+    if _settings_loaded:
+        return
+    _settings_loaded = True
 
     with open("settings.json") as f:
         data = json.load(f)
@@ -68,6 +82,9 @@ def load_settings():
         settings.get("self_play_temperature", SELF_PLAY_TEMPERATURE)
     )
     TEMPERATURE_MOVES = int(settings.get("temperature_moves", TEMPERATURE_MOVES))
+    VIRTUAL_LOSS = float(settings.get("virtual_loss", VIRTUAL_LOSS))
+    EVAL_TEMPERATURE = float(settings.get("eval_temperature", EVAL_TEMPERATURE))
+    INFERENCE_BACKEND = str(settings.get("inference_backend", INFERENCE_BACKEND))
 
     print("Loaded MCTS settings")
     print(f"NUM_GAMES: {NUM_GAMES}")
@@ -82,6 +99,26 @@ def load_settings():
     print(f"PROBABILITY_OF_SUBTREE_REUSE: {PROBABILITY_OF_SUBTREE_REUSE}")
     print(f"ENABLE_INFERENCE_BATCHING: {ENABLE_INFERENCE_BATCHING}")
     print(f"BATCH_SIZE_INFERENCE: {BATCH_SIZE_INFERENCE}")
+    print(f"VIRTUAL_LOSS: {VIRTUAL_LOSS}")
+    print(f"EVAL_TEMPERATURE: {EVAL_TEMPERATURE}")
+    print(f"INFERENCE_BACKEND: {INFERENCE_BACKEND}")
+
+    global ONNX_SESSION
+    if INFERENCE_BACKEND == "onnx":
+        onnx_path = settings.get("onnx_path", "model_data/chessnet.onnx")
+        if os.path.exists(onnx_path):
+            try:
+                from onnx_export import load_onnx_session
+                ONNX_SESSION = load_onnx_session(onnx_path)
+                print(f"Loaded ONNX session from {onnx_path}")
+            except Exception as exc:
+                print(f"Could not load ONNX session: {exc}")
+                ONNX_SESSION = None
+        else:
+            print(f"ONNX model not found at {onnx_path}; falling back to PyTorch")
+            ONNX_SESSION = None
+
+    book_starts.load_settings_book_starts()
 
 
 def get_best_available_device():
@@ -95,6 +132,10 @@ class MCTSProfiler:
     def __init__(self):
         self.seconds = defaultdict(float)
         self.counts = defaultdict(int)
+        self._batch_size_sum = 0
+        self._batch_size_count = 0
+        self._batch_size_min = None
+        self._batch_size_max = None
 
     @contextmanager
     def section(self, name):
@@ -111,6 +152,22 @@ class MCTSProfiler:
     def increment(self, name, count=1):
         self.seconds.setdefault(name, 0.0)
         self.counts[name] += int(count)
+
+    def record_inference_batch_size(self, n):
+        if n <= 0:
+            return
+        self._batch_size_sum += int(n)
+        self._batch_size_count += 1
+        if self._batch_size_min is None or n < self._batch_size_min:
+            self._batch_size_min = int(n)
+        if self._batch_size_max is None or n > self._batch_size_max:
+            self._batch_size_max = int(n)
+
+    def inference_batch_stats(self):
+        if self._batch_size_count == 0:
+            return None, None, None
+        avg = self._batch_size_sum / self._batch_size_count
+        return self._batch_size_min, avg, self._batch_size_max
 
     def total_seconds(self):
         return sum(self.seconds.values())
@@ -273,26 +330,22 @@ class UCTNode:
         visits = max(1.0, float(self.number_visits))
         return -float(self.total_value) / visits
 
-    def child_Q(self):
-        q = np.zeros_like(self.child_total_value, dtype=np.float32)
+    def child_scores(self):
         visited = self.child_number_visits > 0
+        q = np.empty_like(self.child_total_value, dtype=np.float32)
         if visited.any():
             q[visited] = self.child_total_value[visited] / self.child_number_visits[visited]
 
         if self.action_idxes.size:
+            parent_q = self.parent_q()
             explored_prior = float(self.child_priors[visited].sum())
-            fpu = self.parent_q() - FPU_REDUCTION * math.sqrt(max(0.0, explored_prior))
-            unvisited = ~visited
-            q[unvisited] = fpu
+            fpu = parent_q - FPU_REDUCTION * math.sqrt(max(0.0, explored_prior))
+            q[~visited] = fpu
 
-        return q
-
-    def child_U(self):
         parent_visits = max(1.0, float(self.number_visits))
-        priors = np.maximum(self.child_priors, 0.0)
-        return self.c_puct * priors * math.sqrt(parent_visits) / (
-            1.0 + self.child_number_visits
-        )
+        u_scale = self.c_puct * math.sqrt(parent_visits)
+        u = u_scale * np.maximum(self.child_priors, 0.0) / (1.0 + self.child_number_visits)
+        return q + u
 
     def get_terminal_value(self):
         if self._terminal_value is UNKNOWN_TERMINAL_VALUE:
@@ -306,6 +359,10 @@ class UCTNode:
 
             while current.is_expanded and current.get_terminal_value() is None:
                 best_move = current.best_child()
+                if VIRTUAL_LOSS > 0.0 and ENABLE_INFERENCE_BATCHING:
+                    slot = current.action_to_slot[int(best_move)]
+                    current.child_number_visits[slot] += VIRTUAL_LOSS
+                    current.child_total_value[slot] -= VIRTUAL_LOSS
                 current = current.maybe_add_child(best_move)
                 current.number_visits += 1.0
 
@@ -315,13 +372,13 @@ class UCTNode:
         if not self.action_idxes.size:
             raise ValueError(f"No legal moves from board {self.game.fen()}")
 
-        scores = self.child_Q() + self.child_U()
+        scores = self.child_scores()
         return int(self.action_idxes[int(np.argmax(scores))])
 
     def maybe_add_child(self, move):
         if move not in self.children:
             with profile_section(self.profiler, "child_copy_push"):
-                copy_board = copy.deepcopy(self.game)
+                copy_board = self.game.copy()
                 copy_board.push(encoding.decode_action(move, copy_board))
             self.children[move] = UCTNode(
                 copy_board,
@@ -402,7 +459,7 @@ class DummyNode:
         self.child_number_visits = defaultdict(float)
 
 
-def _evaluate_leaf_batch(leaf_batch, net, profiler=None):
+def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, profiler=None):
     unique_leaf_batch = []
     leaf_counts = []
     seen_leaf_ids = {}
@@ -421,28 +478,66 @@ def _evaluate_leaf_batch(leaf_batch, net, profiler=None):
     if profiler is not None:
         profiler.increment("network_leaf_evaluations", len(unique_leaf_batch))
 
-    encoded_boards = []
-    with profile_section(profiler, "batch_encode"):
-        for leaf_node in unique_leaf_batch:
-            leaf_node.profiler = profiler
-            encoded_s = encoding.encode_board(leaf_node.game).transpose(2, 0, 1)
-            encoded_boards.append(encoded_s)
+    q_cache = {}
+    need_inference = []
 
-    with profile_section(profiler, "batch_tensor_build"):
-        batch_tensor = torch.from_numpy(np.array(encoded_boards)).float().to(DEVICE)
+    for leaf_node in unique_leaf_batch:
+        if eval_cache is not None:
+            cached = eval_cache.get(leaf_node.game.fen())
+            if cached is not None:
+                q_cache[id(leaf_node)] = cached
+                if profiler is not None:
+                    profiler.increment("eval_cache_hits")
+                continue
+        need_inference.append(leaf_node)
 
-    with profile_section(profiler, "network_inference"):
-        with torch.inference_mode():
-            child_priors_batch, value_batch = net(batch_tensor)
+    if need_inference:
+        encoded_boards = []
+        with profile_section(profiler, "batch_encode"):
+            for leaf_node in need_inference:
+                leaf_node.profiler = profiler
+                encoded_s = encoding.encode_board(leaf_node.game).transpose(2, 0, 1)
+                encoded_boards.append(encoded_s)
 
-    with profile_section(profiler, "network_output_to_numpy"):
-        child_priors_batch = child_priors_batch.detach().cpu().numpy()
-        q_batch = network_value_to_q(value_batch).detach().cpu().numpy().reshape(-1)
+        with profile_section(profiler, "batch_tensor_build"):
+            batch_np = np.stack(encoded_boards)
+            batch_tensor = torch.from_numpy(batch_np).float().to(DEVICE)
+
+        if profiler is not None:
+            profiler.record_inference_batch_size(len(need_inference))
+
+        with profile_section(profiler, "network_inference"):
+            if INFERENCE_BACKEND == "onnx" and ONNX_SESSION is not None:
+                policy_np, value_np, _ = ONNX_SESSION.run(None, {"input": batch_np})
+                child_priors_batch = policy_np
+                q_batch = network_value_to_q(np.asarray(value_np)).reshape(-1)
+            else:
+                with torch.inference_mode():
+                    outputs = net(batch_tensor)
+                    child_priors_batch, value_batch = outputs[0], outputs[1]
+                with profile_section(profiler, "network_output_to_numpy"):
+                    child_priors_batch = child_priors_batch.detach().cpu().numpy()
+                    q_batch = network_value_to_q(value_batch).detach().cpu().numpy().reshape(-1)
+
+        for idx, leaf_node in enumerate(need_inference):
+            q_val = float(q_batch[idx])
+            q_cache[id(leaf_node)] = q_val
+            if eval_cache is not None:
+                eval_cache.put(leaf_node.game.fen(), q_val)
+            leaf_node.expand(child_priors_batch[idx])
 
     for idx, leaf_node in enumerate(unique_leaf_batch):
-        leaf_node.expand(child_priors_batch[idx])
+        q_val = q_cache[id(leaf_node)]
+        if VIRTUAL_LOSS > 0.0:
+            node = leaf_node
+            while node.parent is not None and not isinstance(node.parent, DummyNode):
+                slot = node.parent.action_to_slot.get(int(node.move))
+                if slot is not None:
+                    node.parent.child_number_visits[slot] -= VIRTUAL_LOSS
+                    node.parent.child_total_value[slot] += VIRTUAL_LOSS
+                node = node.parent
         for _ in range(leaf_counts[idx]):
-            leaf_node.backup(float(q_batch[idx]))
+            leaf_node.backup(q_val)
 
 
 def _best_visited_move(game_state, root):
@@ -473,7 +568,7 @@ def UCT_search_with_batching(
 ):
     if root is None:
         with profile_section(profiler, "root_copy"):
-            root_game = copy.deepcopy(game_state)
+            root_game = game_state.copy()
         root = UCTNode(
             root_game,
             move=None,
@@ -488,6 +583,7 @@ def UCT_search_with_batching(
         root.add_root_noise = should_add_root_noise(root.search_mode, add_root_noise)
         root.profiler = profiler
 
+    eval_cache = transposition.EvalCache()
     if not root.is_expanded:
         leaf = root.select_leaf()
         with profile_section(profiler, "terminal_check"):
@@ -495,7 +591,7 @@ def UCT_search_with_batching(
         if value is not None:
             leaf.backup(value)
             return _best_visited_move(game_state, root), root
-        _evaluate_leaf_batch([leaf], net, profiler=profiler)
+        _evaluate_leaf_batch([leaf], net, eval_cache=eval_cache, profiler=profiler)
         num_reads = max(0, num_reads - 1)
 
     leaf_batch = []
@@ -511,11 +607,11 @@ def UCT_search_with_batching(
         leaf_batch.append(leaf)
 
         if len(leaf_batch) >= BATCH_SIZE_INFERENCE or i == num_reads - 1:
-            _evaluate_leaf_batch(leaf_batch, net, profiler=profiler)
+            _evaluate_leaf_batch(leaf_batch, net, eval_cache=eval_cache, profiler=profiler)
             leaf_batch = []
 
     if leaf_batch:
-        _evaluate_leaf_batch(leaf_batch, net, profiler=profiler)
+        _evaluate_leaf_batch(leaf_batch, net, eval_cache=eval_cache, profiler=profiler)
 
     with profile_section(profiler, "best_move"):
         best_move = _best_visited_move(game_state, root)
@@ -544,7 +640,7 @@ def UCT_search(
 
     if root is None:
         with profile_section(profiler, "root_copy"):
-            root_game = copy.deepcopy(game_state)
+            root_game = game_state.copy()
         root = UCTNode(
             root_game,
             move=None,
@@ -559,6 +655,7 @@ def UCT_search(
         root.add_root_noise = should_add_root_noise(root.search_mode, add_root_noise)
         root.profiler = profiler
 
+    eval_cache = transposition.EvalCache()
     for _ in range(num_reads):
         leaf = root.select_leaf()
         with profile_section(profiler, "terminal_check"):
@@ -567,19 +664,28 @@ def UCT_search(
             leaf.backup(value)
             continue
 
-        with profile_section(profiler, "single_encode"):
-            encoded_s = encoding.encode_board(leaf.game).transpose(2, 0, 1)
-        with profile_section(profiler, "single_tensor_build"):
-            encoded_s = torch.from_numpy(encoded_s).float().to(DEVICE)
+        cached_q = eval_cache.get(leaf.game.fen())
+        if cached_q is not None:
+            if profiler is not None:
+                profiler.increment("eval_cache_hits")
+            q_value = cached_q
+        else:
+            with profile_section(profiler, "single_encode"):
+                encoded_s = encoding.encode_board(leaf.game).transpose(2, 0, 1)
+            with profile_section(profiler, "single_tensor_build"):
+                encoded_s = torch.from_numpy(encoded_s).float().to(DEVICE)
 
-        with profile_section(profiler, "network_inference"):
-            with torch.inference_mode():
-                child_priors, value_output = net(encoded_s.unsqueeze(0))
+            with profile_section(profiler, "network_inference"):
+                with torch.inference_mode():
+                    outputs = net(encoded_s.unsqueeze(0))
+                    child_priors, value_output = outputs[0], outputs[1]
 
-        with profile_section(profiler, "network_output_to_numpy"):
-            child_priors = child_priors.detach().cpu().numpy().reshape(-1)
-            q_value = float(network_value_to_q(value_output).item())
-        leaf.expand(child_priors)
+            with profile_section(profiler, "network_output_to_numpy"):
+                child_priors = child_priors.detach().cpu().numpy().reshape(-1)
+                q_value = float(network_value_to_q(value_output).item())
+            eval_cache.put(leaf.game.fen(), q_value)
+            leaf.expand(child_priors)
+
         leaf.backup(q_value)
 
     with profile_section(profiler, "best_move"):
@@ -598,7 +704,7 @@ def update_root_node(root, selected_move, next_game_state):
         return new_root
 
     return UCTNode(
-        copy.deepcopy(next_game_state),
+        next_game_state.copy(),
         move=None,
         parent=DummyNode(),
         add_root_noise=root.add_root_noise,
@@ -622,7 +728,7 @@ def get_policy(root):
     return policy
 
 
-def select_action_by_temperature(board, policy):
+def select_action_by_temperature(board, policy, search_mode=None):
     legal_moves = encoding.legal_action_indices(board)
     if not legal_moves:
         raise ValueError(f"No legal moves from board {board.fen()}")
@@ -633,8 +739,11 @@ def select_action_by_temperature(board, policy):
     else:
         legal_probs = legal_probs / legal_probs.sum()
 
-    if board.fullmove_number <= TEMPERATURE_MOVES and SELF_PLAY_TEMPERATURE > 1e-6:
-        scaled = np.power(legal_probs, 1.0 / SELF_PLAY_TEMPERATURE)
+    mode = str(search_mode or SEARCH_MODE)
+    temperature = EVAL_TEMPERATURE if mode in ("eval", "analysis") else SELF_PLAY_TEMPERATURE
+
+    if board.fullmove_number <= TEMPERATURE_MOVES and temperature > 1e-6:
+        scaled = np.power(legal_probs, 1.0 / temperature)
         scaled_sum = float(scaled.sum())
         if scaled_sum <= 0.0:
             scaled = np.full(len(legal_moves), 1.0 / len(legal_moves))
@@ -645,13 +754,36 @@ def select_action_by_temperature(board, policy):
     return int(legal_moves[int(np.argmax(legal_probs))])
 
 
-def save_as_pickle(filename, data, iteration):
+def save_as_npz(all_games, cpu, iteration):
     folder = f"./datasets/iter{iteration}/"
     os.makedirs(folder, exist_ok=True)
-
-    complete_name = os.path.join(folder, filename)
-    with open(complete_name, "wb") as output:
-        pickle.dump(data, output)
+    rows = []
+    for game_data in all_games:
+        rows.extend(game_data)
+    states = []
+    policies = []
+    values = []
+    q_values = []
+    moves_left_list = []
+    for row in rows:
+        states.append(np.asarray(row["state"], dtype=np.float32))
+        policies.append(np.asarray(row["policy"], dtype=np.float32))
+        values.append(float(row["value"]))
+        q_values.append(float(row["q_value"]))
+        moves_left_list.append(float(row.get("moves_left", float("nan"))))
+    path = os.path.join(folder, f"dataset_cpu{cpu}.npz")
+    np.savez_compressed(
+        path,
+        states=np.asarray(states, dtype=np.float32),
+        policies=np.asarray(policies, dtype=np.float32),
+        values=np.asarray(values, dtype=np.float32),
+        q_values=np.asarray(q_values, dtype=np.float32),
+        moves_left=np.asarray(moves_left_list, dtype=np.float32),
+        sources=np.full(len(rows), "selfplay"),
+        policy_weights=np.ones(len(rows), dtype=np.float32),
+        value_weights=np.ones(len(rows), dtype=np.float32),
+    )
+    return path
 
 
 def MCTS_self_play(chessnet, cpu, iteration):
@@ -660,9 +792,12 @@ def MCTS_self_play(chessnet, cpu, iteration):
     white_wins = 0
     black_wins = 0
     draws = 0
+    all_games = []
 
     for game_idx in range(NUM_GAMES):
-        current_board = chess.variant.AntichessBoard()
+        current_board, used_book = book_starts.sample_book_board(iteration)
+        if used_book:
+            print(f"Book start: game {game_idx} from {current_board.fen()}")
         dataset = []
         root = None
 
@@ -670,7 +805,7 @@ def MCTS_self_play(chessnet, cpu, iteration):
             terminal_value(current_board) is None
             and current_board.fullmove_number <= GAME_MOVE_LIMIT
         ):
-            board_state = copy.deepcopy(encoding.encode_board(current_board))
+            board_state = encoding.encode_board(current_board)
             side_to_move = current_board.turn
             _, root = UCT_search(
                 current_board,
@@ -680,10 +815,12 @@ def MCTS_self_play(chessnet, cpu, iteration):
                 search_mode="selfplay",
             )
             policy = get_policy(root)
-            selected_move = select_action_by_temperature(current_board, policy)
+            root_q = float(root.total_value) / max(1.0, float(root.number_visits))
+            selected_move = select_action_by_temperature(current_board, policy, search_mode="selfplay")
             decoded_move = encoding.decode_action(selected_move, current_board)
 
-            dataset.append([board_state, policy, side_to_move])
+            current_ply = current_board.fullmove_number
+            dataset.append([board_state, policy, side_to_move, root_q, current_ply])
             current_board.push(decoded_move)
             root = update_root_node(root, selected_move, current_board)
 
@@ -702,14 +839,24 @@ def MCTS_self_play(chessnet, cpu, iteration):
         else:
             draws += 1
 
+        total_plies = current_board.fullmove_number
         dataset_with_values = []
-        for state, policy, side_to_move in dataset:
-            value = white_value if side_to_move == chess.WHITE else -white_value
-            dataset_with_values.append([state, policy, value, "selfplay", 1.0])
+        for state, policy, side_to_move, root_q, current_ply in dataset:
+            z_value = white_value if side_to_move == chess.WHITE else -white_value
+            q_value = root_q if side_to_move == chess.WHITE else -root_q
+            moves_left = max(0.0, float(total_plies - current_ply)) / max(1.0, float(GAME_MOVE_LIMIT))
+            dataset_with_values.append({
+                "state": state,
+                "policy": policy,
+                "value": z_value,
+                "q_value": q_value,
+                "source": "selfplay",
+                "policy_weight": 1.0,
+                "value_weight": 1.0,
+                "moves_left": moves_left,
+            })
 
-        timestamp = datetime.datetime.today().strftime("%Y-%m-%d-%H-%M-%S")
-        save_as_pickle(
-            f"dataset_cpu{cpu}_{game_idx}_{timestamp}",
-            dataset_with_values,
-            iteration,
-        )
+        all_games.append(dataset_with_values)
+
+    path = save_as_npz(all_games, cpu, iteration)
+    print(f"Saved {len(all_games)} games to {path}")

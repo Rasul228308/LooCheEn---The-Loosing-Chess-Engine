@@ -29,7 +29,8 @@ class UniformNet(torch.nn.Module):
         )
         value = torch.zeros((batch_size, 3), dtype=torch.float32, device=x.device)
         value[:, 1] = 1.0
-        return policy, value
+        moves_left = torch.zeros((batch_size, 1), dtype=torch.float32, device=x.device)
+        return policy, value, moves_left
 
 
 class CountingUniformNet(UniformNet):
@@ -208,9 +209,9 @@ class TrainingDataTests(unittest.TestCase):
         self.assertEqual(rows[0][1].shape, (encoding.MOVE_REPRESENTATION_SIZE,))
         self.assertEqual(int(rows[0][1].argmax()), move_index)
         self.assertAlmostEqual(float(rows[0][1].sum()), 1.0)
-        self.assertEqual(rows[0][5], "lichess")
-        self.assertAlmostEqual(rows[0][3], 0.15)
-        self.assertAlmostEqual(rows[0][4], 0.0)
+        self.assertEqual(rows[0][6], "lichess")
+        self.assertAlmostEqual(rows[0][4], 0.15)
+        self.assertAlmostEqual(rows[0][5], 0.0)
 
     def test_old_selfplay_rows_remain_dataset_compatible(self):
         beta_chess.load_settings()
@@ -223,10 +224,10 @@ class TrainingDataTests(unittest.TestCase):
         dataset = beta_chess.BoardData(np.array(rows, dtype=object))
         sample = dataset[0]
 
-        self.assertEqual(len(sample), 6)
+        self.assertEqual(len(sample), 8)
         self.assertEqual(sample[0].shape, (encoding.INPUT_CHANNELS, 8, 8))
         self.assertEqual(sample[1].shape, (encoding.MOVE_REPRESENTATION_SIZE,))
-        self.assertEqual(sample[5], "selfplay")
+        self.assertEqual(sample[6], "selfplay")
 
     def test_chess_loss_respects_zero_value_weight(self):
         criterion = beta_chess.ChessLoss()
@@ -237,7 +238,7 @@ class TrainingDataTests(unittest.TestCase):
         policy_weight = torch.ones(2)
         value_weight = torch.zeros(2)
 
-        loss, policy_loss, value_loss = criterion(
+        loss, policy_loss, value_loss, moves_left_loss = criterion(
             target_value,
             value_pred,
             target_policy,
@@ -249,6 +250,7 @@ class TrainingDataTests(unittest.TestCase):
 
         self.assertAlmostEqual(float(loss), float(policy_loss), places=6)
         self.assertAlmostEqual(float(value_loss), 0.0, places=6)
+        self.assertAlmostEqual(float(moves_left_loss), 0.0, places=6)
 
     def test_npz_shard_loading_and_source_fraction_limits(self):
         beta_chess.load_settings()
@@ -274,9 +276,9 @@ class TrainingDataTests(unittest.TestCase):
             rows = beta_chess._load_training_shard(shard_path, "lichess")
 
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0][5], "lichess")
-        self.assertAlmostEqual(rows[0][3], 0.15)
-        self.assertAlmostEqual(rows[0][4], 0.0)
+        self.assertEqual(rows[0][6], "lichess")
+        self.assertAlmostEqual(rows[0][4], 0.15)
+        self.assertAlmostEqual(rows[0][5], 0.0)
 
         selfplay_rows = [
             [state, move_index, 0.0, "selfplay", 1.0] for _ in range(10)
@@ -303,7 +305,7 @@ class TrainingDataTests(unittest.TestCase):
             rows = beta_chess._load_training_shard(path, "lichess")
 
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0][5], "lichess")
+        self.assertEqual(rows[0][6], "lichess")
 
     def test_human_import_filters_and_encodes_antichess_game(self):
         game = chess.pgn.Game()

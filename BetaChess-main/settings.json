@@ -17,14 +17,22 @@
     "dirichlet_epsilon": 0.25,
     "add_root_noise": true,
     "self_play_temperature": 1.0,
-    "temperature_moves": 12
+    "temperature_moves": 12,
+    "virtual_loss": 1.0,
+    "eval_temperature": 0.0,
+    "inference_backend": "pytorch",
+    "onnx_path": "model_data/chessnet.onnx"
   },
   "training": {
     "input_channels": 16,
     "num_epochs": 256,
-    "learning_rate": 0.002,
+    "learning_rate": 0.001,
     "lr_step_size": 64,
     "lr_gamma": 0.5,
+    "lr_scheduler": "cosine",
+    "warmup_epochs": 5,
+    "weight_decay": 0.01,
+    "grad_clip_norm": 1.0,
     "batch_size": 64,
     "patience": 32,
     "print_interval": 16,
@@ -35,6 +43,11 @@
     "value_fc_size": 128,
     "policy_loss_weight": 1.0,
     "value_loss_weight": 1.0,
+    "q_loss_weight": 0.5,
+    "moves_left_loss_weight": 0.1,
+    "moves_left_fc_size": 64,
+    "gradient_accumulation_steps": 1,
+    "save_loss_plot": false,
     "max_current_iteration_positions": 100000,
     "max_replay_positions": 50000,
     "max_train_positions": 150000
@@ -56,7 +69,9 @@
     "max_external_positions": 50000,
     "max_lichess_fraction": 0.2,
     "max_book_fraction": 0.1,
-    "max_solved_fraction": 0.1
+    "max_solved_fraction": 0.1,
+    "per_batch_source_quotas": false,
+    "source_batch_quotas": {}
   },
   "evaluation": {
     "enabled": false,
@@ -64,6 +79,15 @@
     "num_reads": 128,
     "max_fullmoves": 120,
     "promotion_score": 0.55,
-    "promotion_log": "promotion_history.jsonl"
+    "promotion_log": "promotion_history.jsonl",
+    "save_pgns": true,
+    "pgn_dir": "eval_pgns"
+  },
+  "book_starts": {
+    "enabled": false,
+    "start_probability": 0.25,
+    "decay_per_iteration": 0.9,
+    "max_plies": 8,
+    "data_dir": "datasets/book_starts"
   }
 }
