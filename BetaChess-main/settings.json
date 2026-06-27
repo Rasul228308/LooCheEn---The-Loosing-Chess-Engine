@@ -1,14 +1,14 @@
 {
   "general": {
-    "num_processes": 6,
-    "num_iterations": 20,
+    "num_processes": 4,
+    "num_iterations": 40,
     "device": "auto",
     "profile_resources": false
   },
   "mcts": {
     "mode": "selfplay",
-    "num_games": 32,
-    "num_reads": 128,
+    "num_games": 64,
+    "num_reads": 256,
     "game_move_limit": 80,
     "probability_of_subtree_reuse": 0.25,
     "inference_batch_size": 32,
@@ -37,8 +37,9 @@
     "weight_decay": 0.01,
     "grad_clip_norm": 1.0,
     "batch_size": 64,
-    "patience": 32,
+    "patience": 64,
     "print_interval": 16,
+    "checkpoint_interval_epochs": 8,
     "num_residual_blocks": 8,
     "conv_channels": 128,
     "se_channels": 16,
@@ -51,7 +52,7 @@
     "moves_left_fc_size": 64,
     "gradient_accumulation_steps": 4,
     "use_amsgrad": false,
-    "save_loss_plot": false,
+    "save_loss_plot": true,
     "max_train_positions_auto": true,
     "max_current_iteration_positions": 100000,
     "max_replay_positions": 50000,
@@ -75,7 +76,7 @@
     "max_lichess_fraction": 0.2,
     "max_book_fraction": 0.1,
     "max_solved_fraction": 0.1,
-    "augment_symmetry": false,
+    "augment_symmetry": true,
     "per_batch_source_quotas": false,
     "source_batch_quotas": {
       "selfplay": 0.70,
@@ -83,11 +84,11 @@
       "book": 0.10,
       "solved": 0.05
     },
-    "curriculum_enabled": false,
+    "curriculum_enabled": true,
     "curriculum_phases": [
-      {"start_iter": 0, "end_iter": 4, "max_lichess": 0.5, "max_book": 0.3, "max_solved": 0.3},
-      {"start_iter": 4, "end_iter": 11, "max_lichess": 0.2, "max_book": 0.15, "max_solved": 0.1},
-      {"start_iter": 11, "end_iter": 21, "max_lichess": 0.1, "max_book": 0.05, "max_solved": 0.02}
+      {"start_iter": 0,  "end_iter": 10, "max_lichess": 0.5, "max_book": 0.3, "max_solved": 0.3},
+      {"start_iter": 10, "end_iter": 25, "max_lichess": 0.2, "max_book": 0.15, "max_solved": 0.1},
+      {"start_iter": 25, "end_iter": 41, "max_lichess": 0.05, "max_book": 0.05, "max_solved": 0.02}
     ]
   },
   "evaluation": {

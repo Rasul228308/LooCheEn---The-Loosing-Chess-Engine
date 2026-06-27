@@ -4,6 +4,7 @@ import json
 import os
 import pickle
 import random
+import time
 from collections import Counter, defaultdict
 import gc
 
@@ -73,6 +74,7 @@ SOURCE_BATCH_QUOTAS = {}
 AUGMENT_SYMMETRY = False
 CURRICULUM_ENABLED = False
 CURRICULUM_PHASES = []
+CHECKPOINT_INTERVAL_EPOCHS = 0
 
 _settings_loaded = False
 
@@ -84,7 +86,7 @@ def load_settings():
     global VALUE_LOSS_WEIGHT, Q_LOSS_WEIGHT, MAX_REPLAY_POSITIONS, MAX_TRAIN_POSITIONS
     global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR
     global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS, AUGMENT_SYMMETRY
-    global CURRICULUM_ENABLED, CURRICULUM_PHASES
+    global CURRICULUM_ENABLED, CURRICULUM_PHASES, CHECKPOINT_INTERVAL_EPOCHS
     global WEIGHT_DECAY, WARMUP_EPOCHS, GRAD_CLIP_NORM, MOVES_LEFT_LOSS_WEIGHT, MOVES_LEFT_FC_SIZE, LR_SCHEDULER
     global GRADIENT_ACCUMULATION_STEPS, SAVE_LOSS_PLOT, PROFILE_RESOURCES, USE_AMSGRAD
     global DEVICE_SETTING, _DEVICE
@@ -179,6 +181,8 @@ def load_settings():
 
     CURRICULUM_ENABLED = bool(data_settings.get("curriculum_enabled", CURRICULUM_ENABLED))
     CURRICULUM_PHASES = data_settings.get("curriculum_phases", CURRICULUM_PHASES)
+
+    CHECKPOINT_INTERVAL_EPOCHS = int(settings.get("checkpoint_interval_epochs", CHECKPOINT_INTERVAL_EPOCHS))
 
     if INPUT_CHANNELS != encoding.INPUT_CHANNELS:
         raise ValueError(
@@ -512,8 +516,8 @@ class ChessLoss(nn.Module):
         moves_left_weight=None,
         return_parts=False,
     ):
-        policy_pred = policy_pred.clamp_min_(1e-8)
-        value_pred = value_pred.clamp_min_(1e-8)
+        policy_pred = policy_pred.clamp_min(1e-8)
+        value_pred = value_pred.clamp_min(1e-8)
 
         policy_error = -(target_policy.float() * policy_pred.log()).sum(dim=1)
         target_wdl = scalar_value_to_wdl(target_value.float())
@@ -1035,6 +1039,70 @@ def detect_optimal_dataset_sizes():
     return max_positions, replay, external
 
 
+def _crash_path(iteration):
+    return f"model_data/crash_resume_iter{iteration + 1}.pth.tar"
+
+
+def _save_crash_checkpoint(net, optimizer, scheduler, epoch, best_val_loss, counter,
+                           ema_val, train_losses, val_losses, saved_best, scaler, iteration):
+    path = _crash_path(iteration)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    state = {
+        "model_state_dict": net.state_dict(),
+        "model_config": get_model_config(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "scheduler_state_dict": scheduler.state_dict(),
+        "scaler_state_dict": scaler.state_dict(),
+        "epoch": int(epoch),
+        "best_val_loss": float(best_val_loss),
+        "counter": int(counter),
+        "ema_val": None if ema_val is None else float(ema_val),
+        "train_losses": [float(x) for x in train_losses],
+        "val_losses": [float(x) for x in val_losses],
+        "saved_best": bool(saved_best),
+    }
+    torch.save(state, path)
+    print(f"[Crash] Checkpoint saved at epoch {epoch} → {path}")
+
+
+def _load_crash_checkpoint(net, optimizer, scheduler, scaler, iteration):
+    path = _crash_path(iteration)
+    if not os.path.exists(path):
+        return None
+    try:
+        state = torch.load(path, map_location=DEVICE)
+        net.load_state_dict(state["model_state_dict"])
+        optimizer.load_state_dict(state["optimizer_state_dict"])
+        scheduler.load_state_dict(state["scheduler_state_dict"])
+        state_dict_scaler = state.get("scaler_state_dict", {})
+        if state_dict_scaler:
+            scaler.load_state_dict(state_dict_scaler)
+        result = {
+            "epoch": state["epoch"],
+            "best_val_loss": state["best_val_loss"],
+            "counter": state["counter"],
+            "ema_val": state.get("ema_val"),
+            "train_losses": state.get("train_losses", []),
+            "val_losses": state.get("val_losses", []),
+            "saved_best": state.get("saved_best", False),
+        }
+        print(f"[Crash] Resuming from epoch {result['epoch']} ({path})")
+        return result
+    except Exception as exc:
+        print(f"[Crash] Failed to load crash checkpoint {path}: {exc}")
+        return None
+
+
+def _delete_crash_checkpoint(iteration):
+    path = _crash_path(iteration)
+    if os.path.exists(path):
+        try:
+            os.remove(path)
+            print(f"[Crash] Deleted resume checkpoint {path}")
+        except OSError:
+            pass
+
+
 def train(net, dataset, iteration=0):
     load_settings()
 
@@ -1155,6 +1223,19 @@ def train(net, dataset, iteration=0):
     counter = 0
     train_losses = []
     val_losses = []
+    ema_val = None
+    start_epoch = 0
+
+    # Resume from crash checkpoint if it exists
+    resume_state = _load_crash_checkpoint(net, optimizer, scheduler, scaler, iteration)
+    if resume_state is not None:
+        start_epoch = resume_state["epoch"]
+        best_val_loss = resume_state["best_val_loss"]
+        counter = resume_state["counter"]
+        ema_val = resume_state["ema_val"]
+        train_losses = resume_state["train_losses"]
+        val_losses = resume_state["val_losses"]
+        saved_best = resume_state["saved_best"]
 
     print(f"Process ID: {os.getpid()} Training...")
 
@@ -1162,7 +1243,7 @@ def train(net, dataset, iteration=0):
         _log_memory("Train start")
         gc.collect()
 
-    for epoch in range(NUM_EPOCHS):
+    for epoch in range(start_epoch, NUM_EPOCHS):
         net.train()
         total_train_loss = 0.0
         total_train_policy_loss = 0.0
@@ -1274,6 +1355,12 @@ def train(net, dataset, iteration=0):
             avg_val_value_loss = 0.0
             avg_val_moves_left_loss = 0.0
 
+        batches = max(1, len(train_loader))
+        avg_train_loss = total_train_loss / batches
+        avg_train_policy_loss = total_train_policy_loss / batches
+        avg_train_value_loss = total_train_value_loss / batches
+        avg_train_moves_left_loss = total_train_moves_left_loss / batches
+
         train_losses.append(avg_train_loss)
         val_losses.append(avg_val_loss)
         print(
@@ -1285,7 +1372,6 @@ def train(net, dataset, iteration=0):
                f"moves_left={avg_val_moves_left_loss:.6f})"
                if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1 else "")
         )
-        batches = max(1, len(train_loader))
         print(
             f"Epoch timing: data_load={cum_data_ms:.0f}ms "
             f"forward={cum_fwd_ms:.0f}ms backward+opt={cum_bwd_opt_ms:.0f}ms "
@@ -1297,7 +1383,7 @@ def train(net, dataset, iteration=0):
 
         val_did_run = epoch % 4 == 3 or epoch == NUM_EPOCHS - 1
         if val_did_run:
-            if 'ema_val' not in dir():
+            if ema_val is None:
                 ema_val = avg_val_loss
             else:
                 ema_val = 0.9 * ema_val + 0.1 * avg_val_loss
@@ -1322,6 +1408,12 @@ def train(net, dataset, iteration=0):
 
         scheduler.step()
 
+        if CHECKPOINT_INTERVAL_EPOCHS > 0 and (epoch + 1) % CHECKPOINT_INTERVAL_EPOCHS == 0:
+            _save_crash_checkpoint(
+                net, optimizer, scheduler, epoch + 1, best_val_loss, counter,
+                ema_val, train_losses, val_losses, saved_best, scaler, iteration,
+            )
+
     if PROFILE_RESOURCES:
         _log_memory("Train complete")
 
@@ -1343,6 +1435,8 @@ def train(net, dataset, iteration=0):
 
         plt.savefig(f"loss_vs_epoch_iter{iteration}.png")
         plt.close(fig)
+
+    _delete_crash_checkpoint(iteration)
 
     if saved_best:
         load_model_checkpoint(net, best_checkpoint_path, strict=True)
