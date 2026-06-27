@@ -207,3 +207,100 @@ def decode_action(encoded, board):
 def legal_action_indices(board):
     """Return encoded move ids for the current board's legal moves."""
     return [encode_action(move, board) for move in board.legal_moves]
+
+
+def flip_board_lr(encoded):
+    """
+    Mirror a (8,8,16) encoded board left-to-right (file a↔h).
+    """
+    result = np.copy(encoded)
+    result = result[:, ::-1, :]
+    # Swap white/black piece channels: 0-5 ↔ 6-11
+    result[:, :, 0:6], result[:, :, 6:12] = (
+        result[:, :, 6:12].copy(),
+        result[:, :, 0:6].copy(),
+    )
+    return result
+
+
+def flip_policy_lr(encoded_board, policy):
+    """
+    Transform a policy vector (4672,) to match an L/R-flipped board.
+    After mirroring and colour swapping the board, the side-to-move's pieces
+    occupy the opponent's original ranks.  Therefore both file and rank
+    of every from_square must flip: (row, col) → (7-row, 7-col).
+    """
+    flipped = np.zeros_like(policy)
+    for from_row in range(8):
+        for from_col in range(8):
+            flipped_row = 7 - from_row
+            flipped_col = 7 - from_col
+            from_idx_orig = (from_row * 8 + from_col) * 73
+            from_idx_flip = (flipped_row * 8 + flipped_col) * 73
+            for dir_idx in range(73):
+                orig_val = policy[from_idx_orig + dir_idx]
+                if orig_val == 0.0:
+                    continue
+                flipped_dir = mirror_direction(dir_idx)
+                flipped[from_idx_flip + flipped_dir] = orig_val
+    total = flipped.sum()
+    if total > 0:
+        flipped /= total
+    return flipped
+
+
+def mirror_direction(idx):
+    """
+    Map a direction index (0-72) to its left-right mirror.
+    Because from_square also flips rank, both dx and dy change sign.
+    """
+    # idx 0-6: northwards (dx<0) ↔ southwards (dx>0): 0↔7, 1↔8, …
+    if 0 <= idx <= 6:
+        return 7 + (idx - 0)
+    # idx 7-13: southwards (dx>0) ↔ northwards
+    if 7 <= idx <= 13:
+        return 0 + (idx - 7)
+    # idx 14-20: westwards (dy<0) → eastwards (dy>0)
+    if 14 <= idx <= 20:
+        return 21 + (idx - 14)
+    # idx 21-27: eastwards (dy>0) → westwards
+    if 21 <= idx <= 27:
+        return 14 + (idx - 21)
+    # idx 28-34: NW (dx<0, dy<0) → SE (dx>0, dy>0)
+    if 28 <= idx <= 34:
+        return 35 + (idx - 28)
+    # idx 35-41: SE (dx>0, dy>0) → NW
+    if 35 <= idx <= 41:
+        return 28 + (idx - 35)
+    # idx 42-48: NE (dx<0, dy>0) → SW (dx>0, dy<0)
+    if 42 <= idx <= 48:
+        return 49 + (idx - 42)
+    # idx 49-55: SW (dx>0, dy<0) → NE
+    if 49 <= idx <= 55:
+        return 42 + (idx - 49)
+    # idx 56-63: Knight moves – both dx and dy flip sign
+    if 56 <= idx <= 63:
+        dx, dy = KNIGHT_MOVEMENT_IDX_TO_DXDY[idx - 56]
+        return 56 + KNIGHT_MOVEMENT_DXDY_TO_IDX[(-dx, -dy)]
+    # idx 64-72: Pawn underpromotions – from_square rank flip handles dx,
+    # so only dy needs mirroring
+    if 64 <= idx <= 66:
+        return idx
+    if 67 <= idx <= 69:
+        return 70 + (idx - 67)
+    if 70 <= idx <= 72:
+        return 67 + (idx - 70)
+    return idx
+
+
+def mirror_action_index(action_idx):
+    """Return the action index for an L/R + colour-swapped board."""
+    from_idx = action_idx // 73
+    dir_idx = action_idx % 73
+    from_row = from_idx // 8
+    from_col = from_idx % 8
+    flipped_row = 7 - from_row
+    flipped_col = 7 - from_col
+    flipped_from = (flipped_row * 8 + flipped_col) * 73
+    flipped_dir = mirror_direction(dir_idx)
+    return flipped_from + flipped_dir

@@ -75,8 +75,20 @@
     "max_lichess_fraction": 0.2,
     "max_book_fraction": 0.1,
     "max_solved_fraction": 0.1,
+    "augment_symmetry": false,
     "per_batch_source_quotas": false,
-    "source_batch_quotas": {}
+    "source_batch_quotas": {
+      "selfplay": 0.70,
+      "lichess": 0.15,
+      "book": 0.10,
+      "solved": 0.05
+    },
+    "curriculum_enabled": false,
+    "curriculum_phases": [
+      {"start_iter": 0, "end_iter": 4, "max_lichess": 0.5, "max_book": 0.3, "max_solved": 0.3},
+      {"start_iter": 4, "end_iter": 11, "max_lichess": 0.2, "max_book": 0.15, "max_solved": 0.1},
+      {"start_iter": 11, "end_iter": 21, "max_lichess": 0.1, "max_book": 0.05, "max_solved": 0.02}
+    ]
   },
   "evaluation": {
     "enabled": false,

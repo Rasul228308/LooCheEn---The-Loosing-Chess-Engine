@@ -70,6 +70,9 @@ SOURCE_WEIGHTS = {
 }
 PER_BATCH_SOURCE_QUOTAS = False
 SOURCE_BATCH_QUOTAS = {}
+AUGMENT_SYMMETRY = False
+CURRICULUM_ENABLED = False
+CURRICULUM_PHASES = []
 
 _settings_loaded = False
 
@@ -80,7 +83,8 @@ def load_settings():
     global SE_CHANNELS, POLICY_CHANNELS, VALUE_FC_SIZE, POLICY_LOSS_WEIGHT
     global VALUE_LOSS_WEIGHT, Q_LOSS_WEIGHT, MAX_REPLAY_POSITIONS, MAX_TRAIN_POSITIONS
     global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR
-    global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS
+    global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS, AUGMENT_SYMMETRY
+    global CURRICULUM_ENABLED, CURRICULUM_PHASES
     global WEIGHT_DECAY, WARMUP_EPOCHS, GRAD_CLIP_NORM, MOVES_LEFT_LOSS_WEIGHT, MOVES_LEFT_FC_SIZE, LR_SCHEDULER
     global GRADIENT_ACCUMULATION_STEPS, SAVE_LOSS_PLOT, PROFILE_RESOURCES, USE_AMSGRAD
     global DEVICE_SETTING, _DEVICE
@@ -171,6 +175,10 @@ def load_settings():
     }
     PER_BATCH_SOURCE_QUOTAS = bool(data_settings.get("per_batch_source_quotas", PER_BATCH_SOURCE_QUOTAS))
     SOURCE_BATCH_QUOTAS = data_settings.get("source_batch_quotas", SOURCE_BATCH_QUOTAS)
+    AUGMENT_SYMMETRY = bool(data_settings.get("augment_symmetry", AUGMENT_SYMMETRY))
+
+    CURRICULUM_ENABLED = bool(data_settings.get("curriculum_enabled", CURRICULUM_ENABLED))
+    CURRICULUM_PHASES = data_settings.get("curriculum_phases", CURRICULUM_PHASES)
 
     if INPUT_CHANNELS != encoding.INPUT_CHANNELS:
         raise ValueError(
@@ -331,39 +339,34 @@ class SourceQuotaBatchSampler:
         for s in pools:
             random.shuffle(pools[s])
         ptrs = {s: 0 for s in pools}
+        for src in self.quota_sources:
+            if src not in ptrs:
+                ptrs[src] = 0
         total_available = sum(len(v) for v in pools.values())
         emitted = 0
+        consumed_set = set()
         while emitted < total_available:
             batch = []
             for src, max_count in self.quotas.items():
                 pool = pools.get(src, [])
-                avail = min(max_count, len(pool) - ptrs.get(src, 0))
-                batch.extend(pool[ptrs[src]:ptrs[src] + avail])
-                ptrs[src] += avail
+                available = [idx for idx in pool if idx not in consumed_set]
+                avail = min(max_count, len(available))
+                take_now = available[:avail]
+                batch.extend(take_now)
+                consumed_set.update(take_now)
             needed = self.batch_size - len(batch)
             if needed > 0:
                 remaining = []
-                source_of = {}
                 for src, pool in pools.items():
-                    start = ptrs.get(src, 0)
-                    for idx in pool[start:]:
-                        remaining.append(idx)
-                        source_of[idx] = src
+                    for idx in pool:
+                        if idx not in consumed_set:
+                            remaining.append(idx)
                 if len(remaining) <= needed:
                     take = remaining
-                    for src in pools:
-                        ptrs[src] = len(pools[src])
                 else:
                     take = random.sample(remaining, needed)
-                    consumed = set(take)
-                    for src, pool in pools.items():
-                        start = ptrs.get(src, 0)
-                        for offset, idx in enumerate(pool[start:], start=start):
-                            if idx not in consumed:
-                                ptrs[src] = offset
-                                break
-                        else:
-                            ptrs[src] = len(pool)
+                batch.extend(take)
+                consumed_set.update(take)
             random.shuffle(batch)
             if batch:
                 yield batch
@@ -846,12 +849,15 @@ def load_external_training_rows():
     return loaded_rows
 
 
-def apply_source_fraction_limits(rows):
+def apply_source_fraction_limits(rows, fraction_limits=None):
     if not rows:
         return rows
 
+    if fraction_limits is None:
+        fraction_limits = SOURCE_FRACTION_LIMITS
+
     kept = list(rows)
-    for source, limit in SOURCE_FRACTION_LIMITS.items():
+    for source, limit in fraction_limits.items():
         if limit >= 1.0:
             continue
         if limit <= 0.0:
@@ -881,6 +887,26 @@ def _cap_rows(rows, limit):
     if limit <= 0 or len(rows) <= limit:
         return rows
     return random.sample(rows, limit)
+
+
+def get_curriculum_fraction_limits(iteration):
+    if not CURRICULUM_ENABLED or not CURRICULUM_PHASES:
+        return SOURCE_FRACTION_LIMITS
+
+    iteration = int(iteration)
+    for phase in CURRICULUM_PHASES:
+        start = int(phase.get("start_iter", 0))
+        end = int(phase.get("end_iter", 999999))
+        if start <= iteration < end:
+            limits = {
+                "lichess": float(phase.get("max_lichess", SOURCE_FRACTION_LIMITS.get("lichess", 0.2))),
+                "book": float(phase.get("max_book", SOURCE_FRACTION_LIMITS.get("book", 0.1))),
+                "solved": float(phase.get("max_solved", SOURCE_FRACTION_LIMITS.get("solved", 0.1))),
+            }
+            print(f"[Curriculum] iter {iteration} phase {start}-{end}: limits={limits}")
+            return limits
+
+    return SOURCE_FRACTION_LIMITS
 
 
 def load_some_previous_games(iteration):
@@ -1025,7 +1051,8 @@ def train(net, dataset, iteration=0):
     external_rows = load_external_training_rows()
     if external_rows:
         rows.extend(external_rows)
-        rows = apply_source_fraction_limits(rows)
+        curriculum_limits = get_curriculum_fraction_limits(iteration)
+        rows = apply_source_fraction_limits(rows, fraction_limits=curriculum_limits)
         rows = _cap_rows(rows, MAX_TRAIN_POSITIONS)
 
     describe_rows(rows, "combined training data")
@@ -1041,6 +1068,24 @@ def train(net, dataset, iteration=0):
     if len(deduped) < len(rows):
         print(f"Deduplication: {len(rows)} -> {len(deduped)} ({len(rows)-len(deduped)} duplicates removed)")
         rows = deduped
+
+    if AUGMENT_SYMMETRY:
+        flipped_rows = []
+        for row in rows:
+            flipped_state = encoding.flip_board_lr(np.asarray(row[0]))
+            flipped_policy = encoding.flip_policy_lr(np.asarray(row[0]), np.asarray(row[1]))
+            flipped_rows.append([
+                flipped_state.astype(np.float32),
+                flipped_policy.astype(np.float32),
+                row[2],
+                row[3],
+                row[4],
+                row[5],
+                row[6],
+                row[7],
+            ])
+        rows.extend(flipped_rows)
+        print(f"Symmetry augmentation: {len(flipped_rows)} flipped rows added (total: {len(rows)})")
 
     if len(rows) < 2:
         print("Not enough compatible training rows; skipping training")
@@ -1084,10 +1129,18 @@ def train(net, dataset, iteration=0):
 
     pin_memory = torch.cuda.is_available()
     if PER_BATCH_SOURCE_QUOTAS and SOURCE_BATCH_QUOTAS:
-        batch_sampler = SourceQuotaBatchSampler(train_set, BATCH_SIZE, SOURCE_BATCH_QUOTAS)
-        train_loader = DataLoader(
-            train_set, batch_sampler=batch_sampler, num_workers=2, pin_memory=pin_memory
-        )
+        train_sources = set(train_set.sources)
+        quota_sources_available = train_sources & set(SOURCE_BATCH_QUOTAS.keys())
+        if not quota_sources_available:
+            print("SourceQuotaBatchSampler: no quota sources in training data; using random shuffle")
+            train_loader = DataLoader(
+                train_set, batch_size=BATCH_SIZE, shuffle=True, num_workers=2, pin_memory=pin_memory
+            )
+        else:
+            batch_sampler = SourceQuotaBatchSampler(train_set, BATCH_SIZE, SOURCE_BATCH_QUOTAS)
+            train_loader = DataLoader(
+                train_set, batch_sampler=batch_sampler, num_workers=2, pin_memory=pin_memory
+            )
     else:
         train_loader = DataLoader(
             train_set, batch_size=BATCH_SIZE, shuffle=True, num_workers=2, pin_memory=pin_memory

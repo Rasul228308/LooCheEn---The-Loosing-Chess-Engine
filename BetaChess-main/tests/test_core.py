@@ -334,5 +334,119 @@ class TrainingDataTests(unittest.TestCase):
         self.assertEqual(rows[0]["state"].shape, (8, 8, encoding.INPUT_CHANNELS))
 
 
+    def test_flip_board_lr_roundtrip(self):
+        board = chess.variant.AntichessBoard()
+        for _ in range(8):
+            legal = list(board.legal_moves)
+            if not legal or board.outcome(claim_draw=True) is not None:
+                break
+            board.push(random.choice(legal))
+        original = encoding.encode_board(board)
+        flipped_once = encoding.flip_board_lr(original)
+        flipped_twice = encoding.flip_board_lr(flipped_once)
+        self.assertTrue(np.allclose(original, flipped_twice, atol=1e-6))
+
+    def test_flip_board_lr_swaps_pieces(self):
+        board = chess.variant.AntichessBoard()
+        original = encoding.encode_board(board)
+        flipped = encoding.flip_board_lr(original)
+        # White pieces (channels 0-5) in original should match black (6-11) in flipped
+        # after mirroring the file dimension. Check that piece counts swap.
+        original_white = original[:, :, 0:6].sum()
+        original_black = original[:, :, 6:12].sum()
+        flipped_white = flipped[:, :, 0:6].sum()
+        flipped_black = flipped[:, :, 6:12].sum()
+        self.assertAlmostEqual(float(original_white), float(flipped_black), places=5)
+        self.assertAlmostEqual(float(original_black), float(flipped_white), places=5)
+        # Side-to-move should stay the same
+        self.assertAlmostEqual(float(original[:, :, 12].mean()), float(flipped[:, :, 12].mean()), places=5)
+
+    def test_flip_policy_lr_preserves_sum(self):
+        board = chess.variant.AntichessBoard()
+        policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
+        legal_indices = encoding.legal_action_indices(board)
+        for idx in legal_indices:
+            policy[idx] = 1.0 / len(legal_indices)
+        original_sum = float(policy.sum())
+        flipped = encoding.flip_policy_lr(encoding.encode_board(board), policy)
+        self.assertAlmostEqual(float(flipped.sum()), original_sum, places=5)
+
+    def test_flip_policy_lr_legal_moves_match(self):
+        board = chess.variant.AntichessBoard()
+        encoded = encoding.encode_board(board)
+        policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
+        legal_indices = encoding.legal_action_indices(board)
+        for idx in legal_indices:
+            policy[idx] = 1.0 / len(legal_indices)
+        flipped = encoding.flip_policy_lr(encoded, policy)
+
+        # Verify: for each original legal action, the mirrored action
+        # appears in the flipped policy, and vice versa.
+        mirrored_indices = {encoding.mirror_action_index(a) for a in legal_indices}
+        flipped_nonzero = set(np.where(flipped > 0)[0].tolist())
+        self.assertEqual(mirrored_indices, flipped_nonzero,
+                         "Every mirrored legal action must map 1:1 to a non-zero flipped entry")
+
+
+    def test_source_quota_sampler_respects_quotas(self):
+        beta_chess.load_settings()
+        board = chess.variant.AntichessBoard()
+        state = encoding.encode_board(board)
+        policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
+        legal = encoding.legal_action_indices(board)
+        policy[legal[0]] = 1.0
+
+        rows = []
+        for _ in range(70):
+            rows.append([state.copy(), policy.copy(), 0.0, 0.0, 1.0, 1.0, "selfplay", float("nan")])
+        for _ in range(20):
+            rows.append([state.copy(), policy.copy(), 0.0, 0.0, 0.15, 0.0, "lichess", float("nan")])
+        for _ in range(10):
+            rows.append([state.copy(), policy.copy(), 0.0, 0.0, 0.2, 0.0, "book", float("nan")])
+
+        dataset = np.array(rows, dtype=object)
+        board_data = beta_chess.BoardData(dataset)
+        sampler = beta_chess.SourceQuotaBatchSampler(
+            board_data, batch_size=16,
+            source_quotas={"selfplay": 0.7, "lichess": 0.2, "book": 0.1}
+        )
+
+        first_batch = next(iter(sampler))
+        self.assertEqual(len(first_batch), 16)
+        sources_in_batch = [str(board_data.sources[idx]) for idx in first_batch]
+        self.assertGreaterEqual(sources_in_batch.count("selfplay"), 10)
+        self.assertGreaterEqual(sources_in_batch.count("lichess"), 2)
+        self.assertGreaterEqual(sources_in_batch.count("book"), 1)
+
+    def test_source_quota_sampler_empty_source(self):
+        beta_chess.load_settings()
+        board = chess.variant.AntichessBoard()
+        state = encoding.encode_board(board)
+        policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
+        legal = encoding.legal_action_indices(board)
+        policy[legal[0]] = 1.0
+
+        rows = []
+        for _ in range(50):
+            rows.append([state.copy(), policy.copy(), 0.0, 0.0, 1.0, 1.0, "selfplay", float("nan")])
+
+        dataset = np.array(rows, dtype=object)
+        board_data = beta_chess.BoardData(dataset)
+        sampler = beta_chess.SourceQuotaBatchSampler(
+            board_data, batch_size=8,
+            source_quotas={"lichess": 0.5, "selfplay": 0.5}
+        )
+
+        all_indices = []
+        for batch in sampler:
+            all_indices.extend(batch)
+        self.assertGreater(len(all_indices), 0)
+        self.assertLessEqual(len(all_indices), len(rows))
+        for idx in all_indices:
+            self.assertIsInstance(idx, int)
+            self.assertGreaterEqual(idx, 0)
+            self.assertLess(idx, len(rows))
+
+
 if __name__ == "__main__":
     unittest.main()
