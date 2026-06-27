@@ -3,7 +3,8 @@
     "num_processes": 4,
     "num_iterations": 40,
     "device": "auto",
-    "profile_resources": false
+    "profile_resources": false,
+    "skip_mcts_until_iter": 5
   },
   "mcts": {
     "mode": "selfplay",
@@ -65,8 +66,8 @@
     "solved_value_weight": 1.0,
     "book_policy_weight": 0.2,
     "book_value_weight": 0.0,
-    "lichess_policy_weight": 0.15,
-    "lichess_value_weight": 0.0,
+    "lichess_policy_weight": 0.3,
+    "lichess_value_weight": 0.1,
     "unknown_policy_weight": 1.0,
     "unknown_value_weight": 1.0,
     "human_data_dir": "datasets/human_antichess",
@@ -86,9 +87,9 @@
     },
     "curriculum_enabled": true,
     "curriculum_phases": [
-      {"start_iter": 0,  "end_iter": 10, "max_lichess": 0.5, "max_book": 0.3, "max_solved": 0.3},
-      {"start_iter": 10, "end_iter": 25, "max_lichess": 0.2, "max_book": 0.15, "max_solved": 0.1},
-      {"start_iter": 25, "end_iter": 41, "max_lichess": 0.05, "max_book": 0.05, "max_solved": 0.02}
+      {"start_iter": 0,  "end_iter": 5,  "max_lichess": 1.0, "max_book": 0.0, "max_solved": 0.0},
+      {"start_iter": 5,  "end_iter": 15, "max_lichess": 0.5, "max_book": 0.0, "max_solved": 0.0},
+      {"start_iter": 15, "end_iter": 41, "max_lichess": 0.15,"max_book": 0.0, "max_solved": 0.0}
     ]
   },
   "evaluation": {

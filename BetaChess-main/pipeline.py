@@ -2,7 +2,6 @@
 
 import json
 import os
-import pickle
 import random
 import shutil
 import signal
@@ -22,6 +21,8 @@ from beta_chess import (
     load_model_checkpoint,
     save_model_checkpoint,
     train,
+    _iter_shard_files,
+    _load_training_shard,
 )
 from evaluation import append_promotion_log, evaluate_candidate_checkpoints
 from MCTS import MCTS_self_play
@@ -29,6 +30,7 @@ from MCTS import MCTS_self_play
 NUM_PROCESSES_MCTS = 4
 NUM_ITERATIONS = 20
 MAX_CURRENT_ITERATION_POSITIONS = 100000
+SKIP_MCTS_UNTIL = 0
 EVALUATION_ENABLED = False
 EVALUATION_NUM_GAMES = 20
 EVALUATION_NUM_READS = 128
@@ -44,6 +46,7 @@ _settings_loaded = False
 
 def load_settings():
     global NUM_PROCESSES_MCTS, NUM_ITERATIONS, MAX_CURRENT_ITERATION_POSITIONS
+    global SKIP_MCTS_UNTIL
     global EVALUATION_ENABLED, EVALUATION_NUM_GAMES, EVALUATION_NUM_READS
     global EVALUATION_MAX_FULLMOVES, PROMOTION_SCORE, PROMOTION_LOG
     global _settings_loaded
@@ -55,6 +58,7 @@ def load_settings():
         settings = json.load(f)
     NUM_PROCESSES_MCTS = int(settings["general"]["num_processes"])
     NUM_ITERATIONS = int(settings["general"]["num_iterations"])
+    SKIP_MCTS_UNTIL = int(settings["general"].get("skip_mcts_until_iter", 0))
     MAX_CURRENT_ITERATION_POSITIONS = int(
         settings.get("training", {}).get(
             "max_current_iteration_positions", MAX_CURRENT_ITERATION_POSITIONS
@@ -73,6 +77,7 @@ def load_settings():
     print("Loaded pipeline settings")
     print(f"NUM_PROCESSES_MCTS: {NUM_PROCESSES_MCTS}")
     print(f"NUM_ITERATIONS: {NUM_ITERATIONS}")
+    print(f"SKIP_MCTS_UNTIL: {SKIP_MCTS_UNTIL}")
     print(f"MAX_CURRENT_ITERATION_POSITIONS: {MAX_CURRENT_ITERATION_POSITIONS}")
     print(f"EVALUATION_ENABLED: {EVALUATION_ENABLED}")
     print(f"EVALUATION_NUM_GAMES: {EVALUATION_NUM_GAMES}")
@@ -173,32 +178,30 @@ def run_net_training(iteration):
 
     data_path = f"./datasets/iter{iteration}/"
     if not os.path.exists(data_path):
-        print(f"Warning: {data_path} not found, skipping training")
-        return
+        print(f"MCTS skipped for iteration {iteration} — no self-play data, relying on external data")
 
     datasets = []
-    t_pickle = time.time()
-    for file in os.listdir(data_path):
-        filename = os.path.join(data_path, file)
+    t_load = time.time()
+    shard_files = _iter_shard_files(data_path)
+    for path in shard_files:
         try:
-            with open(filename, "rb") as fo:
-                datasets.extend(pickle.load(fo))
+            shard_rows = _load_training_shard(path, "selfplay")
+            datasets.extend(shard_rows)
             if (
                 MAX_CURRENT_ITERATION_POSITIONS > 0
                 and len(datasets) > MAX_CURRENT_ITERATION_POSITIONS
             ):
                 datasets = random.sample(datasets, MAX_CURRENT_ITERATION_POSITIONS)
         except Exception as e:
-            print(f"Error loading {filename}: {e}")
+            print(f"Error loading {path}: {e}")
 
-    pickle_sec = time.time() - t_pickle
-    print(f"Loaded {len(datasets)} positions in {pickle_sec:.2f}s ({len(datasets)/max(1e-6,pickle_sec):.0f} pos/s)")
+    load_sec = time.time() - t_load
+    print(f"Loaded {len(datasets)} positions in {load_sec:.2f}s ({len(datasets)/max(1e-6,load_sec):.0f} pos/s)")
 
     if len(datasets) == 0:
-        print(f"No data found in {data_path}, skipping training")
-        return
-
-    datasets = np.array(datasets, dtype=object)
+        print(f"No self-play data found for iteration {iteration} — relying on external data only")
+    else:
+        datasets = np.array(datasets, dtype=object)
 
     mp.set_start_method("spawn", force=True)
     net = ChessNet()
@@ -320,7 +323,10 @@ if __name__ == "__main__":
             print(f"{'=' * 70}\n")
 
             try:
-                run_MCTS(iteration)
+                if iteration < SKIP_MCTS_UNTIL:
+                    print(f"Skipping self-play MCTS (iteration {iteration} < SKIP_MCTS_UNTIL={SKIP_MCTS_UNTIL})")
+                else:
+                    run_MCTS(iteration)
                 run_net_training(iteration)
                 save_checkpoint(iteration, status="completed")
 

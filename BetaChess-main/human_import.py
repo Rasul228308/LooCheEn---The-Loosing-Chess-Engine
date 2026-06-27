@@ -60,17 +60,37 @@ def game_is_acceptable(game, args):
         if termination in {"abandoned", "rules infraction", "unterminated"}:
             return False
 
-    white_elo = parse_int(headers.get("WhiteElo"), 0)
-    black_elo = parse_int(headers.get("BlackElo"), 0)
-    if min(white_elo, black_elo) < args.min_rating:
-        return False
+    white_player = headers.get("White", "")
+    black_player = headers.get("Black", "")
 
-    estimated_seconds = estimated_game_seconds(headers.get("TimeControl"))
-    if (
-        estimated_seconds is not None
-        and estimated_seconds < args.min_estimated_game_seconds
-    ):
-        return False
+    if args.player_whitelist:
+        whitelist = {n.strip() for n in args.player_whitelist.split(",") if n.strip()}
+        if white_player in whitelist or black_player in whitelist:
+            pass
+        else:
+            white_elo = parse_int(headers.get("WhiteElo"), 0)
+            black_elo = parse_int(headers.get("BlackElo"), 0)
+            if min(white_elo, black_elo) < args.min_rating:
+                return False
+
+            estimated_seconds = estimated_game_seconds(headers.get("TimeControl"))
+            if (
+                estimated_seconds is not None
+                and estimated_seconds < args.min_estimated_game_seconds
+            ):
+                return False
+    else:
+        white_elo = parse_int(headers.get("WhiteElo"), 0)
+        black_elo = parse_int(headers.get("BlackElo"), 0)
+        if min(white_elo, black_elo) < args.min_rating:
+            return False
+
+        estimated_seconds = estimated_game_seconds(headers.get("TimeControl"))
+        if (
+            estimated_seconds is not None
+            and estimated_seconds < args.min_estimated_game_seconds
+        ):
+            return False
 
     if sum(1 for _ in game.mainline_moves()) < args.min_plies:
         return False
@@ -90,7 +110,7 @@ def game_to_rows(game, policy_weight, value_weight):
         side_value = result_value if board.turn == chess.WHITE else -result_value
         try:
             move_index = encoding.encode_action(move, board)
-        except ValueError:
+        except (ValueError, KeyError):
             return []
 
         rows.append(
@@ -225,6 +245,8 @@ def parse_args(argv=None):
     parser.add_argument("--max-positions", type=int, default=0)
     parser.add_argument("--min-rating", type=int, default=2000)
     parser.add_argument("--min-plies", type=int, default=8)
+    parser.add_argument("--player-whitelist", type=str, default="",
+                        help="Comma-separated player names whose games are always included (bypasses rating/time filters)")
     parser.add_argument("--min-estimated-game-seconds", type=int, default=180)
     parser.add_argument("--policy-weight", type=float, default=0.15)
     parser.add_argument("--value-weight", type=float, default=0.0)

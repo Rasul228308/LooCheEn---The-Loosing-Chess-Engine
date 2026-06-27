@@ -200,6 +200,7 @@ class TrainingDataTests(unittest.TestCase):
                     "move_index": move_index,
                     "source": "lichess",
                     "value": 1.0,
+                    "policy_weight": 0.3,
                     "value_weight": 0.0,
                 }
             ]
@@ -210,7 +211,7 @@ class TrainingDataTests(unittest.TestCase):
         self.assertEqual(int(rows[0][1].argmax()), move_index)
         self.assertAlmostEqual(float(rows[0][1].sum()), 1.0)
         self.assertEqual(rows[0][6], "lichess")
-        self.assertAlmostEqual(rows[0][4], 0.15)
+        self.assertAlmostEqual(rows[0][4], 0.3)
         self.assertAlmostEqual(rows[0][5], 0.0)
 
     def test_old_selfplay_rows_remain_dataset_compatible(self):
