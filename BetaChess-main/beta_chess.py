@@ -410,6 +410,7 @@ class ResBlock(nn.Module):
         self.bn1 = nn.BatchNorm2d(channels)
         self.conv2 = nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=False)
         self.bn2 = nn.BatchNorm2d(channels)
+        self.drop = nn.Dropout2d(0.15)
         self.se = (
             SqueezeExcitation(channels, SE_CHANNELS)
             if SE_CHANNELS > 0
@@ -420,6 +421,7 @@ class ResBlock(nn.Module):
         residual = x
         out = F.relu(self.bn1(self.conv1(x)))
         out = self.bn2(self.conv2(out))
+        out = self.drop(out)
         out = self.se(out)
         out = out + residual
         return F.relu(out)
@@ -432,20 +434,24 @@ class OutBlock(nn.Module):
             CONV_CHANNELS, POLICY_CHANNELS, kernel_size=3, padding=1
         )
         self.policy_bn1 = nn.BatchNorm2d(POLICY_CHANNELS)
+        self.policy_drop = nn.Dropout2d(0.1)
         self.policy_conv2 = nn.Conv2d(POLICY_CHANNELS, 73, kernel_size=1)
 
         self.value_conv = nn.Conv2d(CONV_CHANNELS, 32, kernel_size=1)
         self.value_bn = nn.BatchNorm2d(32)
         self.value_fc1 = nn.Linear(32 * 8 * 8, VALUE_FC_SIZE)
+        self.value_drop = nn.Dropout(0.1)
         self.value_fc2 = nn.Linear(VALUE_FC_SIZE, 3)
 
         self.moves_left_conv = nn.Conv2d(CONV_CHANNELS, 32, kernel_size=1)
         self.moves_left_bn = nn.BatchNorm2d(32)
         self.moves_left_fc1 = nn.Linear(32 * 8 * 8, MOVES_LEFT_FC_SIZE)
+        self.moves_left_drop = nn.Dropout(0.1)
         self.moves_left_fc2 = nn.Linear(MOVES_LEFT_FC_SIZE, 1)
 
     def forward(self, x):
         policy = F.relu(self.policy_bn1(self.policy_conv1(x)))
+        policy = self.policy_drop(policy)
         policy = self.policy_conv2(policy)
         policy = policy.permute(0, 2, 3, 1).contiguous()
         policy = policy.view(-1, MOVE_REPRESENTATION_SIZE)
@@ -454,11 +460,13 @@ class OutBlock(nn.Module):
         value = F.relu(self.value_bn(self.value_conv(x)))
         value = value.reshape(-1, 32 * 8 * 8)
         value = F.relu(self.value_fc1(value))
+        value = self.value_drop(value)
         value = F.softmax(self.value_fc2(value), dim=1)
 
         moves_left = F.relu(self.moves_left_bn(self.moves_left_conv(x)))
         moves_left = moves_left.reshape(-1, 32 * 8 * 8)
         moves_left = F.relu(self.moves_left_fc1(moves_left))
+        moves_left = self.moves_left_drop(moves_left)
         moves_left = self.moves_left_fc2(moves_left)
         moves_left = torch.sigmoid(moves_left)
 

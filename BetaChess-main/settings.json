@@ -4,7 +4,7 @@
     "num_iterations": 40,
     "device": "auto",
     "profile_resources": false,
-    "skip_mcts_until_iter": 5
+    "skip_mcts_until_iter": 0
   },
   "mcts": {
     "mode": "selfplay",
@@ -74,7 +74,7 @@
     "book_data_dir": "datasets/book",
     "solved_data_dir": "datasets/solved",
     "max_external_positions": 50000,
-    "max_lichess_fraction": 0.2,
+    "max_lichess_fraction": 0.3,
     "max_book_fraction": 0.1,
     "max_solved_fraction": 0.1,
     "augment_symmetry": true,
@@ -87,7 +87,7 @@
     },
     "curriculum_enabled": true,
     "curriculum_phases": [
-      {"start_iter": 0,  "end_iter": 5,  "max_lichess": 1.0, "max_book": 0.0, "max_solved": 0.0},
+      {"start_iter": 0,  "end_iter": 5,  "max_lichess": 0.3, "max_book": 0.0, "max_solved": 0.0},
       {"start_iter": 5,  "end_iter": 15, "max_lichess": 0.5, "max_book": 0.0, "max_solved": 0.0},
       {"start_iter": 15, "end_iter": 41, "max_lichess": 0.15,"max_book": 0.0, "max_solved": 0.0}
     ]
