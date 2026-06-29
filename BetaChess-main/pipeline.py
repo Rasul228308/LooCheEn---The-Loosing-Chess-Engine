@@ -328,18 +328,37 @@ if __name__ == "__main__":
     else:
         print("\nStarting fresh training from iteration 0\n")
 
-    # On fresh start: auto-generate legacy self-play if configured
+    # On fresh start: ensure iter0 has legacy self-play data
     if start_iteration == 0 and SKIP_MCTS_UNTIL > 0:
-        iter0_data_dir = "./datasets/iter0/"
-        if not os.path.isdir(iter0_data_dir) or not _iter_shard_files(iter0_data_dir):
+        iter0_dir = "./datasets/iter0/"
+        legacy_dir = "./datasets/legacy_selfplay/"
+
+        # Wipe any stale iter0 data from previous runs
+        if os.path.isdir(iter0_dir):
+            shutil.rmtree(iter0_dir)
+            print("Cleared stale datasets/iter0/")
+
+        # Copy from dedicated legacy directory if it exists
+        if os.path.isdir(legacy_dir) and _iter_shard_files(legacy_dir):
             print("=" * 70)
-            print("Fresh start detected: auto-generating legacy self-play for iter0")
+            print("Copying legacy self-play games to iter0")
+            print("=" * 70)
+            shutil.copytree(legacy_dir, iter0_dir)
+            print(f"Copied {legacy_dir} -> {iter0_dir}\n")
+        else:
+            print("=" * 70)
+            print("Fresh start: auto-generating legacy self-play for iter0")
             print("=" * 70)
             mp.set_start_method("spawn", force=True)
             if not run_legacy_generation():
                 print("ERROR: Legacy game generation failed. Aborting.")
                 sys.exit(1)
-            print()
+            if os.path.isdir(legacy_dir) and _iter_shard_files(legacy_dir):
+                shutil.copytree(legacy_dir, iter0_dir)
+                print(f"Copied {legacy_dir} -> {iter0_dir}\n")
+            else:
+                print("ERROR: Legacy generation completed but no files found. Aborting.")
+                sys.exit(1)
 
     try:
         for iteration in range(start_iteration, NUM_ITERATIONS):

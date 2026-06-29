@@ -115,6 +115,7 @@
   },
   "legacy_generation": {
     "checkpoint_path": "model_data/current_net_trained8_iter3.pth.tar",
+    "output_dir": "datasets/legacy_selfplay",
     "num_iterations": 1,
     "games_per_worker": 64,
     "num_workers": 4,

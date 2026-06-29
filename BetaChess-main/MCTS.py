@@ -821,8 +821,8 @@ def select_action_by_temperature(board, policy, search_mode=None):
     return int(legal_moves[int(np.argmax(legal_probs))])
 
 
-def save_as_npz(all_games, cpu, iteration, source="selfplay"):
-    folder = f"./datasets/iter{iteration}/"
+def save_as_npz(all_games, cpu, iteration, source="selfplay", output_dir=None):
+    folder = output_dir if output_dir is not None else f"./datasets/iter{iteration}/"
     os.makedirs(folder, exist_ok=True)
     rows = []
     for game_data in all_games:
@@ -853,7 +853,7 @@ def save_as_npz(all_games, cpu, iteration, source="selfplay"):
     return path
 
 
-def MCTS_self_play(chessnet, cpu, iteration):
+def MCTS_self_play(chessnet, cpu, iteration, output_dir=None):
     load_settings()
 
     white_wins = 0
@@ -931,5 +931,5 @@ def MCTS_self_play(chessnet, cpu, iteration):
 
     DIRICHLET_ALPHA = saved_alpha
 
-    path = save_as_npz(all_games, cpu, iteration)
+    path = save_as_npz(all_games, cpu, iteration, output_dir=output_dir)
     print(f"Saved {len(all_games)} games to {path}")
