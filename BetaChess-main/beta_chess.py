@@ -1044,7 +1044,10 @@ def _crash_path(iteration):
 
 
 def _save_crash_checkpoint(net, optimizer, scheduler, epoch, best_val_loss, counter,
-                           ema_val, train_losses, val_losses, saved_best, scaler, iteration):
+                           ema_val, train_losses, val_losses, saved_best, scaler, iteration,
+                           train_policy_losses=None, train_value_losses=None,
+                           train_moves_left_losses=None, val_policy_losses=None,
+                           val_value_losses=None, val_moves_left_losses=None):
     path = _crash_path(iteration)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     state = {
@@ -1061,6 +1064,13 @@ def _save_crash_checkpoint(net, optimizer, scheduler, epoch, best_val_loss, coun
         "val_losses": [float(x) for x in val_losses],
         "saved_best": bool(saved_best),
     }
+    if train_policy_losses is not None:
+        state["train_policy_losses"] = [float(x) for x in train_policy_losses]
+        state["train_value_losses"] = [float(x) for x in train_value_losses]
+        state["train_moves_left_losses"] = [float(x) for x in train_moves_left_losses]
+        state["val_policy_losses"] = [float(x) for x in val_policy_losses]
+        state["val_value_losses"] = [float(x) for x in val_value_losses]
+        state["val_moves_left_losses"] = [float(x) for x in val_moves_left_losses]
     torch.save(state, path)
     print(f"[Crash] Checkpoint saved at epoch {epoch} → {path}")
 
@@ -1084,6 +1094,12 @@ def _load_crash_checkpoint(net, optimizer, scheduler, scaler, iteration):
             "ema_val": state.get("ema_val"),
             "train_losses": state.get("train_losses", []),
             "val_losses": state.get("val_losses", []),
+            "train_policy_losses": state.get("train_policy_losses", []),
+            "train_value_losses": state.get("train_value_losses", []),
+            "train_moves_left_losses": state.get("train_moves_left_losses", []),
+            "val_policy_losses": state.get("val_policy_losses", []),
+            "val_value_losses": state.get("val_value_losses", []),
+            "val_moves_left_losses": state.get("val_moves_left_losses", []),
             "saved_best": state.get("saved_best", False),
         }
         print(f"[Crash] Resuming from epoch {result['epoch']} ({path})")
@@ -1101,6 +1117,17 @@ def _delete_crash_checkpoint(iteration):
             print(f"[Crash] Deleted resume checkpoint {path}")
         except OSError:
             pass
+
+
+def _ema_smooth(data, alpha=0.9):
+    smoothed = []
+    if not data:
+        return smoothed
+    s = data[0]
+    for x in data:
+        s = alpha * s + (1.0 - alpha) * x
+        smoothed.append(s)
+    return smoothed
 
 
 def train(net, dataset, iteration=0):
@@ -1223,6 +1250,12 @@ def train(net, dataset, iteration=0):
     counter = 0
     train_losses = []
     val_losses = []
+    train_policy_losses = []
+    train_value_losses = []
+    train_moves_left_losses = []
+    val_policy_losses = []
+    val_value_losses = []
+    val_moves_left_losses = []
     ema_val = None
     start_epoch = 0
 
@@ -1235,6 +1268,12 @@ def train(net, dataset, iteration=0):
         ema_val = resume_state["ema_val"]
         train_losses = resume_state["train_losses"]
         val_losses = resume_state["val_losses"]
+        train_policy_losses = resume_state.get("train_policy_losses", []) or []
+        train_value_losses = resume_state.get("train_value_losses", []) or []
+        train_moves_left_losses = resume_state.get("train_moves_left_losses", []) or []
+        val_policy_losses = resume_state.get("val_policy_losses", []) or []
+        val_value_losses = resume_state.get("val_value_losses", []) or []
+        val_moves_left_losses = resume_state.get("val_moves_left_losses", []) or []
         saved_best = resume_state["saved_best"]
 
     print(f"Process ID: {os.getpid()} Training...")
@@ -1363,6 +1402,17 @@ def train(net, dataset, iteration=0):
 
         train_losses.append(avg_train_loss)
         val_losses.append(avg_val_loss)
+        train_policy_losses.append(avg_train_policy_loss)
+        train_value_losses.append(avg_train_value_loss)
+        train_moves_left_losses.append(avg_train_moves_left_loss)
+        if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1:
+            val_policy_losses.append(avg_val_policy_loss)
+            val_value_losses.append(avg_val_value_loss)
+            val_moves_left_losses.append(avg_val_moves_left_loss)
+        else:
+            val_policy_losses.append(float('nan'))
+            val_value_losses.append(float('nan'))
+            val_moves_left_losses.append(float('nan'))
         print(
             f"Epoch {epoch + 1}: train_loss={avg_train_loss:.6f} "
             f"(policy={avg_train_policy_loss:.6f}, value={avg_train_value_loss:.6f}, "
@@ -1409,28 +1459,97 @@ def train(net, dataset, iteration=0):
             _save_crash_checkpoint(
                 net, optimizer, scheduler, epoch + 1, best_val_loss, counter,
                 ema_val, train_losses, val_losses, saved_best, scaler, iteration,
+                train_policy_losses, train_value_losses, train_moves_left_losses,
+                val_policy_losses, val_value_losses, val_moves_left_losses,
             )
 
     if PROFILE_RESOURCES:
         _log_memory("Train complete")
 
     if SAVE_LOSS_PLOT:
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
-        epoch_range = range(1, len(train_losses) + 1)
+        plt.style.use('seaborn-v0_8-darkgrid')
+        fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+        fig.suptitle(
+            f"Iteration {iteration} — Training Curves\n"
+            f"Model: {NUM_RESIDUAL_BLOCKS} blocks × {CONV_CHANNELS} ch | "
+            f"Device: {DEVICE} | Batch: {BATCH_SIZE}×{GRADIENT_ACCUMULATION_STEPS}",
+            fontsize=12, fontweight='bold'
+        )
 
-        ax1.plot(epoch_range, train_losses, label="Train Loss")
-        ax1.set_xlabel("Epoch")
-        ax1.set_ylabel("Loss")
-        ax1.set_title("Train Loss vs Epoch")
-        ax1.legend()
+        epochs = list(range(1, len(train_losses) + 1))
+        val_mask = [not (isinstance(v, float) and np.isnan(v)) for v in val_losses]
+        val_epochs = [e for e, m in zip(epochs, val_mask) if m]
+        val_vals = [v for v, m in zip(val_losses, val_mask) if m]
 
-        ax2.plot(epoch_range, val_losses, label="Validation Loss")
-        ax2.set_xlabel("Epoch")
-        ax2.set_ylabel("Loss")
-        ax2.set_title("Validation Loss vs Epoch")
-        ax2.legend()
+        # ---- Top-Left: Total Loss ----
+        ax = axes[0, 0]
+        ax.plot(epochs, train_losses, color='#1f77b4', alpha=0.35, linewidth=0.7,
+                label='Train (raw)')
+        ax.plot(epochs, _ema_smooth(train_losses, 0.92), color='#1f77b4', linewidth=1.6,
+                label='Train (smoothed)')
+        if val_epochs:
+            ax.plot(epochs, val_losses, color='#ff7f0e', alpha=0.40, linewidth=0.7,
+                    label='Val (raw)', drawstyle='steps-post')
+            ax.plot(val_epochs, val_vals, color='#ff7f0e', linewidth=1.8,
+                    label='Val', marker='o', markersize=3)
+        ax.set_ylabel('Loss', fontsize=10)
+        ax.set_title('Total Loss (Weighted Sum)', fontsize=11, fontweight='bold')
+        ax.legend(fontsize=7, loc='upper right', framealpha=0.9)
+        ax.grid(True, alpha=0.25)
 
-        plt.savefig(f"loss_vs_epoch_iter{iteration}.png")
+        # ---- Top-Right: Policy Loss ----
+        ax = axes[0, 1]
+        ax.plot(epochs, train_policy_losses, color='#2ca02c', alpha=0.35, linewidth=0.7,
+                label='Train (raw)')
+        ax.plot(epochs, _ema_smooth(train_policy_losses, 0.92), color='#2ca02c', linewidth=1.6,
+                label='Train (smoothed)')
+        val_pol = [v for v, m in zip(val_policy_losses, val_mask) if m]
+        if val_pol:
+            ax.plot(val_epochs, val_pol, color='#d62728', linewidth=1.8,
+                    label='Val', marker='o', markersize=3)
+        ax.set_ylabel('Cross-Entropy', fontsize=10)
+        ax.set_title('Policy Loss (4672-way)', fontsize=11, fontweight='bold')
+        ax.legend(fontsize=7, loc='upper right', framealpha=0.9)
+        ax.grid(True, alpha=0.25)
+
+        # ---- Bottom-Left: Value Loss ----
+        ax = axes[1, 0]
+        ax.plot(epochs, train_value_losses, color='#9467bd', alpha=0.35, linewidth=0.7,
+                label='Train (raw)')
+        ax.plot(epochs, _ema_smooth(train_value_losses, 0.92), color='#9467bd', linewidth=1.6,
+                label='Train (smoothed)')
+        val_val = [v for v, m in zip(val_value_losses, val_mask) if m]
+        if val_val:
+            ax.plot(val_epochs, val_val, color='#d62728', linewidth=1.8,
+                    label='Val', marker='o', markersize=3)
+        ax.set_ylabel('Cross-Entropy', fontsize=10)
+        ax.set_xlabel('Epoch', fontsize=10)
+        ax.set_title('Value Loss (WDL 3-way)', fontsize=11, fontweight='bold')
+        ax.legend(fontsize=7, loc='upper right', framealpha=0.9)
+        ax.grid(True, alpha=0.25)
+
+        # ---- Bottom-Right: Moves-Left Loss ----
+        ax = axes[1, 1]
+        ax.plot(epochs, train_moves_left_losses, color='#8c564b', alpha=0.35, linewidth=0.7,
+                label='Train (raw)')
+        ax.plot(epochs, _ema_smooth(train_moves_left_losses, 0.92), color='#8c564b', linewidth=1.6,
+                label='Train (smoothed)')
+        val_ml = [v for v, m in zip(val_moves_left_losses, val_mask) if m]
+        if val_ml:
+            ax.plot(val_epochs, val_ml, color='#d62728', linewidth=1.8,
+                    label='Val', marker='o', markersize=3)
+        ax.set_ylabel('Smooth L1', fontsize=10)
+        ax.set_xlabel('Epoch', fontsize=10)
+        ax.set_title('Moves-Left Loss', fontsize=11, fontweight='bold')
+        ax.legend(fontsize=7, loc='upper right', framealpha=0.9)
+        ax.grid(True, alpha=0.25)
+
+        plt.tight_layout()
+        plt.savefig(
+            f"loss_vs_epoch_iter{iteration}.png",
+            dpi=150, bbox_inches='tight',
+            facecolor='white', edgecolor='none'
+        )
         plt.close(fig)
 
     _delete_crash_checkpoint(iteration)
