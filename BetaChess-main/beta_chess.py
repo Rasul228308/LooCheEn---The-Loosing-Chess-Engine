@@ -1313,10 +1313,10 @@ def train(net, dataset, iteration=0):
 
         if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1:
             net.eval()
-            total_val_loss = 0.0
-            total_val_policy_loss = 0.0
-            total_val_value_loss = 0.0
-            total_val_moves_left_loss = 0.0
+            total_val_loss = torch.tensor(0.0, device=DEVICE)
+            total_val_policy_loss = torch.tensor(0.0, device=DEVICE)
+            total_val_value_loss = torch.tensor(0.0, device=DEVICE)
+            total_val_moves_left_loss = torch.tensor(0.0, device=DEVICE)
 
             with torch.no_grad():
                 for i, data in enumerate(val_loader, 0):
@@ -1340,15 +1340,15 @@ def train(net, dataset, iteration=0):
                         moves_left_pred=moves_left_pred,
                         return_parts=True,
                     )
-                    total_val_loss += loss.item()
-                    total_val_policy_loss += policy_loss.item()
-                    total_val_value_loss += value_loss.item()
-                    total_val_moves_left_loss += moves_left_loss.item()
+                    total_val_loss += loss
+                    total_val_policy_loss += policy_loss
+                    total_val_value_loss += value_loss
+                    total_val_moves_left_loss += moves_left_loss
 
-            avg_val_loss = total_val_loss / max(1, len(val_loader))
-            avg_val_policy_loss = total_val_policy_loss / max(1, len(val_loader))
-            avg_val_value_loss = total_val_value_loss / max(1, len(val_loader))
-            avg_val_moves_left_loss = total_val_moves_left_loss / max(1, len(val_loader))
+            avg_val_loss = total_val_loss.item() / max(1, len(val_loader))
+            avg_val_policy_loss = total_val_policy_loss.item() / max(1, len(val_loader))
+            avg_val_value_loss = total_val_value_loss.item() / max(1, len(val_loader))
+            avg_val_moves_left_loss = total_val_moves_left_loss.item() / max(1, len(val_loader))
         else:
             avg_val_loss = best_val_loss
             avg_val_policy_loss = 0.0
@@ -1398,9 +1398,6 @@ def train(net, dataset, iteration=0):
                 counter += 1
                 print(f"Early stopping counter: {counter} out of {PATIENCE} (EMA val: {ema_val:.6f})")
                 print(f"Best val loss: {best_val_loss}")
-        else:
-            counter += 1
-            print(f"Early stopping counter: {counter} out of {PATIENCE}")
 
         if counter >= PATIENCE:
             print("Early stopping")

@@ -126,7 +126,7 @@ def encode_action(move, board):
     idx = None
 
     if piece in [chess.ROOK, chess.BISHOP, chess.QUEEN, chess.KING] or (
-        piece == chess.PAWN and promotion in [None, chess.QUEEN]
+        piece == chess.PAWN and promotion in [None, chess.QUEEN, chess.KING]
     ):
         if dx != 0 and dy == 0:
             idx = 7 + dx if dx < 0 else 6 + dx

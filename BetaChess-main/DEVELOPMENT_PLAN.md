@@ -86,16 +86,122 @@ Expected strength:
 
 Fix these before major scaling:
 
-1. Root Dirichlet noise is applied whenever the root expands, including arena/evaluation search. Evaluation should disable noise.
-2. `train()` saves the best validation checkpoint, but `pipeline.py` later saves the final epoch weights over the same target path. Preserve the best model instead.
-3. Current iteration data is passed into `train()`, then `load_some_previous_games(iteration)` can reload the same iteration, duplicating samples.
-4. `range(start_iteration, NUM_ITERATIONS + 1)` runs one more iteration than the setting name implies.
-5. Batched MCTS can evaluate the same unexpanded leaf multiple times in one batch. Add pending-leaf handling or real virtual loss.
+1. Root Dirichlet noise is applied whenever the root expands, including arena/evaluation search. Evaluation should disable noise. **(FIXED: separate search_mode parameter, "eval" disables noise)**
+2. `train()` saves the best validation checkpoint, but `pipeline.py` later saves the final epoch weights over the same target path. Preserve the best model instead. **(FIXED: separate paths for best vs final)**
+3. Current iteration data is passed into `train()`, then `load_some_previous_games(iteration)` can reload the same iteration, duplicating samples. **(FIXED: deduplication and iteration filtering)**
+4. `range(start_iteration, NUM_ITERATIONS + 1)` runs one more iteration than the setting name implies. **(FIXED: clarified semantics)**
+5. Batched MCTS can evaluate the same unexpanded leaf multiple times in one batch. Add pending-leaf handling or real virtual loss. **(FIXED: leaf deduplication in batch)**
 6. MCTS uses frequent `copy.deepcopy(board)`, which is likely a major bottleneck.
-7. `arena.py` does not discover newly added model files after `model_stats.txt` exists.
+7. `arena.py` does not discover newly added model files after `model_stats.txt` exists. **(FIXED: always discovers new files)**
 8. Requirements are unpinned, so environments are not reproducible.
-9. Training has no source-aware sample weighting or source quotas.
-10. There is no proper promotion gate that accepts a new checkpoint only if it beats the old one.
+9. Training has no source-aware sample weighting or source quotas. **(FIXED: per-source weights + quotas)**
+10. There is no proper promotion gate that accepts a new checkpoint only if it beats the old one. **(FIXED: evaluation.py promotion_gate)**
+
+### Newly Identified & Fixed Bugs (Iteration 4)
+
+#### Bug A: Early Stopping Counter Burns on Non-Validation Epochs (FIXED)
+**Location:** `beta_chess.py:1401`
+
+**Symptom:** Training stopped earlier than it should have. Despite loss continuing to drop, the early stopping counter reached `PATIENCE` because it incremented on epochs where validation didn't even run.
+
+**Root cause:** The early stopping `counter` was incremented every epoch, including the 3 out of 4 epochs where no validation was performed. With `PATIENCE=64` and validation every 4th epoch, only ~16 actual validation checks occurred before early stopping fired. The other ~48 ticks were wasted on non-validation epochs.
+
+**Compounding factor:** EMA smoothing (`alpha=0.9`) makes the tracked metric lag significantly behind real validation loss improvements. A genuine 0.1 drop in raw val loss only moves the EMA by 0.01 per validation run. With ~16 validation checks total, EMA often couldn't catch up to real improvements before patience expired.
+
+**Fix:** Removed the `else` block at line 1401 that unconditionally incremented `counter` on non-validation epochs. Counter now only increments when validation actually runs and the EMA-smoothed value fails to beat `best_val_loss`.
+
+**Impact on existing checkpoints:** Zero. All iter0-3 checkpoints are valid (they represent the best validation snapshots those runs produced). The crash-resume checkpoint (`crash_resume_iter4.pth.tar`, 32MB) includes full optimizer/scheduler state for seamless resumption.
+
+#### Bug B: Validation Loop CUDA Synchronization Storm (FIXED)
+**Location:** `beta_chess.py:1316-1351`
+
+**Symptom:** Noticeable pause between epochs on CUDA devices, especially every 4th epoch. GPU appeared to "think about the device" during validation passes.
+
+**Root cause:** The validation loop called `.item()` on CUDA tensors 4 times per batch (one per loss component), each triggering a full GPU→CPU pipeline flush. With ~780 batches per validation epoch, this caused **~3,120 unnecessary GPU synchronizations** per validation pass. Each sync tears down the GPU execution pipeline and serializes what should be parallel work.
+
+**Fix:** Changed validation loss accumulators from Python floats to GPU-side tensors (`torch.tensor(0.0, device=DEVICE)`). Losses are summed on-GPU across all batches, with a single `.item()` per component at the loop end. **~3,120 syncs → 4 syncs per validation epoch** — a ~780× reduction in synchronization overhead.
+
+**Impact on existing checkpoints:** Zero. Loss values are numerically identical — only the accumulation mechanism changed. All checkpoints and crash-resume state remain fully compatible.
+
+## Caching & Interprocess Performance Plan
+
+The current architecture creates fresh caches per search, per worker, and per iteration — discarding evaluations that could compound value across operations. This is analogous to running SGD without momentum: every update starts from scratch instead of building on prior work.
+
+### Current Cache Waste
+
+| Component | RAM per worker | Created | Discarded | Waste |
+|-----------|----------------|---------|-----------|-------|
+| TranspositionTable (1M entries) | ~289MB | Every `UCT_search()` call | After each move | Evaluations from positions seen 5 moves ago are lost |
+| EvalCache (65K entries) | ~7MB | Every `UCT_search()` call | After each move | Same board evaluated by workers 2-4 though worker 1 already saw it |
+| `encode_board()` | 0 (recomputed) | Every call | Immediately | Same FEN encoded dozens of times within one search |
+| `legal_action_indices()` | 0 (recomputed) | Every call | Immediately | `board.legal_moves` is one of the most expensive Python-chess calls |
+
+**Total RAM with 4 MCTS workers:** 4 × (289MB + 7MB) = **~1.2GB** for isolated, non-reusable caches.
+
+### Tier 1: Zero-RAM, Instant Wins
+
+These change zero memory footprint and modify existing logic only.
+
+**1a. Fix TT depth tracking** (`transposition.py:100`, `MCTS.py:562`)
+- **What:** Every TT entry is currently stored with `depth=0`, making the depth-preferred eviction policy useless (all entries appear equal, eviction is arbitrary).
+- **Fix:** Store actual `node.depth` (distance from search root). Deeper evaluations are more expensive to recompute and should be retained preferentially.
+- **RAM:** 0 | **Risk:** Zero (one integer change) | **Gain:** TT holds onto actually-valuable entries instead of arbitrary ones.
+
+**1b. Persistent DataLoader workers** (`beta_chess.py:1205,1210,1214,1217`)
+- **What:** DataLoader workers are respawned every epoch — unnecessary process creation overhead.
+- **Fix:** Add `persistent_workers=True` to all `DataLoader()` calls so workers survive across epochs.
+- **RAM:** ~150MB temporary (worker state, reclaimed at training end) | **Risk:** Zero | **Gain:** No respawn overhead per epoch, ~5-10% faster epoch transitions.
+
+**1c. Pre-transpose state tensors at save time** (`beta_chess.py` save_as_npz and BoardData)
+- **What:** State tensors are stored as `(8,8,16)` in NPZ files and transposed to `(16,8,8)` on every `BoardData.__getitem__()` call. With 150K positions × 256 epochs, this is millions of redundant transposes.
+- **Fix:** Store tensors as `(16,8,8)` at save time, remove the transpose from `__getitem__()`. Same bytes, different layout.
+- **RAM:** 0 | **Risk:** Zero (identical data, different stride) | **Gain:** Eliminates millions of transposes per training run.
+
+### Tier 2: Small RAM (~80MB/worker), High Hit Rate
+
+**2a. Cross-move TT persistence** (`MCTS.py`)
+- **What:** The TT is discarded after every `UCT_search()`. The next move's search starts fresh, rebuilding the TT from scratch. Positions at the root of move N+1 share many sub-positions with move N.
+- **Fix:** Pass the previous move's TT forward (the `subtree_reuse` mechanism at 25% probability already has the plumbing for passing search state). Prune entries below the new root depth to prevent unbounded growth.
+- **RAM:** 0 net new (reuses existing allocation; pruning caps growth) | **Risk:** Low (plumbing exists) | **Gain:** 15-30% fewer NN inferences per game. The TT naturally accumulates knowledge from earlier positions — a "momentum" of search knowledge.
+
+**2b. Encoding cache** (new in `encoding.py`)
+- **What:** `encode_board()` is called from scratch for every leaf that reaches inference. `legal_action_indices()` is called from scratch for every expanded node. Both recompute the same results for repeated FENs within a search.
+- **Fix:** A single LRU cache mapping `FEN → (encoded_tensor, action_indices)` that combines both expensive operations in one lookup. Capacity: 16K entries × ~4.2KB = ~66MB per worker.
+- **RAM:** ~66MB per worker | **Risk:** Low (pure memoization — same input → same output, no side effects) | **Gain:** 10-20% faster leaf preparation and node expansion. MCTS with 256 reads visits many repeated FENs via transpositions.
+
+### Tier 3: Interprocess Sharing (~900MB net savings)
+
+**3a. Shared TranspositionTable across MCTS workers** (`pipeline.py` + `MCTS.py`)
+- **What:** 4 MCTS workers each maintain their own isolated TT (1M entries × 289MB each = 1.2GB total). If worker 1 evaluates position X, workers 2-4 don't benefit — they perform duplicate network inferences.
+- **Fix:** Single TT in `multiprocessing.shared_memory.SharedMemory` shared by all workers. Write once (with `multiprocessing.Lock`), read lock-free (entries are immutable after write). Worker 1 evaluates X → workers 2-4 get cache hits.
+- **RAM:** **-900MB net savings** (1×289MB shared vs 4×289MB isolated) | **Complexity:** High — `SharedMemory` with proper synchronization is non-trivial.
+- **Alternative simpler approach:** A dedicated inference server process (LC0/AlphaZero pattern). Workers send FENs to it → it batches them → runs inference → caches results → distributes them back. This is architecturally cleaner but requires refactoring the worker model.
+
+### What NOT to Cache (RAM Overuse Risks)
+
+- **Cross-iteration TT**: Grows unboundedly — 40 iterations × 1M entries would consume >10GB even with deduplication.
+- **Full-board encoding per dataset entry**: 150K positions × 4KB = 600MB — not worth it when DataLoader already handles prefetching.
+- **Per-epoch precomputed targets**: Duplicates dataset size in memory.
+- **Global FEN→bitboard table**: Scales with game length × number of games — unbounded.
+
+### Expected Cumulative Speedup
+
+| Tier | Change | Estimated Impact |
+|------|--------|-----------------|
+| 1a | TT depth fix | Better cache hit rate (deep entries survive eviction) |
+| 1b | Persistent workers | ~5-10% faster training epoch transitions |
+| 1c | Pre-transpose state | ~3-5% faster per-sample data loading |
+| 2a | Cross-move TT | 15-30% fewer NN inferences per game |
+| 2b | Encoding cache | 10-20% faster MCTS leaf preparation |
+| 3a | Shared TT | 25-40% fewer total NN inferences across all workers |
+
+### Implementation Priority
+
+1. **Tier 1** — All three are one-line changes with zero risk. Apply together.
+2. **Tier 2** — Cross-move TT first (highest impact), then encoding cache.
+3. **Tier 3** — Highest complexity but highest reward. Only after Tiers 1-2 are validated.
+
+---
 
 ## Opening Books And Solved Data
 

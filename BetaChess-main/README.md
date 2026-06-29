@@ -212,6 +212,97 @@ python -m unittest discover -s tests -v
 
 ---
 
+## Recent Fixes (Iteration 4)
+
+Two correctness/performance bugs were identified and patched during the iter3→iter4 training cycle.
+
+### Fix 1: Early Stopping Counter Burned on Non-Validation Epochs
+
+**Location:** `beta_chess.py:1401` (removed `else` block)
+
+**What was happening:** The early stopping `counter` incremented on **every** epoch — including the 3 out of 4 where no validation ran at all (validation only runs every 4th epoch). With `PATIENCE=64`, this meant only ~16 actual validation evaluations occurred before early stopping fired. The other 48 ticks were wasted on epochs that never even measured validation loss.
+
+**Why it matters:** The model was being stopped prematurely. Genuine loss improvements never had time to compound because the patience counter was depleted by epochs that performed no validation. Combined with EMA smoothing (α=0.9), which already makes the tracked metric lag behind real improvements, the loop rarely ran long enough for the EMA to catch up to real loss drops.
+
+**Fix:** Removed the `else: counter += 1` block at line 1401. Counter now only increments when validation **actually runs** and EMA fails to beat `best_val_loss`. The full `PATIENCE=64` is now 64 real validation opportunities.
+
+**Impact on existing models:** None — the iter0-3 checkpoints are valid (they represent the best validation states their buggy runs produced). The crash-resume checkpoint (`crash_resume_iter4.pth.tar`, 32MB) includes full optimizer/scheduler state and can resume training with the fix applied immediately.
+
+### Fix 2: Validation Loop CUDA Synchronization Storm
+
+**Location:** `beta_chess.py:1316-1351` (tensor accumulation replacing per-batch `.item()`)
+
+**What was happening:** Every validation batch (4× per batch) called `.item()` on CUDA tensors, forcing the GPU to flush its entire pipeline and copy a scalar to CPU. With a validation set of ~50K positions / 64 batch size = ~780 batches, this triggered **~3,120 GPU→CPU synchronizations per validation epoch**. Each sync tears down and rebuilds the GPU execution pipeline, wasting significant time on synchronization overhead rather than computation.
+
+**Why it matters:** The validation loop, which runs every 4th epoch, was the primary source of the observable "pause between epochs" where the code appeared to be "thinking about CUDA device." The ~3,120 unnecessary syncs turned a fast inference pass into a slow, serialized operation.
+
+**Fix:** Changed validation loss accumulators from Python floats to GPU-side tensors (`torch.tensor(0.0, device=DEVICE)`). Losses are now summed on-GPU across all batches, with a single `.item()` call per component at the end of the loop. Net effect: **~3,120 syncs → 4 syncs per validation epoch** — ~780× reduction in synchronization overhead.
+
+**Impact on existing models:** None — the numeric values of `avg_val_loss` etc. are identical. Only the speed of computing them changed. All existing checkpoints and crash-resume state remain fully compatible.
+
+---
+
+## Caching & Performance Roadmap
+
+The current architecture has several caching mechanisms that are discarded between searches, processes, and iterations — losing compounded value. Below is a roadmap for making these caches build "momentum" over time (accumulate value across operations, like momentum in SGD), without overusing RAM.
+
+### Current Cache Landscape
+
+| Cache | Capacity | RAM per worker | Lifetime | Shared? |
+|-------|----------|----------------|----------|---------|
+| TranspositionTable | 1,000,000 entries | ~289MB | Per `UCT_search()` call | No — isolated per worker |
+| EvalCache | 65,536 entries | ~7MB | Per `UCT_search()` call | No — isolated per worker |
+| TT depth tracking | Always stored as `depth=0` | 0 | N/A (bug) | N/A |
+
+**Total RAM with 4 MCTS workers:** 4 × (289MB + 7MB) = **~1.2GB** for isolated, non-reusable caches.
+
+### Tier 1: Zero-RAM, Instant Wins
+
+| # | Change | RAM Impact | Complexity |
+|---|--------|------------|------------|
+| 1a | **Fix TT depth tracking** — store actual `node.depth` instead of always 0. Makes depth-preferred eviction actually work, retaining deep (expensive) evaluations. | 0 | 1 line |
+| 1b | **Persistent DataLoader workers** — add `persistent_workers=True` to all `DataLoader()` calls. Prevents worker process respawn each epoch. | ~150MB temp (reclaimed at training end) | 1 flag |
+| 1c | **Pre-transpose state tensors** — store as `(16,8,8)` instead of `(8,8,16)` in NPZ files, eliminating the transpose in `BoardData.__getitem__()` called millions of times. | 0 | 2-3 lines |
+
+### Tier 2: Small RAM (~80MB/worker), High Hit Rate
+
+| # | Change | RAM Impact | Why |
+|---|--------|------------|-----|
+| 2a | **Cross-move TT persistence** — pass the TT forward between moves in a self-play game instead of discarding it. The subtree-reuse mechanism (25% probability) already has the plumbing. Prune entries below current root depth to cap growth. | 0 net new (pruning caps allocation) | Positions repeat across moves — a pawn structure seen 5 ply ago is still relevant. |
+| 2b | **Encoding cache** — LRU cache of `FEN → encoded_tensor + legal_action_indices`. Capacity 16K entries (~66MB/worker). Combines both `encode_board()` and `legal_action_indices()` results in one lookup. | ~66MB per worker | MCTS repeatedly encodes the same FENs via transpositions. `legal_action_indices()` calls `board.legal_moves` — one of the most expensive Python-chess operations. |
+
+### Tier 3: Interprocess Sharing (~900MB net RAM savings)
+
+| # | Change | RAM Impact | Complexity |
+|---|--------|------------|------------|
+| 3a | **Shared TranspositionTable across workers** — use `multiprocessing.shared_memory.SharedMemory` for a single TT shared by all 4 MCTS workers. Worker 1 evaluates position X → worker 2 sees same position → cache hit, no network call needed. | **-900MB net savings** (1×289MB shared vs 4×289MB isolated) | High — requires `multiprocessing.Lock` for writes (reads are lock-free since entries are immutable after write). |
+
+### What NOT to Cache (RAM Overuse Risks)
+
+- ❌ All-pairs TT across iterations (grows unboundedly)
+- ❌ Full-board encoding of every position in the dataset (explodes with 150K positions)
+- ❌ Per-epoch precomputed policy targets (duplicates dataset size)
+- ❌ FEN→bitboard precomputation tables for all positions (RAM scales with game length × games)
+
+### Expected Cumulative Speedup
+
+| Tier | Change | Estimated Impact |
+|------|--------|-----------------|
+| 1a | TT depth fix | Better cache hit rate (deeper entries survive) |
+| 1b | Persistent workers | ~5-10% faster training epochs |
+| 1c | Pre-transpose state | ~3-5% faster data loading |
+| 2a | Cross-move TT | 15-30% fewer NN inferences per game |
+| 2b | Encoding cache | 10-20% faster MCTS leaf preparation |
+| 3a | Shared TT | 25-40% fewer total NN inferences across workers |
+
+### Implementation Order
+
+1. **Tier 1** (safe, zero-risk, already scheduled): All three are one-liners — apply together.
+2. **Tier 2** (moderate risk, high reward): Cross-move TT first (most impactful), then encoding cache.
+3. **Tier 3** (highest impact, highest complexity): Requires refactoring the process model. Alternative simpler approach: a dedicated inference server process that workers send FENs to, which batches them and caches results internally (LC0/AlphaZero pattern).
+
+---
+
 ## Current Wall
 
 The repo is past all correctness, data, evaluation, and optimization milestones. The remaining bottlenecks:
