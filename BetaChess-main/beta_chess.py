@@ -57,6 +57,7 @@ MAX_EXTERNAL_POSITIONS = 50000
 HUMAN_DATA_DIR = "datasets/human_antichess"
 BOOK_DATA_DIR = "datasets/book"
 SOLVED_DATA_DIR = "datasets/solved"
+LEGACY_DATA_DIR = "datasets/legacy_model"
 SOURCE_FRACTION_LIMITS = {
     "lichess": 0.2,
     "book": 0.1,
@@ -84,13 +85,13 @@ def load_settings():
     global LEARNING_RATE, LR_STEP_SIZE, LR_GAMMA, NUM_EPOCHS, CONV_CHANNELS
     global SE_CHANNELS, POLICY_CHANNELS, VALUE_FC_SIZE, POLICY_LOSS_WEIGHT
     global VALUE_LOSS_WEIGHT, Q_LOSS_WEIGHT, MAX_REPLAY_POSITIONS, MAX_TRAIN_POSITIONS
-    global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR
+    global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR, LEGACY_DATA_DIR
     global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS, AUGMENT_SYMMETRY
     global CURRICULUM_ENABLED, CURRICULUM_PHASES, CHECKPOINT_INTERVAL_EPOCHS
     global WEIGHT_DECAY, WARMUP_EPOCHS, GRAD_CLIP_NORM, MOVES_LEFT_LOSS_WEIGHT, MOVES_LEFT_FC_SIZE, LR_SCHEDULER
     global GRADIENT_ACCUMULATION_STEPS, SAVE_LOSS_PLOT, PROFILE_RESOURCES, USE_AMSGRAD
     global DEVICE_SETTING, _DEVICE
-    global MAX_TRAIN_POSITIONS_AUTO
+    global MAX_TRAIN_POSITIONS_AUTO, CHECKPOINT_PREFIX
     global _settings_loaded
 
     if _settings_loaded:
@@ -143,10 +144,12 @@ def load_settings():
     HUMAN_DATA_DIR = str(data_settings.get("human_data_dir", HUMAN_DATA_DIR))
     BOOK_DATA_DIR = str(data_settings.get("book_data_dir", BOOK_DATA_DIR))
     SOLVED_DATA_DIR = str(data_settings.get("solved_data_dir", SOLVED_DATA_DIR))
+    LEGACY_DATA_DIR = str(data_settings.get("legacy_data_dir", LEGACY_DATA_DIR))
     SOURCE_FRACTION_LIMITS = {
         "lichess": float(data_settings.get("max_lichess_fraction", 0.2)),
         "book": float(data_settings.get("max_book_fraction", 0.1)),
         "solved": float(data_settings.get("max_solved_fraction", 0.1)),
+        "legacy": float(data_settings.get("max_legacy_fraction", 0.3)),
     }
     SOURCE_WEIGHTS = {
         "selfplay": (
@@ -169,6 +172,11 @@ def load_settings():
             float(data_settings.get("lichess_value_weight", 0.0)),
             float(data_settings.get("lichess_moves_left_weight", 0.0)),
         ),
+        "legacy": (
+            float(data_settings.get("legacy_policy_weight", 0.5)),
+            float(data_settings.get("legacy_value_weight", 0.3)),
+            float(data_settings.get("legacy_moves_left_weight", 0.3)),
+        ),
         "unknown": (
             float(data_settings.get("unknown_policy_weight", 1.0)),
             float(data_settings.get("unknown_value_weight", 1.0)),
@@ -183,6 +191,7 @@ def load_settings():
     CURRICULUM_PHASES = data_settings.get("curriculum_phases", CURRICULUM_PHASES)
 
     CHECKPOINT_INTERVAL_EPOCHS = int(settings.get("checkpoint_interval_epochs", CHECKPOINT_INTERVAL_EPOCHS))
+    CHECKPOINT_PREFIX = f"current_net_b{NUM_RESIDUAL_BLOCKS}c{CONV_CHANNELS}"
 
     if INPUT_CHANNELS != encoding.INPUT_CHANNELS:
         raise ValueError(
@@ -836,6 +845,7 @@ def load_external_training_rows():
         ("lichess", HUMAN_DATA_DIR),
         ("book", BOOK_DATA_DIR),
         ("solved", SOLVED_DATA_DIR),
+        ("legacy", LEGACY_DATA_DIR),
     ]
     loaded_rows = []
     loaded_files = 0
@@ -914,6 +924,7 @@ def get_curriculum_fraction_limits(iteration):
                 "lichess": float(phase.get("max_lichess", SOURCE_FRACTION_LIMITS.get("lichess", 0.2))),
                 "book": float(phase.get("max_book", SOURCE_FRACTION_LIMITS.get("book", 0.1))),
                 "solved": float(phase.get("max_solved", SOURCE_FRACTION_LIMITS.get("solved", 0.1))),
+                "legacy": float(phase.get("max_legacy", SOURCE_FRACTION_LIMITS.get("legacy", 0.3))),
             }
             print(f"[Curriculum] iter {iteration} phase {start}-{end}: limits={limits}")
             return limits
@@ -1199,7 +1210,7 @@ def train(net, dataset, iteration=0):
 
     net.to(DEVICE)
     net.train()
-    torch.set_num_threads(4)
+    torch.set_num_threads(min(8, os.cpu_count() or 4))
 
     criterion = ChessLoss().to(DEVICE)
     optimizer = optim.AdamW(net.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY, amsgrad=USE_AMSGRAD)
@@ -1231,25 +1242,30 @@ def train(net, dataset, iteration=0):
     print(f"validation source counts: {dict(val_set.source_counts())}")
 
     pin_memory = torch.cuda.is_available()
+    nw = min(4, os.cpu_count() or 2)
     if PER_BATCH_SOURCE_QUOTAS and SOURCE_BATCH_QUOTAS:
         train_sources = set(train_set.sources)
         quota_sources_available = train_sources & set(SOURCE_BATCH_QUOTAS.keys())
         if not quota_sources_available:
             print("SourceQuotaBatchSampler: no quota sources in training data; using random shuffle")
             train_loader = DataLoader(
-                train_set, batch_size=BATCH_SIZE, shuffle=True, num_workers=2, pin_memory=pin_memory
+                train_set, batch_size=BATCH_SIZE, shuffle=True, num_workers=nw, pin_memory=pin_memory,
+                prefetch_factor=4, persistent_workers=True,
             )
         else:
             batch_sampler = SourceQuotaBatchSampler(train_set, BATCH_SIZE, SOURCE_BATCH_QUOTAS)
             train_loader = DataLoader(
-                train_set, batch_sampler=batch_sampler, num_workers=2, pin_memory=pin_memory
+                train_set, batch_sampler=batch_sampler, num_workers=nw, pin_memory=pin_memory,
+                prefetch_factor=4, persistent_workers=True,
             )
     else:
         train_loader = DataLoader(
-            train_set, batch_size=BATCH_SIZE, shuffle=True, num_workers=2, pin_memory=pin_memory
+            train_set, batch_size=BATCH_SIZE, shuffle=True, num_workers=nw, pin_memory=pin_memory,
+            prefetch_factor=4, persistent_workers=True,
         )
     val_loader = DataLoader(
-        val_set, batch_size=BATCH_SIZE, shuffle=False, num_workers=2, pin_memory=pin_memory
+        val_set, batch_size=BATCH_SIZE, shuffle=False, num_workers=nw, pin_memory=pin_memory,
+        prefetch_factor=4, persistent_workers=True,
     )
 
     best_val_loss = float("inf")
@@ -1296,22 +1312,27 @@ def train(net, dataset, iteration=0):
         total_train_policy_loss = 0.0
         total_train_value_loss = 0.0
         total_train_moves_left_loss = 0.0
-        cum_data_ms = 0.0
-        cum_fwd_ms = 0.0
-        cum_bwd_opt_ms = 0.0
+        if PROFILE_RESOURCES:
+            cum_data_ms = 0.0
+            cum_fwd_ms = 0.0
+            cum_bwd_opt_ms = 0.0
+        else:
+            cum_data_ms = cum_fwd_ms = cum_bwd_opt_ms = 0.0
 
         for i, data in enumerate(train_loader, 0):
-            t0 = time.perf_counter()
+            if PROFILE_RESOURCES:
+                t0 = time.perf_counter()
             state, policy, z_value, q_value, policy_weight, value_weight, _, moves_left = data
-            state = state.to(DEVICE).float()
-            policy = policy.to(DEVICE).float()
-            z_value = z_value.to(DEVICE).float()
-            q_value = q_value.to(DEVICE).float()
+            state = state.to(DEVICE, non_blocking=True).float()
+            policy = policy.to(DEVICE, non_blocking=True).float()
+            z_value = z_value.to(DEVICE, non_blocking=True).float()
+            q_value = q_value.to(DEVICE, non_blocking=True).float()
             value = (1.0 - Q_LOSS_WEIGHT) * z_value + Q_LOSS_WEIGHT * q_value
-            policy_weight = policy_weight.to(DEVICE).float()
-            value_weight = value_weight.to(DEVICE).float()
-            moves_left = moves_left.to(DEVICE).float()
-            t1 = time.perf_counter()
+            policy_weight = policy_weight.to(DEVICE, non_blocking=True).float()
+            value_weight = value_weight.to(DEVICE, non_blocking=True).float()
+            moves_left = moves_left.to(DEVICE, non_blocking=True).float()
+            if PROFILE_RESOURCES:
+                t1 = time.perf_counter()
 
             with autocast(enabled=torch.cuda.is_available()):
                 policy_pred, value_pred, moves_left_pred = net(state)
@@ -1326,7 +1347,8 @@ def train(net, dataset, iteration=0):
                     moves_left_pred=moves_left_pred,
                     return_parts=True,
                 )
-            t2 = time.perf_counter()
+            if PROFILE_RESOURCES:
+                t2 = time.perf_counter()
 
             scaler.scale(loss).backward()
             if (i + 1) % GRADIENT_ACCUMULATION_STEPS == 0:
@@ -1335,14 +1357,16 @@ def train(net, dataset, iteration=0):
                 scaler.step(optimizer)
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
-            t3 = time.perf_counter()
+            if PROFILE_RESOURCES:
+                t3 = time.perf_counter()
             total_train_loss += loss.item()
             total_train_policy_loss += policy_loss.item()
             total_train_value_loss += value_loss.item()
             total_train_moves_left_loss += moves_left_loss.item()
-            cum_data_ms += (t1 - t0) * 1000.0
-            cum_fwd_ms += (t2 - t1) * 1000.0
-            cum_bwd_opt_ms += (t3 - t2) * 1000.0
+            if PROFILE_RESOURCES:
+                cum_data_ms += (t1 - t0) * 1000.0
+                cum_fwd_ms += (t2 - t1) * 1000.0
+                cum_bwd_opt_ms += (t3 - t2) * 1000.0
 
             if (i + 1) % PRINT_INTERVAL == 0:
                 q_pred = wdl_to_q(value_pred[0]).item()
@@ -1365,15 +1389,15 @@ def train(net, dataset, iteration=0):
             total_val_value_loss = torch.tensor(0.0, device=DEVICE)
             total_val_moves_left_loss = torch.tensor(0.0, device=DEVICE)
 
-            with torch.no_grad():
+            with torch.inference_mode():
                 for i, data in enumerate(val_loader, 0):
                     state, policy, value, _, policy_weight, value_weight, _, moves_left = data
-                    state = state.to(DEVICE).float()
-                    policy = policy.to(DEVICE).float()
-                    value = value.to(DEVICE).float()
-                    policy_weight = policy_weight.to(DEVICE).float()
-                    value_weight = value_weight.to(DEVICE).float()
-                    moves_left = moves_left.to(DEVICE).float()
+                    state = state.to(DEVICE, non_blocking=True).float()
+                    policy = policy.to(DEVICE, non_blocking=True).float()
+                    value = value.to(DEVICE, non_blocking=True).float()
+                    policy_weight = policy_weight.to(DEVICE, non_blocking=True).float()
+                    value_weight = value_weight.to(DEVICE, non_blocking=True).float()
+                    moves_left = moves_left.to(DEVICE, non_blocking=True).float()
 
                     policy_pred, value_pred, moves_left_pred = net(state)
                     loss, policy_loss, value_loss, moves_left_loss = criterion(
@@ -1430,11 +1454,12 @@ def train(net, dataset, iteration=0):
                f"moves_left={avg_val_moves_left_loss:.6f})"
                if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1 else "")
         )
-        print(
-            f"Epoch timing: data_load={cum_data_ms:.0f}ms "
-            f"forward={cum_fwd_ms:.0f}ms backward+opt={cum_bwd_opt_ms:.0f}ms "
-            f"({cum_data_ms/batches:.2f}/{cum_fwd_ms/batches:.2f}/{cum_bwd_opt_ms/batches:.2f}ms per batch)"
-        )
+        if PROFILE_RESOURCES:
+            print(
+                f"Epoch timing: data_load={cum_data_ms:.0f}ms "
+                f"forward={cum_fwd_ms:.0f}ms backward+opt={cum_bwd_opt_ms:.0f}ms "
+                f"({cum_data_ms/batches:.2f}/{cum_fwd_ms/batches:.2f}/{cum_bwd_opt_ms/batches:.2f}ms per batch)"
+            )
 
         if PROFILE_RESOURCES:
             _log_memory(f"Epoch {epoch+1} end")

@@ -24,6 +24,7 @@ from beta_chess import (
     _iter_shard_files,
     _load_training_shard,
 )
+import beta_chess
 from evaluation import append_promotion_log, evaluate_candidate_checkpoints
 from MCTS import MCTS_self_play
 
@@ -90,7 +91,7 @@ DEVICE = get_device()
 
 
 def checkpoint_path(iteration):
-    return os.path.join("./model_data/", f"{CHECKPOINT_PREFIX}_iter{iteration}.pth.tar")
+    return os.path.join("./model_data/", f"{beta_chess.CHECKPOINT_PREFIX}_iter{iteration}.pth.tar")
 
 
 def save_checkpoint(iteration, status="paused"):
@@ -293,7 +294,12 @@ if __name__ == "__main__":
     _compile_mode = args.compile_mode
 
     signal.signal(signal.SIGINT, _handle_interrupt)
+    signal.signal(signal.SIGTERM, _handle_interrupt)
+    if hasattr(signal, 'SIGBREAK'):
+        signal.signal(signal.SIGBREAK, _handle_interrupt)
     torch.backends.cudnn.benchmark = torch.cuda.is_available()
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
 
     os.makedirs("./datasets/", exist_ok=True)
     os.makedirs("./model_data/", exist_ok=True)
