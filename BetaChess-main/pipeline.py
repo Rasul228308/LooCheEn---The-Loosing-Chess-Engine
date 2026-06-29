@@ -25,7 +25,11 @@ from beta_chess import (
     _load_training_shard,
 )
 import beta_chess
-from evaluation import append_promotion_log, evaluate_candidate_checkpoints
+from evaluation import (
+    append_promotion_log,
+    evaluate_candidate_checkpoints,
+    evaluate_candidate_sprt_checkpoints,
+)
 from MCTS import MCTS_self_play
 from generate_legacy_games import run_legacy_generation, get_legacy_model_info
 
@@ -39,6 +43,11 @@ EVALUATION_NUM_READS = 128
 EVALUATION_MAX_FULLMOVES = 120
 PROMOTION_SCORE = 0.55
 PROMOTION_LOG = "promotion_history.jsonl"
+SPRT_ENABLED = False
+SPRT_MIN_GAMES = 50
+SPRT_ALPHA = 0.05
+SPRT_BETA = 0.05
+SPRT_ELO1 = 15
 
 _compile_model = False
 _compile_mode = "reduce-overhead"
@@ -51,6 +60,7 @@ def load_settings():
     global SKIP_MCTS_UNTIL
     global EVALUATION_ENABLED, EVALUATION_NUM_GAMES, EVALUATION_NUM_READS
     global EVALUATION_MAX_FULLMOVES, PROMOTION_SCORE, PROMOTION_LOG
+    global SPRT_ENABLED, SPRT_MIN_GAMES, SPRT_ALPHA, SPRT_BETA, SPRT_ELO1
     global _settings_loaded
 
     if _settings_loaded:
@@ -75,6 +85,11 @@ def load_settings():
     )
     PROMOTION_SCORE = float(eval_settings.get("promotion_score", PROMOTION_SCORE))
     PROMOTION_LOG = str(eval_settings.get("promotion_log", PROMOTION_LOG))
+    SPRT_ENABLED = bool(eval_settings.get("use_sprt", SPRT_ENABLED))
+    SPRT_MIN_GAMES = int(eval_settings.get("sprt_min_games", SPRT_MIN_GAMES))
+    SPRT_ALPHA = float(eval_settings.get("sprt_alpha", SPRT_ALPHA))
+    SPRT_BETA = float(eval_settings.get("sprt_beta", SPRT_BETA))
+    SPRT_ELO1 = int(eval_settings.get("sprt_elo1", SPRT_ELO1))
 
     print("Loaded pipeline settings")
     print(f"NUM_PROCESSES_MCTS: {NUM_PROCESSES_MCTS}")
@@ -86,6 +101,9 @@ def load_settings():
     print(f"EVALUATION_NUM_READS: {EVALUATION_NUM_READS}")
     print(f"EVALUATION_MAX_FULLMOVES: {EVALUATION_MAX_FULLMOVES}")
     print(f"PROMOTION_SCORE: {PROMOTION_SCORE}")
+    print(f"SPRT_ENABLED: {SPRT_ENABLED}")
+    if SPRT_ENABLED:
+        print(f"SPRT: min_games={SPRT_MIN_GAMES} α={SPRT_ALPHA} β={SPRT_BETA} elo1={SPRT_ELO1}")
 
 
 DEVICE = get_device()
@@ -235,10 +253,6 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
         print("Promotion gate disabled; accepting trained candidate")
         return True
 
-    if EVALUATION_NUM_GAMES <= 0:
-        print("Promotion gate enabled but num_games <= 0; accepting trained candidate")
-        return True
-
     print("#############################")
     print("# Candidate evaluation gate #")
     print("#############################")
@@ -246,17 +260,42 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
     print(f"Candidate: {candidate_path}")
 
     pgn_dir = "eval_pgns" if EVALUATION_ENABLED else None
-    results = evaluate_candidate_checkpoints(
-        candidate_path,
-        baseline_path,
-        num_games=EVALUATION_NUM_GAMES,
-        num_reads=EVALUATION_NUM_READS,
-        max_fullmoves=EVALUATION_MAX_FULLMOVES,
-        promotion_score=PROMOTION_SCORE,
-        verbose=False,
-        pgn_dir=pgn_dir,
-        iteration=iteration,
-    )
+
+    if SPRT_ENABLED:
+        if SPRT_MIN_GAMES <= 0:
+            print("SPRT enabled but min_games <= 0; accepting trained candidate")
+            return True
+        results = evaluate_candidate_sprt_checkpoints(
+            candidate_path,
+            baseline_path,
+            min_games=SPRT_MIN_GAMES,
+            max_games=EVALUATION_NUM_GAMES,
+            num_reads=EVALUATION_NUM_READS,
+            max_fullmoves=EVALUATION_MAX_FULLMOVES,
+            alpha=SPRT_ALPHA,
+            beta=SPRT_BETA,
+            elo1=SPRT_ELO1,
+            promotion_score=PROMOTION_SCORE,
+            verbose=False,
+            pgn_dir=pgn_dir,
+            iteration=iteration,
+        )
+    else:
+        if EVALUATION_NUM_GAMES <= 0:
+            print("Promotion gate enabled but num_games <= 0; accepting trained candidate")
+            return True
+        results = evaluate_candidate_checkpoints(
+            candidate_path,
+            baseline_path,
+            num_games=EVALUATION_NUM_GAMES,
+            num_reads=EVALUATION_NUM_READS,
+            max_fullmoves=EVALUATION_MAX_FULLMOVES,
+            promotion_score=PROMOTION_SCORE,
+            verbose=False,
+            pgn_dir=pgn_dir,
+            iteration=iteration,
+        )
+
     results["iteration"] = iteration
     append_promotion_log(PROMOTION_LOG, results)
 
@@ -268,6 +307,8 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
         f"W/D/L from candidate perspective: "
         f"{results['candidate_wins']}/{results['draws']}/{results['baseline_wins']}"
     )
+    if SPRT_ENABLED:
+        print(f"SPRT stop reason: {results.get('sprt_stop_reason', 'N/A')}")
 
     if results["promoted"]:
         print("Candidate promoted")

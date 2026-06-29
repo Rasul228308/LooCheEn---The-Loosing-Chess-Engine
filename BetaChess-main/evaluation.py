@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 import json
+import math
 import os
 
 import chess
@@ -172,6 +173,185 @@ def promotion_passed(results, promotion_score):
     if int(results.get("games", 0)) <= 0:
         return False
     return float(results.get("candidate_score_rate", 0.0)) >= float(promotion_score)
+
+
+def evaluate_candidate_sprt(
+    candidate_net,
+    baseline_net,
+    min_games=50,
+    max_games=200,
+    num_reads=400,
+    max_fullmoves=120,
+    alpha=0.05,
+    beta=0.05,
+    elo1=15,
+    promotion_score=0.55,
+    verbose=False,
+    pgn_dir=None,
+    iteration=0,
+):
+    p0 = 0.50
+    p1 = float(promotion_score)
+
+    A = math.log((1.0 - beta) / alpha)
+    B = math.log(beta / (1.0 - alpha))
+
+    results = {
+        "games": 0,
+        "candidate_score": 0.0,
+        "candidate_wins": 0,
+        "baseline_wins": 0,
+        "draws": 0,
+        "game_results": [],
+        "sprt_llr_history": [],
+        "sprt_stop_reason": "",
+    }
+
+    print(
+        f"[SPRT] H0:p={p0:.2f}  H1:p={p1:.2f}  "
+        f"α={alpha}  β={beta}  elo1={elo1}  "
+        f"min={min_games}  max={max_games}"
+    )
+
+    llr = 0.0
+    total_score = 0.0
+    games = 0
+
+    while games < max_games:
+        start_board, _ = book_starts.sample_book_board(iteration + games)
+        candidate_color = chess.WHITE if games % 2 == 0 else chess.BLACK
+
+        if candidate_color == chess.WHITE:
+            result, moves = play_eval_game(
+                candidate_net,
+                baseline_net,
+                num_reads=num_reads,
+                max_fullmoves=max_fullmoves,
+                start_board=start_board,
+                verbose=verbose,
+            )
+        else:
+            result, moves = play_eval_game(
+                baseline_net,
+                candidate_net,
+                num_reads=num_reads,
+                max_fullmoves=max_fullmoves,
+                start_board=start_board,
+                verbose=verbose,
+            )
+
+        if pgn_dir:
+            os.makedirs(pgn_dir, exist_ok=True)
+            white_name = "candidate" if candidate_color == chess.WHITE else "baseline"
+            black_name = "baseline" if candidate_color == chess.WHITE else "candidate"
+            pgn = game_to_pgn(moves, result, white_name, black_name)
+            pgn_path = os.path.join(
+                pgn_dir, f"iter{iteration}_game{games}.pgn"
+            )
+            with open(pgn_path, "w") as f:
+                f.write(pgn)
+
+        score = score_for_candidate(result, candidate_color)
+        games += 1
+        total_score += score
+
+        results["games"] = games
+        results["candidate_score"] = total_score
+        results["game_results"].append(
+            {
+                "result": result,
+                "candidate_color": "white" if candidate_color == chess.WHITE else "black",
+                "candidate_score": score,
+            }
+        )
+
+        if score == 1.0:
+            results["candidate_wins"] += 1
+        elif score == 0.0:
+            results["baseline_wins"] += 1
+        else:
+            results["draws"] += 1
+
+        score_rate = total_score / games
+        llr = (
+            total_score * math.log(p1 / p0)
+            + (games - total_score) * math.log((1.0 - p1) / (1.0 - p0))
+        )
+        results["sprt_llr_history"].append(
+            {"game": games, "llr": round(llr, 4), "score_rate": round(score_rate, 4)}
+        )
+
+        arrived = games >= min_games
+        decided = arrived and (llr >= A or llr <= B)
+        if games % 10 == 0 or decided:
+            status = ""
+            if arrived:
+                if llr >= A:
+                    status = " -> ACCEPT H1 (promote)"
+                elif llr <= B:
+                    status = " -> ACCEPT H0 (reject)"
+                else:
+                    status = " | continue..."
+            else:
+                status = " | (min games not reached)"
+            print(
+                f"  Game {games}: score={score_rate:.3f}  "
+                f"LLR={llr:+.3f}{status}"
+            )
+
+        if decided:
+            results["sprt_stop_reason"] = "ACCEPT_H1" if llr >= A else "ACCEPT_H0"
+            break
+
+    if results["games"] > 0:
+        results["candidate_score_rate"] = total_score / games
+    else:
+        results["candidate_score_rate"] = 0.0
+
+    if not results["sprt_stop_reason"]:
+        results["sprt_stop_reason"] = "MAX_GAMES"
+
+    results["promoted"] = results["candidate_score_rate"] >= float(promotion_score)
+
+    return results
+
+
+def evaluate_candidate_sprt_checkpoints(
+    candidate_path,
+    baseline_path,
+    min_games=50,
+    max_games=200,
+    num_reads=400,
+    max_fullmoves=120,
+    alpha=0.05,
+    beta=0.05,
+    elo1=15,
+    promotion_score=0.55,
+    verbose=False,
+    pgn_dir=None,
+    iteration=0,
+):
+    candidate_net = load_net_from_checkpoint(candidate_path)
+    baseline_net = load_net_from_checkpoint(baseline_path)
+    results = evaluate_candidate_sprt(
+        candidate_net,
+        baseline_net,
+        min_games=min_games,
+        max_games=max_games,
+        num_reads=num_reads,
+        max_fullmoves=max_fullmoves,
+        alpha=alpha,
+        beta=beta,
+        elo1=elo1,
+        promotion_score=promotion_score,
+        verbose=verbose,
+        pgn_dir=pgn_dir,
+        iteration=iteration,
+    )
+    results["candidate_path"] = candidate_path
+    results["baseline_path"] = baseline_path
+    results["promotion_score"] = promotion_score
+    return results
 
 
 def evaluate_candidate_checkpoints(

@@ -860,6 +860,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None):
     black_wins = 0
     draws = 0
     all_games = []
+    total_moves = 0
 
     global DIRICHLET_ALPHA
     saved_alpha = DIRICHLET_ALPHA
@@ -871,6 +872,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None):
             print(f"Book start: game {game_idx} from {current_board.fen()}")
         dataset = []
         root = None
+        game_moves = 0
 
         while (
             terminal_value(current_board) is None
@@ -895,12 +897,15 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None):
             current_board.push(decoded_move)
             root = update_root_node(root, selected_move, current_board)
 
-            print(f"White Wins: {white_wins} | Draws: {draws} | Black Wins: {black_wins}")
-            print(f"Game: {game_idx} CPU: {cpu}")
-            print(f"Move Number: {current_board.fullmove_number}")
-            print(f"Played move: {decoded_move.uci()}")
-            print(current_board)
-            print()
+            total_moves += 1
+            game_moves += 1
+            if total_moves % 100 == 1:
+                print(
+                    f"[CPU {cpu}] Game {game_idx + 1}/{NUM_GAMES} | "
+                    f"Move {current_board.fullmove_number} | "
+                    f"W:{white_wins} D:{draws} B:{black_wins} | "
+                    f"Played: {decoded_move.uci()}"
+                )
 
         white_value = white_result_value(current_board)
         if white_value > 0:
@@ -909,6 +914,12 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None):
             black_wins += 1
         else:
             draws += 1
+
+        print(
+            f"[CPU {cpu}] Game {game_idx + 1}/{NUM_GAMES} done: "
+            f"{game_moves} moves | "
+            f"W:{white_wins} D:{draws} B:{black_wins}"
+        )
 
         total_plies = current_board.fullmove_number
         dataset_with_values = []
