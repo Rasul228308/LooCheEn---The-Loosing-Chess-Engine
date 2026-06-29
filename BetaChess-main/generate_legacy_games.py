@@ -7,8 +7,72 @@ import sys
 import torch
 import torch.multiprocessing as mp
 
+import beta_chess
 from beta_chess import ChessNet, get_device, load_model_checkpoint
 from MCTS import MCTS_self_play, load_settings as mcts_load_settings
+
+
+_ARCH_GLOBALS = [
+    "NUM_RESIDUAL_BLOCKS", "CONV_CHANNELS", "SE_CHANNELS",
+    "POLICY_CHANNELS", "VALUE_FC_SIZE", "MOVES_LEFT_FC_SIZE",
+]
+
+
+def _override_arch(config_dict):
+    saved = {}
+    for key in _ARCH_GLOBALS:
+        saved[key] = getattr(beta_chess, key)
+    mapping = {
+        "num_residual_blocks": "NUM_RESIDUAL_BLOCKS",
+        "conv_channels": "CONV_CHANNELS",
+        "se_channels": "SE_CHANNELS",
+        "policy_channels": "POLICY_CHANNELS",
+        "value_fc_size": "VALUE_FC_SIZE",
+        "moves_left_fc_size": "MOVES_LEFT_FC_SIZE",
+    }
+    for config_key, global_name in mapping.items():
+        if config_key in config_dict:
+            setattr(beta_chess, global_name, int(config_dict[config_key]))
+    return saved
+
+
+def _restore_arch(saved):
+    for key, value in saved.items():
+        setattr(beta_chess, key, value)
+
+
+def get_legacy_model_info(checkpoint_path=None):
+    if checkpoint_path is None:
+        with open("settings.json") as f:
+            cfg = json.load(f).get("legacy_generation", {})
+        checkpoint_path = cfg.get("checkpoint_path", "")
+
+    info = {
+        "checkpoint_path": checkpoint_path,
+        "exists": False,
+        "blocks": "?",
+        "channels": "?",
+        "params": "?",
+        "iterations": "?",
+        "status": "not found",
+    }
+
+    if not checkpoint_path or not os.path.exists(checkpoint_path):
+        return info
+
+    info["exists"] = True
+    try:
+        ckpt = torch.load(checkpoint_path, map_location="cpu")
+        config = ckpt.get("model_config", {})
+        sd = ckpt.get("model_state_dict", {})
+        info["blocks"] = config.get("num_residual_blocks", "?")
+        info["channels"] = config.get("conv_channels", "?")
+        info["params"] = f"{sum(v.numel() for v in sd.values()) / 1e6:.1f}M"
+        info["status"] = "loaded OK"
+    except Exception as e:
+        info["status"] = f"load error: {e}"
+
+    return info
 
 
 def run_legacy_generation(checkpoint_path=None, output_dir=None, num_iterations=1, num_workers=4):
@@ -29,11 +93,21 @@ def run_legacy_generation(checkpoint_path=None, output_dir=None, num_iterations=
 
     mcts_load_settings()
 
+    ckpt = torch.load(checkpoint_path, map_location="cpu")
+    config = ckpt.get("model_config", {})
+
+    saved = _override_arch(config)
+
     net = ChessNet()
     net.to(get_device())
-    if not load_model_checkpoint(net, checkpoint_path, strict=True):
+    ok = load_model_checkpoint(net, checkpoint_path, strict=True)
+
+    _restore_arch(saved)
+
+    if not ok:
         print(f"Failed to load legacy checkpoint: {checkpoint_path}")
         return False
+
     net.share_memory()
     net.eval()
 
