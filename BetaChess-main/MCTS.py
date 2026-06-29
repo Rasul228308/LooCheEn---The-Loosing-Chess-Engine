@@ -821,7 +821,7 @@ def select_action_by_temperature(board, policy, search_mode=None):
     return int(legal_moves[int(np.argmax(legal_probs))])
 
 
-def save_as_npz(all_games, cpu, iteration):
+def save_as_npz(all_games, cpu, iteration, source="selfplay"):
     folder = f"./datasets/iter{iteration}/"
     os.makedirs(folder, exist_ok=True)
     rows = []
@@ -846,7 +846,7 @@ def save_as_npz(all_games, cpu, iteration):
         values=np.asarray(values, dtype=np.float32),
         q_values=np.asarray(q_values, dtype=np.float32),
         moves_left=np.asarray(moves_left_list, dtype=np.float32),
-        sources=np.full(len(rows), "selfplay"),
+        sources=np.full(len(rows), source),
         policy_weights=np.ones(len(rows), dtype=np.float32),
         value_weights=np.ones(len(rows), dtype=np.float32),
     )

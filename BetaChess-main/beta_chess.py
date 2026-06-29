@@ -926,6 +926,9 @@ def get_curriculum_fraction_limits(iteration):
                 "solved": float(phase.get("max_solved", SOURCE_FRACTION_LIMITS.get("solved", 0.1))),
                 "legacy": float(phase.get("max_legacy", SOURCE_FRACTION_LIMITS.get("legacy", 0.3))),
             }
+            if "lichess_decay_per_iter" in phase:
+                decay = float(phase["lichess_decay_per_iter"])
+                limits["lichess"] = max(0.0, limits["lichess"] - decay * (iteration - start))
             print(f"[Curriculum] iter {iteration} phase {start}-{end}: limits={limits}")
             return limits
 
