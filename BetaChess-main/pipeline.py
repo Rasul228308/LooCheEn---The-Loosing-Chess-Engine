@@ -27,6 +27,7 @@ from beta_chess import (
 import beta_chess
 from evaluation import append_promotion_log, evaluate_candidate_checkpoints
 from MCTS import MCTS_self_play
+from generate_legacy_games import run_legacy_generation
 
 NUM_PROCESSES_MCTS = 4
 NUM_ITERATIONS = 20
@@ -289,6 +290,8 @@ if __name__ == "__main__":
     parser.add_argument("--compile-mode", default="reduce-overhead",
                         choices=["default", "reduce-overhead", "max-autotune"],
                         help="torch.compile mode (default: reduce-overhead)")
+    parser.add_argument("--fresh", action="store_true",
+                        help="Delete any existing checkpoint and start training from iteration 0")
     args, _ = parser.parse_known_args()
     _compile_model = args.compile_model
     _compile_mode = args.compile_mode
@@ -310,17 +313,33 @@ if __name__ == "__main__":
     checkpoint = load_checkpoint()
     start_iteration = 0
 
-    if checkpoint is not None:
-        print("\nFound training checkpoint")
-        print(f"   Last completed iteration: {checkpoint['last_completed_iteration']}")
-        print(f"   Status: {checkpoint['status']}")
+    if args.fresh:
+        if os.path.exists("training_checkpoint.json"):
+            os.remove("training_checkpoint.json")
+            print("--fresh: deleted training_checkpoint.json")
+        checkpoint = None
 
-        resume = input("Resume training from this point? (y/n): ")
-        if resume.lower() == "y":
-            start_iteration = int(checkpoint["last_completed_iteration"]) + 1
-            print(f"Resuming from iteration {start_iteration}...\n")
-        else:
-            print("Starting fresh training...\n")
+    if checkpoint is not None:
+        start_iteration = int(checkpoint["last_completed_iteration"]) + 1
+        print(f"\nAuto-resuming from iteration {start_iteration}")
+        print(f"  Last completed: {checkpoint['last_completed_iteration']}")
+        print(f"  Status: {checkpoint['status']}")
+        print(f"  (use --fresh to force restart from iteration 0)\n")
+    else:
+        print("\nStarting fresh training from iteration 0\n")
+
+    # On fresh start: auto-generate legacy self-play if configured
+    if start_iteration == 0 and SKIP_MCTS_UNTIL > 0:
+        iter0_data_dir = "./datasets/iter0/"
+        if not os.path.isdir(iter0_data_dir) or not _iter_shard_files(iter0_data_dir):
+            print("=" * 70)
+            print("Fresh start detected: auto-generating legacy self-play for iter0")
+            print("=" * 70)
+            mp.set_start_method("spawn", force=True)
+            if not run_legacy_generation():
+                print("ERROR: Legacy game generation failed. Aborting.")
+                sys.exit(1)
+            print()
 
     try:
         for iteration in range(start_iteration, NUM_ITERATIONS):
