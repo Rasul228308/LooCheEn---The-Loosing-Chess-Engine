@@ -1,15 +1,15 @@
 {
   "general": {
     "num_processes": 4,
-    "num_iterations": 40,
+    "num_iterations": 60,
     "device": "auto",
     "profile_resources": false,
     "skip_mcts_until_iter": 1
   },
   "mcts": {
     "mode": "selfplay",
-    "num_games": 512,
-    "num_reads": 256,
+    "num_games": 2048,
+    "num_reads": 400,
     "game_move_limit": 80,
     "probability_of_subtree_reuse": 0.25,
     "inference_batch_size": 64,
@@ -60,14 +60,17 @@
     "max_train_positions": 0
   },
   "data": {
+    "_comment_sources": "Per-source loss weights: (policy_weight, value_weight, moves_left_weight). Higher weights = that source's positions count more in the loss.",
     "selfplay_policy_weight": 1.0,
     "selfplay_value_weight": 1.0,
     "solved_policy_weight": 1.0,
     "solved_value_weight": 1.0,
     "book_policy_weight": 0.2,
     "book_value_weight": 0.0,
-    "lichess_policy_weight": 0.3,
-    "lichess_value_weight": 0.1,
+    "lichess_policy_weight": 0.5,
+    "lichess_value_weight": 0.5,
+    "stockfish_policy_weight": 1.0,
+    "stockfish_value_weight": 1.0,
     "legacy_policy_weight": 0.5,
     "legacy_value_weight": 0.3,
     "legacy_moves_left_weight": 0.3,
@@ -76,23 +79,71 @@
     "human_data_dir": "datasets/human_antichess_strict",
     "book_data_dir": "datasets/book",
     "solved_data_dir": "datasets/solved",
+    "stockfish_data_dir": "datasets/stockfish",
     "legacy_data_dir": "datasets/legacy_model",
-    "max_external_positions": 300000,
-    "max_lichess_fraction": 0.3,
+    "max_external_positions": 500000,
+    "max_lichess_fraction": 0.50,
     "max_book_fraction": 0.1,
     "max_solved_fraction": 0.1,
+    "max_stockfish_fraction": 0.50,
     "max_legacy_fraction": 0.3,
     "augment_symmetry": true,
-    "per_batch_source_quotas": false,
+    "per_batch_source_quotas": true,
     "source_batch_quotas": {
-      "selfplay": 0.70,
-      "lichess": 0.30
+      "selfplay": 0.40,
+      "lichess": 0.25,
+      "stockfish": 0.35
     },
     "curriculum_enabled": true,
     "lichess_exhausted_floor": 0.02,
+    "_comment_curriculum": "4-phase curriculum: bootstrap (0-10) heavy expert data → transition (11-25) mixed → dominant (26-40) mostly self-play → pure (41+) self-play only",
     "curriculum_phases": [
-      {"start_iter": 0,  "end_iter": 11,  "max_lichess": 0.30, "lichess_decay_per_iter": 0.03, "max_legacy": 0.0, "max_book": 0.0, "max_solved": 0.0},
-      {"start_iter": 11, "end_iter": 41, "max_lichess": 0.05, "max_legacy": 0.0, "max_book": 0.0, "max_solved": 0.0}
+      {
+        "_comment": "Phase 0: BOOTSTRAP — max expert guidance",
+        "start_iter": 0,
+        "end_iter": 11,
+        "max_stockfish": 0.50,
+        "stockfish_decay_per_iter": 0.04,
+        "max_lichess": 0.35,
+        "lichess_decay_per_iter": 0.03,
+        "max_legacy": 0.0,
+        "max_book": 0.0,
+        "max_solved": 0.0
+      },
+      {
+        "_comment": "Phase 1: TRANSITION — shift toward self-play",
+        "start_iter": 11,
+        "end_iter": 26,
+        "max_stockfish": 0.25,
+        "stockfish_decay_per_iter": 0.02,
+        "max_lichess": 0.15,
+        "lichess_decay_per_iter": 0.01,
+        "max_legacy": 0.0,
+        "max_book": 0.0,
+        "max_solved": 0.0
+      },
+      {
+        "_comment": "Phase 2: SELF-PLAY DOMINANT — model stands on its own",
+        "start_iter": 26,
+        "end_iter": 41,
+        "max_stockfish": 0.05,
+        "stockfish_decay_per_iter": 0.005,
+        "max_lichess": 0.05,
+        "lichess_decay_per_iter": 0.0,
+        "max_legacy": 0.0,
+        "max_book": 0.0,
+        "max_solved": 0.0
+      },
+      {
+        "_comment": "Phase 3: PURE SELF-PLAY — model flies solo",
+        "start_iter": 41,
+        "end_iter": 61,
+        "max_stockfish": 0.0,
+        "max_lichess": 0.02,
+        "max_legacy": 0.0,
+        "max_book": 0.0,
+        "max_solved": 0.0
+      }
     ]
   },
   "evaluation": {

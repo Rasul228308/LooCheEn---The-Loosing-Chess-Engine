@@ -58,6 +58,7 @@ HUMAN_DATA_DIR = "datasets/human_antichess"
 BOOK_DATA_DIR = "datasets/book"
 SOLVED_DATA_DIR = "datasets/solved"
 LEGACY_DATA_DIR = "datasets/legacy_model"
+STOCKFISH_DATA_DIR = "datasets/stockfish"
 SOURCE_FRACTION_LIMITS = {
     "lichess": 0.2,
     "book": 0.1,
@@ -68,6 +69,7 @@ SOURCE_WEIGHTS = {
     "solved": (1.0, 1.0, 0.0),
     "book": (0.2, 0.0, 0.0),
     "lichess": (0.15, 0.0, 0.0),
+    "stockfish": (0.5, 0.5, 0.0),
     "unknown": (1.0, 1.0, 0.0),
 }
 PER_BATCH_SOURCE_QUOTAS = False
@@ -92,7 +94,7 @@ def load_settings():
     global LEARNING_RATE, LR_STEP_SIZE, LR_GAMMA, NUM_EPOCHS, CONV_CHANNELS
     global SE_CHANNELS, POLICY_CHANNELS, VALUE_FC_SIZE, POLICY_LOSS_WEIGHT
     global VALUE_LOSS_WEIGHT, Q_LOSS_WEIGHT, MAX_REPLAY_POSITIONS, MAX_TRAIN_POSITIONS
-    global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR, LEGACY_DATA_DIR
+    global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR, LEGACY_DATA_DIR, STOCKFISH_DATA_DIR
     global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS, AUGMENT_SYMMETRY
     global CURRICULUM_ENABLED, CURRICULUM_PHASES, CHECKPOINT_INTERVAL_EPOCHS
     global WEIGHT_DECAY, WARMUP_EPOCHS, GRAD_CLIP_NORM, MOVES_LEFT_LOSS_WEIGHT, MOVES_LEFT_FC_SIZE, LR_SCHEDULER
@@ -155,10 +157,12 @@ def load_settings():
     BOOK_DATA_DIR = str(data_settings.get("book_data_dir", BOOK_DATA_DIR))
     SOLVED_DATA_DIR = str(data_settings.get("solved_data_dir", SOLVED_DATA_DIR))
     LEGACY_DATA_DIR = str(data_settings.get("legacy_data_dir", LEGACY_DATA_DIR))
+    STOCKFISH_DATA_DIR = str(data_settings.get("stockfish_data_dir", STOCKFISH_DATA_DIR))
     SOURCE_FRACTION_LIMITS = {
         "lichess": float(data_settings.get("max_lichess_fraction", 0.2)),
         "book": float(data_settings.get("max_book_fraction", 0.1)),
         "solved": float(data_settings.get("max_solved_fraction", 0.1)),
+        "stockfish": float(data_settings.get("max_stockfish_fraction", 0.5)),
         "legacy": float(data_settings.get("max_legacy_fraction", 0.3)),
     }
     SOURCE_WEIGHTS = {
@@ -181,6 +185,11 @@ def load_settings():
             float(data_settings.get("lichess_policy_weight", 0.15)),
             float(data_settings.get("lichess_value_weight", 0.0)),
             float(data_settings.get("lichess_moves_left_weight", 0.0)),
+        ),
+        "stockfish": (
+            float(data_settings.get("stockfish_policy_weight", 0.5)),
+            float(data_settings.get("stockfish_value_weight", 0.5)),
+            float(data_settings.get("stockfish_moves_left_weight", 0.0)),
         ),
         "legacy": (
             float(data_settings.get("legacy_policy_weight", 0.5)),
@@ -242,6 +251,7 @@ def load_settings():
     print(f"MAX_EXTERNAL_POSITIONS: {MAX_EXTERNAL_POSITIONS}")
     print(
         f"EXTERNAL_DATA_DIRS: lichess={HUMAN_DATA_DIR}, "
+        f"stockfish={STOCKFISH_DATA_DIR}, "
         f"book={BOOK_DATA_DIR}, solved={SOLVED_DATA_DIR}"
     )
     print(f"SOURCE_FRACTION_LIMITS: {SOURCE_FRACTION_LIMITS}")
@@ -550,6 +560,17 @@ def wdl_to_q(value_output):
     if value_output.shape[-1] == 3:
         return value_output[..., 0] - value_output[..., 2]
     return value_output.view(-1)
+
+
+def get_q_loss_weight(iteration):
+    if iteration <= 3:
+        return 0.1
+    elif iteration <= 8:
+        return 0.25
+    elif iteration <= 15:
+        return 0.4
+    else:
+        return Q_LOSS_WEIGHT
 
 
 class ChessLoss(nn.Module):
@@ -916,6 +937,7 @@ def _save_lichess_shard_state(state):
 def load_external_training_rows():
     source_dirs = [
         ("lichess", HUMAN_DATA_DIR),
+        ("stockfish", STOCKFISH_DATA_DIR),
         ("book", BOOK_DATA_DIR),
         ("solved", SOLVED_DATA_DIR),
         ("legacy", LEGACY_DATA_DIR),
@@ -1028,11 +1050,15 @@ def get_curriculum_fraction_limits(iteration, lichess_exhausted=False):
                 "lichess": float(phase.get("max_lichess", SOURCE_FRACTION_LIMITS.get("lichess", 0.2))),
                 "book": float(phase.get("max_book", SOURCE_FRACTION_LIMITS.get("book", 0.1))),
                 "solved": float(phase.get("max_solved", SOURCE_FRACTION_LIMITS.get("solved", 0.1))),
+                "stockfish": float(phase.get("max_stockfish", SOURCE_FRACTION_LIMITS.get("stockfish", 0.5))),
                 "legacy": float(phase.get("max_legacy", SOURCE_FRACTION_LIMITS.get("legacy", 0.3))),
             }
             if "lichess_decay_per_iter" in phase:
                 decay = float(phase["lichess_decay_per_iter"])
                 limits["lichess"] = max(0.0, limits["lichess"] - decay * (iteration - start))
+            if "stockfish_decay_per_iter" in phase:
+                decay = float(phase["stockfish_decay_per_iter"])
+                limits["stockfish"] = max(0.0, limits["stockfish"] - decay * (iteration - start))
             if lichess_exhausted and limits["lichess"] > LICHESS_EXHAUSTED_FLOOR:
                 limits["lichess"] = LICHESS_EXHAUSTED_FLOOR
                 print(f"[Curriculum] iter {iteration}: lichess exhausted, floor={LICHESS_EXHAUSTED_FLOOR}")
@@ -1576,6 +1602,9 @@ def train(net, dataset, iteration=0):
 
         print(f"Process ID: {os.getpid()} Training...")
 
+        q_loss_weight = get_q_loss_weight(iteration)
+        print(f"Q-loss weight for iteration {iteration}: {q_loss_weight}")
+
         if PROFILE_RESOURCES:
             _log_memory("Train start")
             gc.collect()
@@ -1603,7 +1632,7 @@ def train(net, dataset, iteration=0):
                 policy = policy.to(DEVICE, non_blocking=True).float()
                 z_value = z_value.to(DEVICE, non_blocking=True).float()
                 q_value = q_value.to(DEVICE, non_blocking=True).float()
-                value = (1.0 - Q_LOSS_WEIGHT) * z_value + Q_LOSS_WEIGHT * q_value
+                value = (1.0 - q_loss_weight) * z_value + q_loss_weight * q_value
                 policy_weight = policy_weight.to(DEVICE, non_blocking=True).float()
                 value_weight = value_weight.to(DEVICE, non_blocking=True).float()
                 moves_left = moves_left.to(DEVICE, non_blocking=True).float()
@@ -1667,10 +1696,12 @@ def train(net, dataset, iteration=0):
     
                 with torch.inference_mode():
                     for i, data in enumerate(val_loader, 0):
-                        state, policy, value, _, policy_weight, value_weight, _, moves_left = data
+                        state, policy, z_value, q_value, policy_weight, value_weight, _, moves_left = data
                         state = state.to(DEVICE, non_blocking=True).float()
                         policy = policy.to(DEVICE, non_blocking=True).float()
-                        value = value.to(DEVICE, non_blocking=True).float()
+                        z_value = z_value.to(DEVICE, non_blocking=True).float()
+                        q_value = q_value.to(DEVICE, non_blocking=True).float()
+                        value = (1.0 - q_loss_weight) * z_value + q_loss_weight * q_value
                         policy_weight = policy_weight.to(DEVICE, non_blocking=True).float()
                         value_weight = value_weight.to(DEVICE, non_blocking=True).float()
                         moves_left = moves_left.to(DEVICE, non_blocking=True).float()
