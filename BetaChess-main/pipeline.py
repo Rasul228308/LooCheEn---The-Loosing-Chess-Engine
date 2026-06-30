@@ -36,6 +36,7 @@ from evaluation import (
 from MCTS import MCTS_self_play
 from generate_legacy_games import run_legacy_generation, get_legacy_model_info
 from generate_stockfish_data import worker_generate as _sf_worker_generate
+from create_solved_shards import generate_all_val_data
 
 NUM_PROCESSES_MCTS = 4
 NUM_ITERATIONS = 20
@@ -74,6 +75,11 @@ SF_INITIAL = 4000
 SF_DECAY = 0.88
 SF_MIN = 50
 
+ENDGAME_VALIDATION_ENABLED = False
+SOLVED_VAL_DIR = "datasets/solved_val"
+ENDGAME_REGRESSION_THRESHOLD = 0.05
+ENDGAME_VAL_SAMPLE_SIZE = 10000
+
 
 def load_settings():
     global NUM_PROCESSES_MCTS, NUM_ITERATIONS, MAX_CURRENT_ITERATION_POSITIONS
@@ -81,6 +87,7 @@ def load_settings():
     global EVALUATION_ENABLED, EVALUATION_NUM_GAMES, EVALUATION_NUM_READS
     global EVALUATION_MAX_FULLMOVES, PROMOTION_SCORE, PROMOTION_LOG
     global SPRT_ENABLED, SPRT_MIN_GAMES, SPRT_ALPHA, SPRT_BETA, SPRT_ELO1
+    global ENDGAME_VALIDATION_ENABLED, SOLVED_VAL_DIR, ENDGAME_REGRESSION_THRESHOLD, ENDGAME_VAL_SAMPLE_SIZE
     global _settings_loaded
 
     if _settings_loaded:
@@ -110,6 +117,10 @@ def load_settings():
     SPRT_ALPHA = float(eval_settings.get("sprt_alpha", SPRT_ALPHA))
     SPRT_BETA = float(eval_settings.get("sprt_beta", SPRT_BETA))
     SPRT_ELO1 = int(eval_settings.get("sprt_elo1", SPRT_ELO1))
+    ENDGAME_VALIDATION_ENABLED = bool(eval_settings.get("endgame_validation_enabled", ENDGAME_VALIDATION_ENABLED))
+    SOLVED_VAL_DIR = str(eval_settings.get("solved_val_dir", SOLVED_VAL_DIR))
+    ENDGAME_REGRESSION_THRESHOLD = float(eval_settings.get("endgame_regression_threshold", ENDGAME_REGRESSION_THRESHOLD))
+    ENDGAME_VAL_SAMPLE_SIZE = int(eval_settings.get("endgame_val_sample_size", ENDGAME_VAL_SAMPLE_SIZE))
 
     print("Loaded pipeline settings")
     print(f"NUM_PROCESSES_MCTS: {NUM_PROCESSES_MCTS}")
@@ -124,6 +135,8 @@ def load_settings():
     print(f"SPRT_ENABLED: {SPRT_ENABLED}")
     if SPRT_ENABLED:
         print(f"SPRT: min_games={SPRT_MIN_GAMES} alpha={SPRT_ALPHA} beta={SPRT_BETA} elo1={SPRT_ELO1}")
+    if ENDGAME_VALIDATION_ENABLED:
+        print(f"Endgame validation: enabled, dir={SOLVED_VAL_DIR}, sample={ENDGAME_VAL_SAMPLE_SIZE}, regression_threshold={ENDGAME_REGRESSION_THRESHOLD}")
 
     load_stockfish_settings()
 
@@ -280,6 +293,61 @@ def _compute_mcts_games(iteration, sf_games):
     return max(100, int(mcts))
 
 
+def ensure_solved_val_data():
+    if not ENDGAME_VALIDATION_ENABLED:
+        return
+    shards = _iter_shard_files(SOLVED_VAL_DIR)
+    if shards:
+        print(f"Found {len(shards)} existing solved validation shards in {SOLVED_VAL_DIR}")
+        return
+    print(f"No solved validation data found in {SOLVED_VAL_DIR}; auto-generating...")
+    from create_solved_shards import generate_all_val_data
+    generate_all_val_data(output_dir=SOLVED_VAL_DIR)
+
+
+def evaluate_endgame_accuracy(model_path, solved_val_dir, sample_size):
+    shards = _iter_shard_files(solved_val_dir)
+    if not shards:
+        print(f"No solved validation shards found in {solved_val_dir}; skipping endgame check")
+        return None, 0
+    
+    net = ChessNet()
+    net.to(DEVICE)
+    if not load_model_checkpoint(net, model_path, strict=True):
+        raise RuntimeError(f"Could not load {model_path}")
+    net.eval()
+    
+    all_rows = []
+    for shard in shards:
+        try:
+            rows = _load_training_shard(shard, "solved")
+            all_rows.extend(rows)
+        except Exception as e:
+            print(f"Error loading solved shard {shard}: {e}")
+    
+    if len(all_rows) == 0:
+        return None, 0
+    
+    import random as _random
+    sampled = _random.sample(all_rows, min(sample_size, len(all_rows)))
+    
+    correct = 0
+    with torch.no_grad():
+        for i in range(0, len(sampled), 256):
+            batch = sampled[i:i + 256]
+            states_np = np.stack([np.asarray(row[0], dtype=np.float32) for row in batch])
+            states = torch.from_numpy(states_np).permute(0, 3, 1, 2).to(DEVICE)
+            values_true = np.array([float(row[2]) for row in batch])
+            
+            _, value_out, _ = net(states)
+            pred_classes = torch.argmax(value_out, dim=1).cpu().numpy()
+            true_classes = np.where(values_true > 0.5, 2, np.where(values_true < -0.5, 0, 1))
+            correct += (pred_classes == true_classes).sum()
+    
+    accuracy = correct / len(sampled)
+    return accuracy, len(sampled)
+
+
 def run_stockfish_generation(iteration, total_games):
     mp.set_start_method("spawn", force=True)
     os.makedirs(SF_OUTPUT_DIR, exist_ok=True)
@@ -426,11 +494,42 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
         print("Promotion gate disabled; accepting trained candidate")
         return True
 
+    effective_promotion = PROMOTION_SCORE
+
+    if ENDGAME_VALIDATION_ENABLED:
+        print("#############################")
+        print("# Endgame validation gate   #")
+        print("#############################")
+        cand_acc, n = evaluate_endgame_accuracy(candidate_path, SOLVED_VAL_DIR, ENDGAME_VAL_SAMPLE_SIZE)
+        base_acc, _ = evaluate_endgame_accuracy(baseline_path, SOLVED_VAL_DIR, ENDGAME_VAL_SAMPLE_SIZE)
+
+        if cand_acc is not None and base_acc is not None and n > 0:
+            delta = cand_acc - base_acc
+            print(f"Endgame WDL accuracy: candidate={cand_acc:.3f}, baseline={base_acc:.3f}, delta={delta:+.3f} ({n} positions)")
+
+            if delta < -ENDGAME_REGRESSION_THRESHOLD:
+                print(f"Endgame regression {delta:+.3f} exceeds threshold {-ENDGAME_REGRESSION_THRESHOLD}; REJECTING candidate")
+                shutil.copy2(baseline_path, candidate_path)
+                results = {"iteration": iteration, "promoted": False, "rejection_reason": "endgame_regression",
+                           "candidate_accuracy": float(cand_acc), "baseline_accuracy": float(base_acc),
+                           "endgame_delta": float(delta)}
+                append_promotion_log(PROMOTION_LOG, results)
+                return False
+            elif delta < 0:
+                effective_promotion = PROMOTION_SCORE + 0.03
+                print(f"Minor endgame regression {delta:+.3f}; raising promotion bar {PROMOTION_SCORE:.2f} -> {effective_promotion:.2f}")
+            else:
+                print(f"Endgame accuracy stable or improved (delta={delta:+.3f}); normal promotion bar ({effective_promotion:.2f})")
+        else:
+            print("No solved validation data; skipping endgame check")
+
     print("#############################")
     print("# Candidate evaluation gate #")
     print("#############################")
     print(f"Baseline: {baseline_path}")
     print(f"Candidate: {candidate_path}")
+    if effective_promotion != PROMOTION_SCORE:
+        print(f"Promotion score raised: {PROMOTION_SCORE:.2f} -> {effective_promotion:.2f} (endgame regression)")
 
     pgn_dir = "eval_pgns" if EVALUATION_ENABLED else None
 
@@ -448,7 +547,7 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
             alpha=SPRT_ALPHA,
             beta=SPRT_BETA,
             elo1=SPRT_ELO1,
-            promotion_score=PROMOTION_SCORE,
+            promotion_score=effective_promotion,
             verbose=False,
             pgn_dir=pgn_dir,
             iteration=iteration,
@@ -463,13 +562,17 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
             num_games=EVALUATION_NUM_GAMES,
             num_reads=EVALUATION_NUM_READS,
             max_fullmoves=EVALUATION_MAX_FULLMOVES,
-            promotion_score=PROMOTION_SCORE,
+            promotion_score=effective_promotion,
             verbose=False,
             pgn_dir=pgn_dir,
             iteration=iteration,
         )
 
     results["iteration"] = iteration
+    if ENDGAME_VALIDATION_ENABLED and cand_acc is not None:
+        results["endgame_candidate_accuracy"] = round(float(cand_acc), 4)
+        results["endgame_baseline_accuracy"] = round(float(base_acc), 4)
+        results["endgame_delta"] = round(float(delta), 4)
     append_promotion_log(PROMOTION_LOG, results)
 
     print(

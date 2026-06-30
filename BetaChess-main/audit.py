@@ -134,6 +134,9 @@ _TYPE_CHECKS = {
     "evaluation.enabled":              (bool,),
     "evaluation.sprt_alpha":           (float, 0.001,  0.5),
     "evaluation.sprt_beta":            (float, 0.001,  0.5),
+    "evaluation.endgame_validation_enabled":     (bool,),
+    "evaluation.endgame_regression_threshold":  (float, 0.0, 1.0),
+    "evaluation.endgame_val_sample_size":        (int,   100, 500000),
     "stockfish_generation.enabled":    (bool,),
     "stockfish_generation.depth":      (int,   1,      20),
     "stockfish_generation.num_workers":(int,   1,      16),
@@ -286,6 +289,7 @@ def _audit_settings():
 
     # ---- directory existence warnings ----
     for dir_key, label in [
+        ("solved_val_dir",  "solved validation data"),
         ("human_data_dir",   "human data"),
         ("book_data_dir",    "book data"),
         ("solved_data_dir",  "solved data"),

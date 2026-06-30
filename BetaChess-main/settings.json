@@ -165,7 +165,11 @@
     "sprt_min_games": 50,
     "sprt_alpha": 0.05,
     "sprt_beta": 0.05,
-    "sprt_elo1": 15
+    "sprt_elo1": 15,
+    "endgame_validation_enabled": true,
+    "solved_val_dir": "datasets/solved_val",
+    "endgame_regression_threshold": 0.05,
+    "endgame_val_sample_size": 10000
   },
   "book_starts": {
     "enabled": false,
