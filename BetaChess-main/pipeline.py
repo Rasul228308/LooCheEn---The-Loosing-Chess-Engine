@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+import argparse
 import json
 import os
 import random
@@ -7,6 +8,8 @@ import shutil
 import signal
 import sys
 import time
+import traceback
+import gc as _gc_module
 
 import numpy as np
 import torch
@@ -53,6 +56,9 @@ _compile_model = False
 _compile_mode = "reduce-overhead"
 
 _settings_loaded = False
+
+_FORCE_NUM_WORKERS = None
+_NO_TRAIN = False
 
 
 def load_settings():
@@ -202,10 +208,18 @@ def run_MCTS(iteration):
         if process.exitcode != 0:
             raise RuntimeError(f"MCTS worker exited with code {process.exitcode}")
 
+    _gc_module.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     print(f"MCTS iteration {iteration} completed")
 
 
 def run_net_training(iteration):
+    _gc_module.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     net_to_train = checkpoint_path(iteration)
     save_as = checkpoint_path(iteration + 1)
 
@@ -233,8 +247,7 @@ def run_net_training(iteration):
 
     if len(datasets) == 0:
         print(f"No self-play data found for iteration {iteration} -- relying on external data only")
-    else:
-        datasets = np.array(datasets, dtype=object)
+    # Keep datasets as a list; train() handles conversion internally
 
     mp.set_start_method("spawn", force=True)
     net = ChessNet()
@@ -258,6 +271,11 @@ def run_net_training(iteration):
         save_model_checkpoint(net, save_as)
 
     print(f"Training iteration {iteration} completed, saved to {save_as}")
+
+    _gc_module.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     apply_promotion_gate(iteration, net_to_train, save_as)
 
 
@@ -388,7 +406,48 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
 
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="BetaChess training pipeline")
+    parser = argparse.ArgumentParser(
+        description="BetaChess Training Pipeline",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  python pipeline.py                        Normal run
+  python pipeline.py --dry-run              Audit only, no training
+  python pipeline.py --num-workers 0        Force single-process DataLoader
+  python pipeline.py --max-positions 50000  Limit training dataset size
+  python pipeline.py --profile              Enable memory/GPU profiling
+  python pipeline.py --no-symmetry          Disable symmetry augmentation
+  python pipeline.py --no-mcts --no-eval    Train only, skip MCTS and evaluation
+  python pipeline.py --resume               Resume from last checkpoint
+  python pipeline.py --device cpu           Force CPU training
+        """
+    )
+    parser.add_argument("--dry-run", "--audit", dest="dry_run", action="store_true",
+                        help="Run pre-flight audit and exit (no training)")
+    parser.add_argument("--num-workers", type=int, default=None,
+                        help="Override DataLoader num_workers (default: auto-detect)")
+    parser.add_argument("--max-positions", type=int, default=None,
+                        help="Override MAX_TRAIN_POSITIONS cap")
+    parser.add_argument("--profile", action="store_true",
+                        help="Enable detailed memory/GPU profiling")
+    parser.add_argument("--skip-memory-check", action="store_true",
+                        help="Skip memory budget pre-check")
+    parser.add_argument("--no-symmetry", action="store_true",
+                        help="Disable symmetry augmentation")
+    parser.add_argument("--start-iter", type=int, default=None,
+                        help="Start from specific iteration")
+    parser.add_argument("--end-iter", type=int, default=None,
+                        help="End at specific iteration (inclusive)")
+    parser.add_argument("--no-mcts", action="store_true",
+                        help="Skip MCTS self-play entirely")
+    parser.add_argument("--no-train", action="store_true",
+                        help="Skip training entirely")
+    parser.add_argument("--no-eval", action="store_true",
+                        help="Skip evaluation/promotion gate")
+    parser.add_argument("--resume", action="store_true",
+                        help="Resume from last training checkpoint")
+    parser.add_argument("--device", type=str, default=None,
+                        help="Force device (cpu, cuda, cuda:0)")
     parser.add_argument("--compile-model", action="store_true",
                         help="Apply torch.compile to the model for training and inference")
     parser.add_argument("--compile-mode", default="reduce-overhead",
@@ -398,10 +457,25 @@ if __name__ == "__main__":
                         help="Delete any existing checkpoint and start training from iteration 0")
     parser.add_argument("--no-legacy", action="store_true",
                         help="Skip legacy self-play generation even on fresh start")
-    args, _ = parser.parse_known_args()
+    args = parser.parse_args()
     _compile_model = args.compile_model
     _compile_mode = args.compile_mode
     _no_legacy = args.no_legacy
+
+    if args.dry_run:
+        print("[PIPELINE] --dry-run: running pre-flight audit only")
+        try:
+            from audit import run_audit
+            exit_code = run_audit(full=False)
+        except ImportError as e:
+            print(f"[ERROR] Cannot import audit module: {e}")
+            print("[ERROR] Ensure audit.py exists in the same directory")
+            sys.exit(1)
+        except Exception as e:
+            print(f"[ERROR] Audit crashed: {type(e).__name__}: {e}")
+            traceback.print_exc()
+            sys.exit(1)
+        sys.exit(exit_code)
 
     signal.signal(signal.SIGINT, _handle_interrupt)
     signal.signal(signal.SIGTERM, _handle_interrupt)
@@ -415,6 +489,54 @@ if __name__ == "__main__":
     os.makedirs("./model_data/", exist_ok=True)
 
     load_settings()
+
+    if args.num_workers is not None:
+        _FORCE_NUM_WORKERS = args.num_workers
+        beta_chess._FORCE_NUM_WORKERS = args.num_workers
+        print(f"[CLI] Override: num_workers={args.num_workers}")
+    
+    if args.max_positions is not None:
+        beta_chess.MAX_TRAIN_POSITIONS = args.max_positions
+        beta_chess.MAX_TRAIN_POSITIONS_AUTO = False
+        print(f"[CLI] Override: max_train_positions={args.max_positions}")
+    
+    if args.profile:
+        beta_chess.PROFILE_RESOURCES = True
+        print("[CLI] Profiling enabled")
+    
+    if args.no_symmetry:
+        beta_chess.AUGMENT_SYMMETRY = False
+        print("[CLI] Symmetry augmentation disabled")
+    
+    if args.start_iter is not None:
+        start_iteration = args.start_iter
+        print(f"[CLI] Override: start_iteration={start_iteration}")
+    
+    if args.end_iter is not None:
+        NUM_ITERATIONS = args.end_iter
+        print(f"[CLI] Override: NUM_ITERATIONS={NUM_ITERATIONS}")
+    
+    if args.no_mcts:
+        SKIP_MCTS_UNTIL = NUM_ITERATIONS + 1
+        print("[CLI] MCTS self-play disabled for all iterations")
+    
+    if args.no_train:
+        _NO_TRAIN = True
+        print("[CLI] Training disabled -- only MCTS will run")
+    
+    if args.no_eval:
+        EVALUATION_ENABLED = False
+        print("[CLI] Evaluation/promotion gate disabled")
+    
+    if args.device:
+        import torch as _torch
+        os.environ["FORCE_DEVICE"] = args.device
+        if args.device == "cpu":
+            beta_chess._DEVICE = _torch.device("cpu")
+        else:
+            beta_chess._DEVICE = _torch.device(args.device)
+        print(f"[CLI] Override: device={args.device}")
+
     ensure_checkpoint(0)
 
     checkpoint = load_checkpoint()
@@ -474,7 +596,10 @@ if __name__ == "__main__":
                     print(f"Skipping self-play MCTS (iteration {iteration} < SKIP_MCTS_UNTIL={SKIP_MCTS_UNTIL})")
                 else:
                     run_MCTS(iteration)
-                run_net_training(iteration)
+                if not _NO_TRAIN:
+                    run_net_training(iteration)
+                else:
+                    print(f"Iteration {iteration}: Training skipped (--no-train)")
                 save_checkpoint(iteration, status="completed")
 
             except KeyboardInterrupt:
@@ -483,6 +608,14 @@ if __name__ == "__main__":
                 print("Progress saved. Resume later with: python pipeline.py")
                 sys.exit(0)
             except Exception as e:
+                print(f"\n{'='*60}")
+                print(f"  PIPELINE CRASH at iteration {iteration if 'iteration' in dir() else '?'}")
+                print(f"  Error: {type(e).__name__}: {e}")
+                print(f"{'='*60}")
+                traceback.print_exc()
+                _gc_module.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
                 print(f"Error during iteration {iteration}: {e}")
                 save_checkpoint(iteration - 1, status="error")
                 raise

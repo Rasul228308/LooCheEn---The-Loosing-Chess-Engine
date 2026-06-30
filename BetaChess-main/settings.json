@@ -124,5 +124,15 @@
     "games_per_worker": 64,
     "num_workers": 4,
     "num_reads": 256
+  },
+  "diagnostics": {
+    "_comment": "Diagnostic and debugging flags — these do NOT affect training results, only logging granularity",
+    "log_memory_every_iteration": true,
+    "log_timing_every_iteration": true,
+    "save_crash_checkpoints": true,
+    "crash_checkpoint_interval_epochs": 4,
+    "verbose_data_loading": false,
+    "validate_shard_integrity": true,
+    "max_data_loading_retries": 3
   }
 }
