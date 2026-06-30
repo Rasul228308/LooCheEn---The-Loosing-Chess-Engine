@@ -237,8 +237,9 @@ Total games per iteration = 8000 (fixed, prevents NN overfitting)
 
 8000 = stockfish_games(iter) + lichess_equiv + mcts_games(iter)
        ^^^^^^^^^^^^^^^^^^^^   ^^^^^^^^^^^^^^   ^^^^^^^^^^^^^^^^^
-       Exponential decay      Expanded window   Fills the gap
-       4000*0.95^iter → 50    80 shards/iter    Derived: 8000 - sf - lichess
+       Decay + depth penalty  Expanded window   Fills the gap
+       games*0.95^iter*0.85^d 80 shards/iter   Derived: 8000 - sf - lichess
+       depth = min(18,12+i//3)
 ```
 
 As Stockfish decays (iterations progress), MCTS self-play automatically ramps up to maintain the 8k total. The model transitions from "learning from experts" to "learning from itself" naturally.
@@ -251,7 +252,10 @@ As Stockfish decays (iterations progress), MCTS self-play automatically ramps up
 |-----|---------|-------------|
 | `enabled` | true | Enable per-iteration Stockfish generation |
 | `engine_path` | `engines/fairy-stockfish.exe` | Path to Fairy-Stockfish binary |
-| `depth` | 12 | Search depth per move (5=solid, 8=strong, 12=expert) |
+| `depth` | 12 | Initial search depth (ramps with iteration) |
+| `max_depth` | 18 | Maximum depth ceiling |
+| `depth_ramp_step` | 3 | +1 depth every N iterations |
+| `depth_penalty_factor` | 0.85 | Game count multiplier per depth level above initial |
 | `num_workers` | 4 | Parallel UCI engine instances |
 | `initial_games` | 4000 | Games at iteration 0 |
 | `decay_per_iteration` | 0.95 | Per-iteration multiplier (exponential decay) |
@@ -270,14 +274,21 @@ As Stockfish decays (iterations progress), MCTS self-play automatically ramps up
 
 ### Schedule Example
 
-| Iter | SF Games | SF Pos (est) | MCTS Games | MCTS Pos | Lichess Shards | Lichess Pos | SF% | LC% |
-|------|----------|-------------|------------|----------|----------------|-------------|-----|-----|
-| 1 | 3,800 | 152k | 4,000 | 160k | 80 | 80k | 39% | 20% |
-| 2 | 3,610 | 144k | 4,190 | 168k | 80 | 80k | 37% | 20% |
-| 5 | 3,095 | 124k | 4,705 | 188k | 80 | 80k | 32% | 20% |
-| 10 | 2,395 | 96k | 5,405 | 216k | 80 | 80k | 24% | 20% |
-| 20 | 1,434 | 57k | 6,366 | 255k | 80 | 80k | 15% | 20% |
-| 35+ | 50 | 2k | 7,750 | 310k | 80 | 80k | ~3% | 20% |
+| Iter | Depth | SF Games | MCTS Games | Lichess Shards | Peak Time/Iter |
+|------|:-----:|:--------:|:----------:|:--------------:|:--------------:|
+| 0 | 12 | 4,000 | 3,800 | 80 | ~5.5h |
+| 3 | 13 | 2,915 | 4,885 | 80 | ~10h |
+| 6 | 14 | 2,125 | 5,675 | 80 | ~15h |
+| 9 | 15 | 1,549 | 6,251 | 80 | ~17h |
+| 12 | 16 | 1,128 | 6,672 | 80 | ~39h |
+| 15 | 17 | 822 | 6,978 | 80 | ~51h |
+| 18 | 18 | 599 | 7,201 | 80 | ~53h |
+| 30 | 18 | 250 | 7,550 | 80 | ~22h |
+| 50 | 18 | 115 | 7,685 | 80 | ~10h |
+
+### Depth Ramp Rationale
+
+As the neural network improves across iterations, low-depth Stockfish analysis becomes less informative — the model's own self-play already surpasses depth-12 tactical understanding. Higher depths provide a sustained expert signal. The `depth_penalty_factor` (0.85) multiplicatively reduces game count per depth level to keep total compute manageable: at depth 18, games are at ~38% of what the exponential decay alone would produce (0.85^6 ≈ 0.38). All depth levels coexist in the training pool — earlier depth-12 games remain available alongside new depth-18 games, creating a rich multi-depth training distribution.
 
 Curriculum caps (SF=50%, LC=35%) and batch quotas (SF=50%, LC=35%, SP=15%) control the training blend independent of raw position counts.
 

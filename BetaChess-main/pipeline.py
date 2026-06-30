@@ -74,6 +74,9 @@ SF_LICHESS_EQUIV = 200
 SF_INITIAL = 4000
 SF_DECAY = 0.88
 SF_MIN = 50
+SF_MAX_DEPTH = 18
+SF_DEPTH_STEP = 3
+SF_DEPTH_PENALTY = 0.85
 
 ENDGAME_VALIDATION_ENABLED = False
 SOLVED_VAL_DIR = "datasets/solved_val"
@@ -145,6 +148,7 @@ def load_stockfish_settings():
     global SF_ENABLED, SF_ENGINE_PATH, SF_DEPTH, SF_NUM_WORKERS
     global SF_OUTPUT_DIR, SF_POSITIONS_PER_SHARD, SF_GAME_LIMIT
     global SF_TOTAL_TARGET, SF_LICHESS_EQUIV, SF_INITIAL, SF_DECAY, SF_MIN
+    global SF_MAX_DEPTH, SF_DEPTH_STEP, SF_DEPTH_PENALTY
 
     with open("settings.json") as f:
         sf = json.load(f).get("stockfish_generation", {})
@@ -161,9 +165,12 @@ def load_stockfish_settings():
     SF_INITIAL = int(sf.get("initial_games", SF_INITIAL))
     SF_DECAY = float(sf.get("decay_per_iteration", SF_DECAY))
     SF_MIN = int(sf.get("min_games", SF_MIN))
+    SF_MAX_DEPTH = int(sf.get("max_depth", SF_MAX_DEPTH))
+    SF_DEPTH_STEP = int(sf.get("depth_ramp_step", SF_DEPTH_STEP))
+    SF_DEPTH_PENALTY = float(sf.get("depth_penalty_factor", SF_DEPTH_PENALTY))
 
     if SF_ENABLED:
-        print(f"Stockfish generation: enabled, engine={SF_ENGINE_PATH}, depth={SF_DEPTH}")
+        print(f"Stockfish generation: enabled, engine={SF_ENGINE_PATH}, depth={SF_DEPTH}->{SF_MAX_DEPTH} (step={SF_DEPTH_STEP}, penalty={SF_DEPTH_PENALTY:.2f})")
         print(f"  Games: initial={SF_INITIAL}, decay={SF_DECAY:.3f}/iter, min={SF_MIN}")
         print(f"  Target total/iter: {SF_TOTAL_TARGET} (SF + lichess_equiv={SF_LICHESS_EQUIV} + MCTS)")
     else:
@@ -282,10 +289,21 @@ def run_MCTS(iteration, override_games=None):
     print(f"MCTS iteration {iteration} completed")
 
 
+def _compute_stockfish_depth(iteration):
+    if not SF_ENABLED:
+        return SF_DEPTH
+    return min(SF_MAX_DEPTH, SF_DEPTH + max(0, iteration // SF_DEPTH_STEP))
+
+
 def _compute_stockfish_games(iteration):
     if not SF_ENABLED:
         return 0
-    return max(SF_MIN, int(SF_INITIAL * (SF_DECAY ** iteration)))
+    sf_games = max(SF_MIN, int(SF_INITIAL * (SF_DECAY ** iteration)))
+    depth = _compute_stockfish_depth(iteration)
+    depth_levels = depth - SF_DEPTH
+    if depth_levels > 0:
+        sf_games = max(SF_MIN, int(sf_games * (SF_DEPTH_PENALTY ** depth_levels)))
+    return sf_games
 
 
 def _compute_mcts_games(iteration, sf_games):
@@ -349,6 +367,7 @@ def evaluate_endgame_accuracy(model_path, solved_val_dir, sample_size):
 
 
 def run_stockfish_generation(iteration, total_games):
+    depth = _compute_stockfish_depth(iteration)
     mp.set_start_method("spawn", force=True)
     os.makedirs(SF_OUTPUT_DIR, exist_ok=True)
 
@@ -388,7 +407,7 @@ def run_stockfish_generation(iteration, total_games):
         worker_args_list.append({
             "worker_id": w,
             "engine_path": SF_ENGINE_PATH,
-            "depth": SF_DEPTH,
+            "depth": depth,
             "num_games": g,
             "game_limit": SF_GAME_LIMIT,
             "output_dir": SF_OUTPUT_DIR,
@@ -404,7 +423,7 @@ def run_stockfish_generation(iteration, total_games):
 
     print(f"#############################")
     print(f"# Stockfish gen iter {iteration}: {total_games} games "
-          f"({len(worker_args_list)} workers, depth={SF_DEPTH}) #")
+          f"({len(worker_args_list)} workers, depth={depth}) #")
     print(f"#############################")
 
     processes = []
@@ -630,7 +649,7 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
         sf0 = max(SF_MIN, int(SF_INITIAL * (SF_DECAY ** start_iteration)))
         mcts0 = _compute_mcts_games(start_iteration, sf0)
         print(f"\n  Stockfish pipeline:  enabled")
-        print(f"    Engine:          {SF_ENGINE_PATH}  depth={SF_DEPTH}")
+        print(f"    Engine:          {SF_ENGINE_PATH}  depth={SF_DEPTH}->{SF_MAX_DEPTH} (step={SF_DEPTH_STEP}, penalty={SF_DEPTH_PENALTY:.2f})")
         print(f"    Games/iter:      {SF_TOTAL_TARGET} total = SF({sf0}) + lichess_equiv({SF_LICHESS_EQUIV}) + MCTS({mcts0})")
         print(f"    Decay:           {SF_INITIAL} * {SF_DECAY:.3f}^iter, floor={SF_MIN}")
     else:
@@ -857,7 +876,7 @@ Examples:
             try:
                 sf_games = _compute_stockfish_games(iteration)
                 if sf_games > 0:
-                    print(f"Stockfish plan: {sf_games} games (of {SF_TOTAL_TARGET} target)")
+                    print(f"Stockfish plan: {sf_games} games at depth={_compute_stockfish_depth(iteration)} (of {SF_TOTAL_TARGET} target)")
                     run_stockfish_generation(iteration, sf_games)
                 else:
                     print(f"Stockfish: skipped (sf_games={sf_games})")
