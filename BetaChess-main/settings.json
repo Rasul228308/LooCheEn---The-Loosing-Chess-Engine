@@ -90,12 +90,14 @@
     "augment_symmetry": true,
     "per_batch_source_quotas": true,
     "source_batch_quotas": {
-      "selfplay": 0.2,
+      "selfplay": 0.15,
       "lichess": 0.35,
-      "stockfish": 0.45
+      "stockfish": 0.50
     },
     "curriculum_enabled": true,
     "lichess_exhausted_floor": 0.02,
+    "max_lichess_shards_per_iter": 80,
+    "lichess_window_ram_aware": true,
     "_comment_curriculum": "4-phase curriculum with non-zero expert floors: bootstrap (0-14) heavy expert data -> transition (15-34) mixed -> dominant (35-49) mostly self-play -> pure+ (50-60) self-play with small expert regularization drip",
     "curriculum_phases": [
       {
@@ -103,9 +105,9 @@
         "start_iter": 0,
         "end_iter": 15,
         "max_stockfish": 0.5,
-        "stockfish_decay_per_iter": 0.025,
+        "stockfish_decay_per_iter": 0.010,
         "max_lichess": 0.4,
-        "lichess_decay_per_iter": 0.02,
+        "lichess_decay_per_iter": 0.010,
         "max_legacy": 0.0,
         "max_book": 0.0,
         "max_solved": 0.0
@@ -177,10 +179,10 @@
     "num_reads": 256
   },
   "stockfish_generation": {
-    "_comment": "Per-iteration Fairy-Stockfish game generation integrated into pipeline. Games decay exponentially, floor is non-zero to maintain expert regularization signal. MCTS self-play fills the gap to reach total_games_target per iteration.",
+    "_comment": "Per-iteration Fairy-Stockfish game generation integrated into pipeline. Games decay exponentially, floor is non-zero to maintain expert regularization signal. MCTS self-play fills the gap to reach total_games_target per iteration. Depth 12 is expert tier.",
     "enabled": true,
     "engine_path": "engines/fairy-stockfish.exe",
-    "depth": 8,
+    "depth": 12,
     "num_workers": 4,
     "output_dir": "datasets/stockfish",
     "positions_per_shard": 1000,
@@ -188,7 +190,7 @@
     "total_games_target": 8000,
     "lichess_equiv_per_iter": 200,
     "initial_games": 4000,
-    "decay_per_iteration": 0.88,
+    "decay_per_iteration": 0.95,
     "min_games": 50
   },
   "diagnostics": {

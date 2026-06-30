@@ -126,6 +126,8 @@ _TYPE_CHECKS = {
     "data.curriculum_enabled":         (bool,),
     "data.max_external_positions":     (int,   0,      10_000_000),
     "data.lichess_exhausted_floor":    (float, 0.0,    1.0),
+    "data.max_lichess_shards_per_iter": (int, 1, 500),
+    "data.lichess_window_ram_aware":   (bool,),
     "evaluation.enabled":              (bool,),
     "evaluation.sprt_alpha":           (float, 0.001,  0.5),
     "evaluation.sprt_beta":            (float, 0.001,  0.5),

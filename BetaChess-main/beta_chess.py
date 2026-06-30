@@ -79,6 +79,8 @@ CURRICULUM_ENABLED = False
 CURRICULUM_PHASES = []
 CHECKPOINT_INTERVAL_EPOCHS = 0
 LICHESS_EXHAUSTED_FLOOR = 0.02
+MAX_LICHESS_SHARDS_PER_ITER = 8
+LICHESS_WINDOW_RAM_AWARE = True
 _FORCE_NUM_WORKERS = None
 WATCHDOG_ENABLED = False
 WATCHDOG_GPU_MAX_TEMP = 80
@@ -102,6 +104,7 @@ def load_settings():
     global DEVICE_SETTING, _DEVICE
     global MAX_TRAIN_POSITIONS_AUTO, CHECKPOINT_PREFIX
     global LICHESS_EXHAUSTED_FLOOR
+    global MAX_LICHESS_SHARDS_PER_ITER, LICHESS_WINDOW_RAM_AWARE
     global WATCHDOG_ENABLED, WATCHDOG_GPU_MAX_TEMP, WATCHDOG_RAM_MAX_MB
     global WATCHDOG_CPU_MAX_USAGE, WATCHDOG_CONSECUTIVE_CHECKS
     global _settings_loaded
@@ -209,6 +212,8 @@ def load_settings():
     CURRICULUM_ENABLED = bool(data_settings.get("curriculum_enabled", CURRICULUM_ENABLED))
     CURRICULUM_PHASES = data_settings.get("curriculum_phases", CURRICULUM_PHASES)
     LICHESS_EXHAUSTED_FLOOR = float(data_settings.get("lichess_exhausted_floor", LICHESS_EXHAUSTED_FLOOR))
+    MAX_LICHESS_SHARDS_PER_ITER = int(data_settings.get("max_lichess_shards_per_iter", MAX_LICHESS_SHARDS_PER_ITER))
+    LICHESS_WINDOW_RAM_AWARE = bool(data_settings.get("lichess_window_ram_aware", LICHESS_WINDOW_RAM_AWARE))
 
     wd = data.get("watchdog", {})
     WATCHDOG_ENABLED = bool(wd.get("enabled", False))
@@ -934,6 +939,19 @@ def _save_lichess_shard_state(state):
         json.dump(state, f)
 
 
+def _ram_safe_lichess_shards():
+    if not LICHESS_WINDOW_RAM_AWARE:
+        return MAX_LICHESS_SHARDS_PER_ITER
+    try:
+        import psutil
+        free_ram_mb = psutil.virtual_memory().available / (1024 * 1024)
+        safe_for_lichess_mb = free_ram_mb * 0.5
+        max_shards = max(8, min(MAX_LICHESS_SHARDS_PER_ITER, int(safe_for_lichess_mb)))
+        return max_shards
+    except ImportError:
+        return MAX_LICHESS_SHARDS_PER_ITER
+
+
 def load_external_training_rows():
     source_dirs = [
         ("lichess", HUMAN_DATA_DIR),
@@ -958,7 +976,7 @@ def load_external_training_rows():
             total = state["total_shards"]
             order = state["shard_order"]
             consumed = state["consumed_shards"]
-            window_size = max(1, min(8, total))
+            window_size = max(1, min(_ram_safe_lichess_shards(), total))
             if consumed >= total:
                 state["fully_consumed"] = True
             window_start = consumed % total
@@ -970,7 +988,7 @@ def load_external_training_rows():
                 state["fully_consumed"] = True
             _save_lichess_shard_state(state)
             lichess_exhausted = state["fully_consumed"]
-            print(f"loading {len(selected_files)}/{total} {source} shard files from {folder} (rotation window)")
+            print(f"loading {len(selected_files)}/{total} {source} shard files from {folder} (window={window_size}, RAM-aware={LICHESS_WINDOW_RAM_AWARE})")
             for path in selected_files:
                 try:
                     shard_rows = _load_training_shard(path, source)

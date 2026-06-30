@@ -224,9 +224,9 @@ python -m unittest discover -s tests -v
 
 ### Rationale
 
-Starting a neural network from scratch with self-play alone means the model must first learn Antichess fundamentals through trial and error — a slow and noisy process. By feeding it **Fairy-Stockfish at depth 8** (engine search, provably correct tactics) and **Lichess human games** (real strategic reasoning) heavily in early iterations, we **jump-start the value function** with correct evaluations.
+Starting a neural network from scratch with self-play alone means the model must first learn Antichess fundamentals through trial and error — a slow and noisy process. By feeding it **Fairy-Stockfish at depth 12** (expert-tier engine search, provably correct tactics) and **Lichess human games** (real strategic reasoning) heavily in early iterations, we **jump-start the value function** with correct evaluations.
 
-However, expert data has **diminishing returns**: once the model surpasses Stockfish-depth-8 play, more Stockfish games provide no new information. The expert fraction decays exponentially, but never hits zero — a small constant drip acts as a regularization signal preventing the model from drifting into self-play pathologies.
+However, expert data has **diminishing returns**: once the model surpasses Stockfish-depth-12 play, more Stockfish games provide no new information. The expert fraction decays exponentially, but never hits zero — a small constant drip acts as a regularization signal preventing the model from drifting into self-play pathologies.
 
 ### How It Works
 
@@ -234,9 +234,9 @@ However, expert data has **diminishing returns**: once the model surpasses Stock
 Total games per iteration = 8000 (fixed, prevents NN overfitting)
 
 8000 = stockfish_games(iter) + lichess_equiv + mcts_games(iter)
-       ^^^^^^^^^^^^^^^^^^^^   ^^^^^^^^^^^^   ^^^^^^^^^^^^^^^^^
-       Exponential decay      Rotating win   Fills the gap
-       4000*0.88^iter → 50    ~200 equiv     Derived: 8000 - sf - lichess
+       ^^^^^^^^^^^^^^^^^^^^   ^^^^^^^^^^^^^^   ^^^^^^^^^^^^^^^^^
+       Exponential decay      Expanded window   Fills the gap
+       4000*0.95^iter → 50    80 shards/iter    Derived: 8000 - sf - lichess
 ```
 
 As Stockfish decays (iterations progress), MCTS self-play automatically ramps up to maintain the 8k total. The model transitions from "learning from experts" to "learning from itself" naturally.
@@ -249,23 +249,35 @@ As Stockfish decays (iterations progress), MCTS self-play automatically ramps up
 |-----|---------|-------------|
 | `enabled` | true | Enable per-iteration Stockfish generation |
 | `engine_path` | `engines/fairy-stockfish.exe` | Path to Fairy-Stockfish binary |
-| `depth` | 8 | Search depth per move (5=solid, 8=strong, 12=expert) |
+| `depth` | 12 | Search depth per move (5=solid, 8=strong, 12=expert) |
 | `num_workers` | 4 | Parallel UCI engine instances |
 | `initial_games` | 4000 | Games at iteration 0 |
-| `decay_per_iteration` | 0.88 | Per-iteration multiplier (exponential decay) |
+| `decay_per_iteration` | 0.95 | Per-iteration multiplier (exponential decay) |
 | `min_games` | 50 | Non-zero floor (regularization signal) |
 | `total_games_target` | 8000 | Total games per iteration (SF + Lichess + MCTS) |
 | `lichess_equiv_per_iter` | 200 | Estimated game-equivalents from Lichess rotating window |
 
+### Lichess Window
+
+`settings.json` → `data`:
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `max_lichess_shards_per_iter` | 80 | Max Lichess shards loaded per iteration (up from 8) |
+| `lichess_window_ram_aware` | true | Auto-shrink window if free RAM is low (reserves 50% of free RAM) |
+
 ### Schedule Example
 
-| Iter | SF Games | MCTS Games | Lichess (equiv) | Total |
-|------|----------|------------|-----------------|-------|
-| 1 | 3520 | 4280 | 200 | 8000 |
-| 5 | 2110 | 5690 | 200 | 8000 |
-| 10 | 1114 | 6686 | 200 | 8000 |
-| 20 | 310 | 7490 | 200 | 8000 |
-| 35+ | 50 | 7750 | 200 | 8000 |
+| Iter | SF Games | SF Pos (est) | MCTS Games | MCTS Pos | Lichess Shards | Lichess Pos | SF% | LC% |
+|------|----------|-------------|------------|----------|----------------|-------------|-----|-----|
+| 1 | 3,800 | 152k | 4,000 | 160k | 80 | 80k | 39% | 20% |
+| 2 | 3,610 | 144k | 4,190 | 168k | 80 | 80k | 37% | 20% |
+| 5 | 3,095 | 124k | 4,705 | 188k | 80 | 80k | 32% | 20% |
+| 10 | 2,395 | 96k | 5,405 | 216k | 80 | 80k | 24% | 20% |
+| 20 | 1,434 | 57k | 6,366 | 255k | 80 | 80k | 15% | 20% |
+| 35+ | 50 | 2k | 7,750 | 310k | 80 | 80k | ~3% | 20% |
+
+Curriculum caps (SF=50%, LC=35%) and batch quotas (SF=50%, LC=35%, SP=15%) control the training blend independent of raw position counts.
 
 ### Crash-Resume
 
@@ -273,7 +285,7 @@ Each Stockfish worker writes a sentinel file (`_sf_worker_{w}_iter{N}_done`) on 
 
 ### Curriculum
 
-Expert data fractions in training also decay across iterations with non-zero floors (Phase 3: 3% Stockfish, 2% Lichess), controlled via `data.curriculum_phases` in settings.json. Per-batch quotas are shifted to favor expert data (20% selfplay, 35% Lichess, 45% Stockfish) to ensure expert moves are well-represented in each gradient step.
+Expert data fractions in training also decay across iterations with non-zero floors (Phase 3: 3% Stockfish, 2% Lichess), controlled via `data.curriculum_phases` in settings.json. Per-batch quotas are set to expert-majority (15% selfplay, 35% Lichess, 50% Stockfish) to ensure expert moves dominate each gradient step. Lichess shard window is expanded to 80/iter (RAM-aware, auto-shrinks on low memory) providing genuine 20% position share in each iteration's dataset.
 
 ---
 
