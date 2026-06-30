@@ -1,0 +1,59 @@
+{
+  "iter0": {
+    "iteration": 0,
+    "full_entropy_mean": 8.441210632818589,
+    "full_entropy_std": 0.00019018494079479467,
+    "legal_entropy_mean": 2.008976878261994,
+    "legal_entropy_std": 1.478033327023052,
+    "legal_coverage_mean": 1.0,
+    "legal_coverage_std": 0.0,
+    "top1_prob_mean": 0.00024168602976715192,
+    "top1_prob_std": 2.915320124709832e-05,
+    "top3_prob_mean": 0.0005634126150653174,
+    "top3_prob_std": 0.0002473971053762118
+  },
+  "iter1": {
+    "iteration": 1,
+    "full_entropy_mean": 0.5242687759228306,
+    "full_entropy_std": 0.5344688924731616,
+    "legal_entropy_mean": 0.34990365970283854,
+    "legal_entropy_std": 0.47628016075574714,
+    "legal_coverage_mean": 0.6817374442191053,
+    "legal_coverage_std": 0.29508278282329076,
+    "top1_prob_mean": 0.7657197555308812,
+    "top1_prob_std": 0.278032342858887,
+    "top3_prob_mean": 0.8603139519473189,
+    "top3_prob_std": 0.2563301244243868
+  },
+  "iter2": {
+    "iteration": 2,
+    "full_entropy_mean": 0.41564191199202316,
+    "full_entropy_std": 0.5235416874864728,
+    "legal_entropy_mean": 0.35243934332380755,
+    "legal_entropy_std": 0.4982273772776888,
+    "legal_coverage_mean": 0.661333345440897,
+    "legal_coverage_std": 0.32210719919082226,
+    "top1_prob_mean": 0.7610821279959055,
+    "top1_prob_std": 0.323457753033864,
+    "top3_prob_mean": 0.8615679646172794,
+    "top3_prob_std": 0.28835204864345265
+  },
+  "iter3": {
+    "iteration": 3,
+    "full_entropy_mean": 0.4563337617379384,
+    "full_entropy_std": 0.38497594158186493,
+    "legal_entropy_mean": 0.314160401092504,
+    "legal_entropy_std": 0.3640256110480493,
+    "legal_coverage_mean": 0.665046296862174,
+    "legal_coverage_std": 0.309836562571344,
+    "top1_prob_mean": 0.786152728338493,
+    "top1_prob_std": 0.24455632489841103,
+    "top3_prob_mean": 0.8837885367393028,
+    "top3_prob_std": 0.24026327700711275
+  },
+  "hypothesis_iter3_lower_entropy": {
+    "iter0_entropy": 2.008976878261994,
+    "iter3_entropy": 0.314160401092504,
+    "held": true
+  }
+}

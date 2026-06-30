@@ -30,9 +30,14 @@ def _override_arch(config_dict):
         "value_fc_size": "VALUE_FC_SIZE",
         "moves_left_fc_size": "MOVES_LEFT_FC_SIZE",
     }
+    _FALLBACK_DEFAULTS = {
+        "moves_left_fc_size": 64,
+    }
     for config_key, global_name in mapping.items():
         if config_key in config_dict:
             setattr(beta_chess, global_name, int(config_dict[config_key]))
+        elif config_key in _FALLBACK_DEFAULTS:
+            setattr(beta_chess, global_name, int(_FALLBACK_DEFAULTS[config_key]))
     return saved
 
 

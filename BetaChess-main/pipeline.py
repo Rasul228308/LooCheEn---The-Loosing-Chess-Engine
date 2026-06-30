@@ -103,7 +103,7 @@ def load_settings():
     print(f"PROMOTION_SCORE: {PROMOTION_SCORE}")
     print(f"SPRT_ENABLED: {SPRT_ENABLED}")
     if SPRT_ENABLED:
-        print(f"SPRT: min_games={SPRT_MIN_GAMES} α={SPRT_ALPHA} β={SPRT_BETA} elo1={SPRT_ELO1}")
+        print(f"SPRT: min_games={SPRT_MIN_GAMES} alpha={SPRT_ALPHA} beta={SPRT_BETA} elo1={SPRT_ELO1}")
 
 
 DEVICE = get_device()
@@ -178,6 +178,19 @@ def run_MCTS(iteration):
     data_dir = f"./datasets/iter{iteration}/"
     os.makedirs(data_dir, exist_ok=True)
 
+    sentinel_files = [
+        os.path.join(data_dir, f"_mcts_worker_{cpu}_done")
+        for cpu in range(NUM_PROCESSES_MCTS)
+    ]
+    if all(os.path.exists(sf) for sf in sentinel_files):
+        npz_files = _iter_shard_files(data_dir)
+        if len(npz_files) >= NUM_PROCESSES_MCTS:
+            print(f"All {NUM_PROCESSES_MCTS} MCTS workers already completed for iteration {iteration}; "
+                  f"reusing {len(npz_files)} existing dataset files")
+            return
+        else:
+            print(f"Sentinels found but only {len(npz_files)} npz files; regenerating")
+
     processes = []
     for worker_id in range(NUM_PROCESSES_MCTS):
         process = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration))
@@ -198,7 +211,7 @@ def run_net_training(iteration):
 
     data_path = f"./datasets/iter{iteration}/"
     if not os.path.exists(data_path):
-        print(f"MCTS skipped for iteration {iteration} — no self-play data, relying on external data")
+        print(f"MCTS skipped for iteration {iteration} -- no self-play data, relying on external data")
 
     datasets = []
     t_load = time.time()
@@ -219,7 +232,7 @@ def run_net_training(iteration):
     print(f"Loaded {len(datasets)} positions in {load_sec:.2f}s ({len(datasets)/max(1e-6,load_sec):.0f} pos/s)")
 
     if len(datasets) == 0:
-        print(f"No self-play data found for iteration {iteration} — relying on external data only")
+        print(f"No self-play data found for iteration {iteration} -- relying on external data only")
     else:
         datasets = np.array(datasets, dtype=object)
 
@@ -425,26 +438,30 @@ if __name__ == "__main__":
         iter0_dir = "./datasets/iter0/"
         legacy_dir = "./datasets/legacy_selfplay/"
 
-        if os.path.isdir(iter0_dir):
-            shutil.rmtree(iter0_dir)
-            print("Cleared stale datasets/iter0/")
-
-        if os.path.isdir(legacy_dir) and _iter_shard_files(legacy_dir):
-            print("Copying legacy self-play games to iter0...")
-            shutil.copytree(legacy_dir, iter0_dir)
-            print(f"Copied {legacy_dir} -> {iter0_dir}\n")
+        existing_data = _iter_shard_files(iter0_dir) if os.path.isdir(iter0_dir) else []
+        if existing_data:
+            print(f"Found {len(existing_data)} existing dataset files in {iter0_dir}; reusing")
         else:
-            print("Auto-generating legacy self-play for iter0...")
-            mp.set_start_method("spawn", force=True)
-            if not run_legacy_generation():
-                print("ERROR: Legacy game generation failed. Aborting.")
-                sys.exit(1)
+            if os.path.isdir(iter0_dir):
+                shutil.rmtree(iter0_dir)
+                print("Cleared stale datasets/iter0/")
+
             if os.path.isdir(legacy_dir) and _iter_shard_files(legacy_dir):
+                print("Copying legacy self-play games to iter0...")
                 shutil.copytree(legacy_dir, iter0_dir)
                 print(f"Copied {legacy_dir} -> {iter0_dir}\n")
             else:
-                print("ERROR: Legacy generation completed but no files found. Aborting.")
-                sys.exit(1)
+                print("Auto-generating legacy self-play for iter0...")
+                mp.set_start_method("spawn", force=True)
+                if not run_legacy_generation():
+                    print("ERROR: Legacy game generation failed. Aborting.")
+                    sys.exit(1)
+                if os.path.isdir(legacy_dir) and _iter_shard_files(legacy_dir):
+                    shutil.copytree(legacy_dir, iter0_dir)
+                    print(f"Copied {legacy_dir} -> {iter0_dir}\n")
+                else:
+                    print("ERROR: Legacy generation completed but no files found. Aborting.")
+                    sys.exit(1)
 
     try:
         for iteration in range(start_iteration, NUM_ITERATIONS):

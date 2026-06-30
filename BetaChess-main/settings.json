@@ -54,7 +54,7 @@
     "gradient_accumulation_steps": 1,
     "use_amsgrad": false,
     "save_loss_plot": true,
-    "max_train_positions_auto": false,
+    "max_train_positions_auto": true,
     "max_current_iteration_positions": 0,
     "max_replay_positions": 0,
     "max_train_positions": 0
@@ -89,9 +89,10 @@
       "lichess": 0.30
     },
     "curriculum_enabled": true,
+    "lichess_exhausted_floor": 0.02,
     "curriculum_phases": [
       {"start_iter": 0,  "end_iter": 11,  "max_lichess": 0.30, "lichess_decay_per_iter": 0.03, "max_legacy": 0.0, "max_book": 0.0, "max_solved": 0.0},
-      {"start_iter": 11, "end_iter": 41, "max_lichess": 0.0,  "max_legacy": 0.0, "max_book": 0.0, "max_solved": 0.0}
+      {"start_iter": 11, "end_iter": 41, "max_lichess": 0.05, "max_legacy": 0.0, "max_book": 0.0, "max_solved": 0.0}
     ]
   },
   "evaluation": {

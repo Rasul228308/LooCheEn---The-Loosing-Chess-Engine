@@ -944,3 +944,8 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None):
 
     path = save_as_npz(all_games, cpu, iteration, output_dir=output_dir)
     print(f"Saved {len(all_games)} games to {path}")
+
+    folder = output_dir if output_dir is not None else f"./datasets/iter{iteration}/"
+    sentinel_path = os.path.join(folder, f"_mcts_worker_{cpu}_done")
+    with open(sentinel_path, "w") as sf:
+        sf.write(f"{len(all_games)} games\n")

@@ -1,0 +1,30 @@
+{
+  "iteration": 0,
+  "inference_time_seconds": 0.0065009999088943005,
+  "inference_time_ms_per_board": 0.2031562471529469,
+  "policy_shape": [
+    32,
+    4672
+  ],
+  "value_shape": [
+    32,
+    3
+  ],
+  "moves_left_shape": [
+    32,
+    1
+  ],
+  "policy_sum_min": 0.9999998807907104,
+  "policy_sum_max": 1.0,
+  "policy_has_nan": false,
+  "policy_has_inf": false,
+  "value_has_nan": false,
+  "value_has_inf": false,
+  "moves_left_min": 0.4930533170700073,
+  "moves_left_max": 0.49657347798347473,
+  "moves_left_has_nan": false,
+  "moves_left_has_inf": false,
+  "q_min": -0.03627464175224304,
+  "q_max": -0.03260388970375061,
+  "q_mean": -0.034509241580963135
+}

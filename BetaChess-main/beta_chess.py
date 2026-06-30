@@ -76,6 +76,7 @@ AUGMENT_SYMMETRY = False
 CURRICULUM_ENABLED = False
 CURRICULUM_PHASES = []
 CHECKPOINT_INTERVAL_EPOCHS = 0
+LICHESS_EXHAUSTED_FLOOR = 0.02
 
 _settings_loaded = False
 
@@ -92,6 +93,7 @@ def load_settings():
     global GRADIENT_ACCUMULATION_STEPS, SAVE_LOSS_PLOT, PROFILE_RESOURCES, USE_AMSGRAD
     global DEVICE_SETTING, _DEVICE
     global MAX_TRAIN_POSITIONS_AUTO, CHECKPOINT_PREFIX
+    global LICHESS_EXHAUSTED_FLOOR
     global _settings_loaded
 
     if _settings_loaded:
@@ -189,6 +191,7 @@ def load_settings():
 
     CURRICULUM_ENABLED = bool(data_settings.get("curriculum_enabled", CURRICULUM_ENABLED))
     CURRICULUM_PHASES = data_settings.get("curriculum_phases", CURRICULUM_PHASES)
+    LICHESS_EXHAUSTED_FLOOR = float(data_settings.get("lichess_exhausted_floor", LICHESS_EXHAUSTED_FLOOR))
 
     CHECKPOINT_INTERVAL_EPOCHS = int(settings.get("checkpoint_interval_epochs", CHECKPOINT_INTERVAL_EPOCHS))
     CHECKPOINT_PREFIX = f"current_net_b{NUM_RESIDUAL_BLOCKS}c{CONV_CHANNELS}"
@@ -239,6 +242,7 @@ def get_model_config():
         "se_channels": SE_CHANNELS,
         "policy_channels": POLICY_CHANNELS,
         "value_fc_size": VALUE_FC_SIZE,
+        "moves_left_fc_size": MOVES_LEFT_FC_SIZE,
         "value_head": "wdl",
         "policy_head": "conv_8x8x73",
     }
@@ -840,6 +844,43 @@ def _load_training_shard(path, fallback_source):
         return _coerce_dataset_rows(raw_rows)
 
 
+def _load_lichess_shard_state():
+    if not HUMAN_DATA_DIR or not os.path.isdir(HUMAN_DATA_DIR):
+        return None
+    state_path = os.path.join(HUMAN_DATA_DIR, "_shard_state.json")
+    if os.path.exists(state_path):
+        try:
+            with open(state_path, "r") as f:
+                return json.load(f)
+        except (json.JSONDecodeError, KeyError):
+            print(f"[ShardState] corrupt state file at {state_path}, reinitializing")
+            os.remove(state_path)
+    files = _iter_shard_files(HUMAN_DATA_DIR)
+    if not files:
+        return None
+    total = len(files)
+    order = list(range(total))
+    random.shuffle(order)
+    state = {
+        "total_shards": total,
+        "consumed_shards": 0,
+        "shard_order": order,
+        "fully_consumed": False,
+    }
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    with open(state_path, "w") as f:
+        json.dump(state, f)
+    return state
+
+
+def _save_lichess_shard_state(state):
+    if not HUMAN_DATA_DIR:
+        return
+    state_path = os.path.join(HUMAN_DATA_DIR, "_shard_state.json")
+    with open(state_path, "w") as f:
+        json.dump(state, f)
+
+
 def load_external_training_rows():
     source_dirs = [
         ("lichess", HUMAN_DATA_DIR),
@@ -849,26 +890,59 @@ def load_external_training_rows():
     ]
     loaded_rows = []
     loaded_files = 0
+    lichess_exhausted = False
 
     for source, folder in source_dirs:
         files = _iter_shard_files(folder)
         if not files:
             continue
-        print(f"loading {len(files)} {source} shard files from {folder}")
 
+        if source == "lichess":
+            state = _load_lichess_shard_state()
+            if state is None:
+                continue
+            total = state["total_shards"]
+            order = state["shard_order"]
+            consumed = state["consumed_shards"]
+            window_size = max(1, min(8, total))
+            if consumed >= total:
+                state["fully_consumed"] = True
+            window_start = consumed % total
+            window_end = min(window_start + window_size, total)
+            selected_indices = order[window_start:window_end]
+            selected_files = [files[i] for i in selected_indices]
+            state["consumed_shards"] += len(selected_indices)
+            if state["consumed_shards"] >= total and not state["fully_consumed"]:
+                state["fully_consumed"] = True
+            _save_lichess_shard_state(state)
+            lichess_exhausted = state["fully_consumed"]
+            print(f"loading {len(selected_files)}/{total} {source} shard files from {folder} (rotation window)")
+            for path in selected_files:
+                try:
+                    shard_rows = _load_training_shard(path, source)
+                    loaded_rows.extend(shard_rows)
+                    loaded_files += 1
+                    loaded_rows = _cap_rows(loaded_rows, MAX_EXTERNAL_POSITIONS)
+                    gc.collect()
+                except Exception as exc:
+                    print(f"Error loading external shard {path}: {exc}")
+            continue
+
+        print(f"loading {len(files)} {source} shard files from {folder}")
         for path in files:
             try:
                 shard_rows = _load_training_shard(path, source)
                 loaded_rows.extend(shard_rows)
                 loaded_files += 1
                 loaded_rows = _cap_rows(loaded_rows, MAX_EXTERNAL_POSITIONS)
+                gc.collect()
             except Exception as exc:
                 print(f"Error loading external shard {path}: {exc}")
 
     print(f"loaded {loaded_files} external shard files")
     loaded_rows = _cap_rows(loaded_rows, MAX_EXTERNAL_POSITIONS)
     describe_rows(loaded_rows, "external training data")
-    return loaded_rows
+    return loaded_rows, lichess_exhausted
 
 
 def apply_source_fraction_limits(rows, fraction_limits=None):
@@ -888,18 +962,16 @@ def apply_source_fraction_limits(rows, fraction_limits=None):
 
         while kept:
             total = len(kept)
-            source_rows = [row for row in kept if str(row[6]) == source]
+            source_indices = [i for i, row in enumerate(kept) if str(row[6]) == source]
             max_source_rows = int(limit * total)
-            if len(source_rows) <= max_source_rows:
+            if len(source_indices) <= max_source_rows:
                 break
 
-            keep_source = set(
-                id(row) for row in random.sample(source_rows, max_source_rows)
-            )
+            keep_set = set(random.sample(source_indices, max_source_rows))
             kept = [
                 row
-                for row in kept
-                if str(row[6]) != source or id(row) in keep_source
+                for i, row in enumerate(kept)
+                if str(row[6]) != source or i in keep_set
             ]
 
     return kept
@@ -911,7 +983,7 @@ def _cap_rows(rows, limit):
     return random.sample(rows, limit)
 
 
-def get_curriculum_fraction_limits(iteration):
+def get_curriculum_fraction_limits(iteration, lichess_exhausted=False):
     if not CURRICULUM_ENABLED or not CURRICULUM_PHASES:
         return SOURCE_FRACTION_LIMITS
 
@@ -929,6 +1001,9 @@ def get_curriculum_fraction_limits(iteration):
             if "lichess_decay_per_iter" in phase:
                 decay = float(phase["lichess_decay_per_iter"])
                 limits["lichess"] = max(0.0, limits["lichess"] - decay * (iteration - start))
+            if lichess_exhausted and limits["lichess"] > LICHESS_EXHAUSTED_FLOOR:
+                limits["lichess"] = LICHESS_EXHAUSTED_FLOOR
+                print(f"[Curriculum] iter {iteration}: lichess exhausted, floor={LICHESS_EXHAUSTED_FLOOR}")
             print(f"[Curriculum] iter {iteration} phase {start}-{end}: limits={limits}")
             return limits
 
@@ -1053,7 +1128,7 @@ def detect_optimal_dataset_sizes():
         avail_mb = psutil.virtual_memory().available / (1024**2)
     except ImportError:
         return 150000, 50000, 50000
-    max_positions = int((avail_mb * 1024**2) * 0.25 / (40 * 1024))
+    max_positions = int((avail_mb * 1024**2) * 0.45 / (40 * 1024))
     max_positions = max(10000, min(max_positions, 500000))
     replay = int(max_positions * 0.33)
     external = int(max_positions * 0.33)
@@ -1103,6 +1178,15 @@ def _load_crash_checkpoint(net, optimizer, scheduler, scaler, iteration):
         return None
     try:
         state = torch.load(path, map_location=DEVICE)
+        saved_config = state.get("model_config")
+        if saved_config is not None:
+            current_config = get_model_config()
+            if saved_config != current_config:
+                print(f"[Crash] Skip stale resume checkpoint — model config changed:\n"
+                      f"  saved:   {saved_config}\n"
+                      f"  current: {current_config}")
+                os.remove(path)
+                return None
         net.load_state_dict(state["model_state_dict"])
         optimizer.load_state_dict(state["optimizer_state_dict"])
         scheduler.load_state_dict(state["scheduler_state_dict"])
@@ -1165,12 +1249,14 @@ def train(net, dataset, iteration=0):
         rows.extend(previous_games.tolist())
         rows = _cap_rows(rows, MAX_TRAIN_POSITIONS)
 
-    external_rows = load_external_training_rows()
+    external_rows, lichess_exhausted = load_external_training_rows()
     if external_rows:
         rows.extend(external_rows)
-        curriculum_limits = get_curriculum_fraction_limits(iteration)
+        curriculum_limits = get_curriculum_fraction_limits(iteration, lichess_exhausted)
         rows = apply_source_fraction_limits(rows, fraction_limits=curriculum_limits)
         rows = _cap_rows(rows, MAX_TRAIN_POSITIONS)
+    if lichess_exhausted:
+        print(f"[Data] iteration {iteration}: all lichess shards consumed, cycling with floor={LICHESS_EXHAUSTED_FLOOR}")
 
     describe_rows(rows, "combined training data")
 
