@@ -78,6 +78,11 @@ CURRICULUM_PHASES = []
 CHECKPOINT_INTERVAL_EPOCHS = 0
 LICHESS_EXHAUSTED_FLOOR = 0.02
 _FORCE_NUM_WORKERS = None
+WATCHDOG_ENABLED = False
+WATCHDOG_GPU_MAX_TEMP = 80
+WATCHDOG_RAM_MAX_MB = 0
+WATCHDOG_CPU_MAX_USAGE = 95
+WATCHDOG_CONSECUTIVE_CHECKS = 2
 
 _settings_loaded = False
 
@@ -95,6 +100,8 @@ def load_settings():
     global DEVICE_SETTING, _DEVICE
     global MAX_TRAIN_POSITIONS_AUTO, CHECKPOINT_PREFIX
     global LICHESS_EXHAUSTED_FLOOR
+    global WATCHDOG_ENABLED, WATCHDOG_GPU_MAX_TEMP, WATCHDOG_RAM_MAX_MB
+    global WATCHDOG_CPU_MAX_USAGE, WATCHDOG_CONSECUTIVE_CHECKS
     global _settings_loaded
 
     if _settings_loaded:
@@ -194,6 +201,13 @@ def load_settings():
     CURRICULUM_PHASES = data_settings.get("curriculum_phases", CURRICULUM_PHASES)
     LICHESS_EXHAUSTED_FLOOR = float(data_settings.get("lichess_exhausted_floor", LICHESS_EXHAUSTED_FLOOR))
 
+    wd = data.get("watchdog", {})
+    WATCHDOG_ENABLED = bool(wd.get("enabled", False))
+    WATCHDOG_GPU_MAX_TEMP = int(wd.get("gpu_max_temp_c", 80))
+    WATCHDOG_RAM_MAX_MB = int(wd.get("ram_max_mb", 0))
+    WATCHDOG_CPU_MAX_USAGE = int(wd.get("cpu_max_usage_pct", 95))
+    WATCHDOG_CONSECUTIVE_CHECKS = int(wd.get("consecutive_checks", 2))
+
     CHECKPOINT_INTERVAL_EPOCHS = int(settings.get("checkpoint_interval_epochs", CHECKPOINT_INTERVAL_EPOCHS))
     CHECKPOINT_PREFIX = f"current_net_b{NUM_RESIDUAL_BLOCKS}c{CONV_CHANNELS}"
 
@@ -232,6 +246,15 @@ def load_settings():
     )
     print(f"SOURCE_FRACTION_LIMITS: {SOURCE_FRACTION_LIMITS}")
     print(f"SOURCE_WEIGHTS: {SOURCE_WEIGHTS}")
+    if WATCHDOG_ENABLED:
+        limits = []
+        if WATCHDOG_GPU_MAX_TEMP > 0:
+            limits.append(f"GPU>{WATCHDOG_GPU_MAX_TEMP}C")
+        if WATCHDOG_RAM_MAX_MB > 0:
+            limits.append(f"RAM>{WATCHDOG_RAM_MAX_MB}MB")
+        if WATCHDOG_CPU_MAX_USAGE < 100:
+            limits.append(f"CPU>{WATCHDOG_CPU_MAX_USAGE}%")
+        print(f"WATCHDOG: {' '.join(limits)} after {WATCHDOG_CONSECUTIVE_CHECKS} consecutive checks")
 
 
 def get_model_config():
@@ -1150,6 +1173,71 @@ def _log_memory_light(label):
         pass
 
 
+def _check_watchdog(consecutive_violations):
+    """Check GPU temp, RAM, CPU usage. Return (ok: bool, violations: int, msg: str)."""
+    if not WATCHDOG_ENABLED:
+        return True, 0, ""
+
+    violations = 0
+    msgs = []
+
+    if WATCHDOG_GPU_MAX_TEMP > 0 and torch.cuda.is_available():
+        try:
+            import subprocess
+            result = subprocess.run(
+                ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader"],
+                capture_output=True, text=True, timeout=5
+            )
+            temp = int(result.stdout.strip().split("\n")[0])
+            msgs.append(f"GPU={temp}C")
+            if temp > WATCHDOG_GPU_MAX_TEMP:
+                violations += 1
+                msgs[-1] = f"GPU={temp}C > {WATCHDOG_GPU_MAX_TEMP}C"
+        except Exception as e:
+            msgs.append(f"GPU=? (nvidia-smi failed: {e})")
+
+    if WATCHDOG_RAM_MAX_MB > 0:
+        try:
+            import psutil
+            rss_mb = psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024)
+            msgs.append(f"RAM={rss_mb:.0f}MB")
+            if rss_mb > WATCHDOG_RAM_MAX_MB:
+                violations += 1
+                msgs[-1] = f"RAM={rss_mb:.0f}MB > {WATCHDOG_RAM_MAX_MB}MB"
+        except ImportError:
+            msgs.append("RAM=? (psutil not available)")
+        except Exception as e:
+            msgs.append(f"RAM=? ({e})")
+
+    if WATCHDOG_CPU_MAX_USAGE < 100:
+        try:
+            import psutil
+            cpu_pct = psutil.cpu_percent(interval=0.5)
+            msgs.append(f"CPU={cpu_pct:.0f}%")
+            if cpu_pct > WATCHDOG_CPU_MAX_USAGE:
+                violations += 1
+                msgs[-1] = f"CPU={cpu_pct:.0f}% > {WATCHDOG_CPU_MAX_USAGE}%"
+        except ImportError:
+            msgs.append("CPU=? (psutil not available)")
+        except Exception as e:
+            msgs.append(f"CPU=? ({e})")
+
+    msg = "[WATCHDOG] " + " | ".join(msgs)
+
+    if violations > 0:
+        consecutive_violations += 1
+        if consecutive_violations >= WATCHDOG_CONSECUTIVE_CHECKS:
+            print(f"{msg} -- TRIGGERED ({consecutive_violations}/{WATCHDOG_CONSECUTIVE_CHECKS} consecutive)")
+            return False, consecutive_violations, msg
+        else:
+            print(f"{msg} -- warning ({consecutive_violations}/{WATCHDOG_CONSECUTIVE_CHECKS})")
+            return True, consecutive_violations, msg
+    else:
+        if consecutive_violations > 0:
+            print(f"{msg} -- recovered (violations cleared)")
+        return True, 0, msg
+
+
 def _estimate_dataset_memory(rows):
     """Estimate total memory footprint of a list of training rows."""
     if not rows:
@@ -1457,6 +1545,7 @@ def train(net, dataset, iteration=0):
         best_checkpoint_path = f"model_data/{CHECKPOINT_PREFIX}_iter{iteration + 1}.pth.tar"
         saved_best = False
         counter = 0
+        watchdog_violations = 0
         train_losses = []
         val_losses = []
         train_policy_losses = []
@@ -1682,7 +1771,19 @@ def train(net, dataset, iteration=0):
                     train_policy_losses, train_value_losses, train_moves_left_losses,
                     val_policy_losses, val_value_losses, val_moves_left_losses,
                 )
-    
+
+            ok, watchdog_violations, wd_msg = _check_watchdog(watchdog_violations)
+            if not ok:
+                print(f"[WATCHDOG] Shutting down gracefully -- {wd_msg}")
+                _save_crash_checkpoint(
+                    net, optimizer, scheduler, epoch + 1, best_val_loss, counter,
+                    ema_val, train_losses, val_losses, saved_best, scaler, iteration,
+                    train_policy_losses, train_value_losses, train_moves_left_losses,
+                    val_policy_losses, val_value_losses, val_moves_left_losses,
+                )
+                print("[WATCHDOG] Checkpoint saved. Resume later with: python pipeline.py")
+                raise SystemExit(0)
+
         if PROFILE_RESOURCES:
             _log_memory("Train complete")
     
