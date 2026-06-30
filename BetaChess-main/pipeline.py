@@ -78,6 +78,9 @@ SF_MAX_DEPTH = 18
 SF_DEPTH_STEP = 3
 SF_DEPTH_PENALTY = 0.85
 
+SF_ENGINE_THREADS = 2
+SF_ENGINE_HASH_MB = 64
+
 ENDGAME_VALIDATION_ENABLED = False
 SOLVED_VAL_DIR = "datasets/solved_val"
 ENDGAME_REGRESSION_THRESHOLD = 0.05
@@ -149,6 +152,7 @@ def load_stockfish_settings():
     global SF_OUTPUT_DIR, SF_POSITIONS_PER_SHARD, SF_GAME_LIMIT
     global SF_TOTAL_TARGET, SF_LICHESS_EQUIV, SF_INITIAL, SF_DECAY, SF_MIN
     global SF_MAX_DEPTH, SF_DEPTH_STEP, SF_DEPTH_PENALTY
+    global SF_ENGINE_THREADS, SF_ENGINE_HASH_MB
 
     with open("settings.json") as f:
         sf = json.load(f).get("stockfish_generation", {})
@@ -168,11 +172,14 @@ def load_stockfish_settings():
     SF_MAX_DEPTH = int(sf.get("max_depth", SF_MAX_DEPTH))
     SF_DEPTH_STEP = int(sf.get("depth_ramp_step", SF_DEPTH_STEP))
     SF_DEPTH_PENALTY = float(sf.get("depth_penalty_factor", SF_DEPTH_PENALTY))
+    SF_ENGINE_THREADS = int(sf.get("engine_threads", SF_ENGINE_THREADS))
+    SF_ENGINE_HASH_MB = int(sf.get("engine_hash_mb", SF_ENGINE_HASH_MB))
 
     if SF_ENABLED:
         print(f"Stockfish generation: enabled, engine={SF_ENGINE_PATH}, depth={SF_DEPTH}->{SF_MAX_DEPTH} (step={SF_DEPTH_STEP}, penalty={SF_DEPTH_PENALTY:.2f})")
         print(f"  Games: initial={SF_INITIAL}, decay={SF_DECAY:.3f}/iter, min={SF_MIN}")
         print(f"  Target total/iter: {SF_TOTAL_TARGET} (SF + lichess_equiv={SF_LICHESS_EQUIV} + MCTS)")
+        print(f"  Engine: threads={SF_ENGINE_THREADS}, hash={SF_ENGINE_HASH_MB}MB")
     else:
         print("Stockfish generation: disabled")
 
@@ -414,6 +421,8 @@ def run_stockfish_generation(iteration, total_games):
             "positions_per_shard": SF_POSITIONS_PER_SHARD,
             "start_shard_idx": shard_offset,
             "iteration": iteration,
+            "engine_threads": SF_ENGINE_THREADS,
+            "engine_hash_mb": SF_ENGINE_HASH_MB,
         })
         shard_offset += shards_per_worker
 
@@ -423,7 +432,7 @@ def run_stockfish_generation(iteration, total_games):
 
     print(f"#############################")
     print(f"# Stockfish gen iter {iteration}: {total_games} games "
-          f"({len(worker_args_list)} workers, depth={depth}) #")
+          f"({len(worker_args_list)} workers, depth={depth}, threads={SF_ENGINE_THREADS}, hash={SF_ENGINE_HASH_MB}MB) #")
     print(f"#############################")
 
     processes = []
@@ -649,7 +658,7 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
         sf0 = max(SF_MIN, int(SF_INITIAL * (SF_DECAY ** start_iteration)))
         mcts0 = _compute_mcts_games(start_iteration, sf0)
         print(f"\n  Stockfish pipeline:  enabled")
-        print(f"    Engine:          {SF_ENGINE_PATH}  depth={SF_DEPTH}->{SF_MAX_DEPTH} (step={SF_DEPTH_STEP}, penalty={SF_DEPTH_PENALTY:.2f})")
+        print(f"    Engine:          {SF_ENGINE_PATH}  depth={SF_DEPTH}->{SF_MAX_DEPTH}  threads={SF_ENGINE_THREADS}  hash={SF_ENGINE_HASH_MB}MB")
         print(f"    Games/iter:      {SF_TOTAL_TARGET} total = SF({sf0}) + lichess_equiv({SF_LICHESS_EQUIV}) + MCTS({mcts0})")
         print(f"    Decay:           {SF_INITIAL} * {SF_DECAY:.3f}^iter, floor={SF_MIN}")
     else:

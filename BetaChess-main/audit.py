@@ -142,6 +142,8 @@ _TYPE_CHECKS = {
     "stockfish_generation.max_depth":       (int,   1,      30),
     "stockfish_generation.depth_ramp_step": (int,   1,      30),
     "stockfish_generation.depth_penalty_factor": (float, 0.0, 1.0),
+    "stockfish_generation.engine_threads":  (int,   1,      32),
+    "stockfish_generation.engine_hash_mb":  (int,   1,      8192),
     "stockfish_generation.num_workers":(int,   1,      16),
     "stockfish_generation.initial_games": (int, 0,     100000),
     "stockfish_generation.decay_per_iteration": (float, 0.0, 1.0),

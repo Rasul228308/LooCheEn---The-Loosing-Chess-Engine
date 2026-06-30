@@ -191,13 +191,15 @@
     "num_reads": 256
   },
   "stockfish_generation": {
-    "_comment": "Per-iteration Fairy-Stockfish game generation integrated into pipeline. Games decay exponentially, floor is non-zero to maintain expert regularization signal. MCTS self-play fills the gap to reach total_games_target per iteration. Depth ramps 12->18 by step 3 (depth+=1 every 3 iters). Game count gets depth_penalty_factor multiplier per depth level above 12 to keep compute manageable.",
+    "_comment": "Per-iteration Fairy-Stockfish game generation integrated into pipeline. Games decay exponentially, floor is non-zero to maintain expert regularization signal. MCTS self-play fills the gap to reach total_games_target per iteration. Depth ramps 12->18 by step 3 (depth+=1 every 3 iters). Game count gets depth_penalty_factor multiplier per depth level above 12 to keep compute manageable. engine_threads (2) and engine_hash_mb (64) control CPU parallelism and TT size per worker.",
     "enabled": true,
     "engine_path": "engines/fairy-stockfish.exe",
     "depth": 12,
     "max_depth": 18,
     "depth_ramp_step": 3,
     "depth_penalty_factor": 0.85,
+    "engine_threads": 2,
+    "engine_hash_mb": 64,
     "num_workers": 4,
     "output_dir": "datasets/stockfish",
     "positions_per_shard": 1000,

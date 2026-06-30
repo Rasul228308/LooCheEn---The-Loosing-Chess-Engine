@@ -113,7 +113,14 @@ def worker_generate(args):
         send_command(proc, "isready")
         read_until(proc, "readyok", timeout=15)
 
-        print(f"[Worker {worker_id}] Engine ready, depth={depth}, games={num_games}")
+        engine_threads = args.get("engine_threads", 1)
+        engine_hash_mb = args.get("engine_hash_mb", 16)
+        send_command(proc, f"setoption name Threads value {engine_threads}")
+        send_command(proc, f"setoption name Hash value {engine_hash_mb}")
+        send_command(proc, "isready")
+        read_until(proc, "readyok", timeout=15)
+
+        print(f"[Worker {worker_id}] Engine ready, depth={depth}, threads={engine_threads}, hash={engine_hash_mb}MB, games={num_games}")
 
         all_rows = []
         total_positions = 0
