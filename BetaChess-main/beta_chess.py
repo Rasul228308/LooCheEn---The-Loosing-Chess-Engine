@@ -569,11 +569,11 @@ def wdl_to_q(value_output):
 
 def get_q_loss_weight(iteration):
     if iteration <= 3:
-        return 0.1
+        return min(0.1, Q_LOSS_WEIGHT)
     elif iteration <= 8:
-        return 0.25
+        return min(0.25, Q_LOSS_WEIGHT)
     elif iteration <= 15:
-        return 0.4
+        return min(0.4, Q_LOSS_WEIGHT)
     else:
         return Q_LOSS_WEIGHT
 

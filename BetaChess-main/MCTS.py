@@ -40,6 +40,10 @@ VIRTUAL_LOSS = 1.0
 EVAL_TEMPERATURE = 0.0
 INFERENCE_BACKEND = "pytorch"
 
+SP_VALUE_WEIGHT_INITIAL = 0.30
+SP_VALUE_WEIGHT_RAMP = 0.02
+SP_VALUE_WEIGHT_MAX = 1.00
+
 ONNX_SESSION = None
 _eval_cache = None
 
@@ -54,6 +58,7 @@ def load_settings():
     global DIRICHLET_ALPHA, DIRICHLET_EPSILON, DIRICHLET_ALPHA_DECAY, SELF_PLAY_TEMPERATURE
     global TEMPERATURE_MOVES, ADD_ROOT_NOISE, SEARCH_MODE
     global VIRTUAL_LOSS, EVAL_TEMPERATURE, INFERENCE_BACKEND
+    global SP_VALUE_WEIGHT_INITIAL, SP_VALUE_WEIGHT_RAMP, SP_VALUE_WEIGHT_MAX
     global ONNX_SESSION, PROFILE_RESOURCES, _settings_loaded
 
     if _settings_loaded:
@@ -92,6 +97,9 @@ def load_settings():
     VIRTUAL_LOSS = float(settings.get("virtual_loss", VIRTUAL_LOSS))
     EVAL_TEMPERATURE = float(settings.get("eval_temperature", EVAL_TEMPERATURE))
     INFERENCE_BACKEND = str(settings.get("inference_backend", INFERENCE_BACKEND))
+    SP_VALUE_WEIGHT_INITIAL = float(settings.get("selfplay_value_weight_initial", SP_VALUE_WEIGHT_INITIAL))
+    SP_VALUE_WEIGHT_RAMP = float(settings.get("selfplay_value_weight_ramp_per_iter", SP_VALUE_WEIGHT_RAMP))
+    SP_VALUE_WEIGHT_MAX = float(settings.get("selfplay_value_weight_max", SP_VALUE_WEIGHT_MAX))
 
     print("Loaded MCTS settings")
     print(f"NUM_GAMES: {NUM_GAMES}")
@@ -865,6 +873,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None):
     global DIRICHLET_ALPHA
     saved_alpha = DIRICHLET_ALPHA
     DIRICHLET_ALPHA = DIRICHLET_ALPHA * (DIRICHLET_ALPHA_DECAY ** max(0, iteration))
+    sp_value_weight = min(SP_VALUE_WEIGHT_MAX, SP_VALUE_WEIGHT_INITIAL + SP_VALUE_WEIGHT_RAMP * max(0, iteration))
 
     n_games = num_games if num_games is not None else NUM_GAMES
     for game_idx in range(n_games):
@@ -935,7 +944,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None):
                 "q_value": q_value,
                 "source": "selfplay",
                 "policy_weight": 1.0,
-                "value_weight": 1.0,
+                "value_weight": sp_value_weight,
                 "moves_left": moves_left,
             })
 

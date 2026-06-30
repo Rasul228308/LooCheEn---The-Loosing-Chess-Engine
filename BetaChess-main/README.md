@@ -204,8 +204,10 @@ python -m unittest discover -s tests -v
 | `training.weight_decay` | 0.01 | AdamW decoupled weight decay |
 | `training.gradient_accumulation_steps` | 4 | Batches per optimizer step |
 | `training.use_amsgrad` | false | AMSGrad variant (better stability, more memory) |
-| `training.q_loss_weight` | 0.5 | Blend Q (search value) vs Z (game outcome) |
-| `training.moves_left_loss_weight` | 0.1 | Weight for moves-left head |
+| `training.q_loss_weight` | 0.25 | Blend Q (search value) vs Z (game outcome); capped in get_q_loss_weight() |
+| `training.policy_loss_weight` | 1.5 | Policy head weight (generalizes well, higher influence) |
+| `training.value_loss_weight` | 0.5 | Value head weight (reduced to prevent overfitting to source-specific evaluations) |
+| `training.moves_left_loss_weight` | 0.2 | Weight for moves-left head |
 | `training.max_train_positions_auto` | true | Auto-scale from available RAM |
 | `training.warmup_epochs` | 5 | Linear LR warmup duration |
 | `training.patience` | 32 | Early stopping (EMA-smoothed) |
@@ -286,6 +288,33 @@ Each Stockfish worker writes a sentinel file (`_sf_worker_{w}_iter{N}_done`) on 
 ### Curriculum
 
 Expert data fractions in training also decay across iterations with non-zero floors (Phase 3: 3% Stockfish, 2% Lichess), controlled via `data.curriculum_phases` in settings.json. Per-batch quotas are set to expert-majority (15% selfplay, 35% Lichess, 50% Stockfish) to ensure expert moves dominate each gradient step. Lichess shard window is expanded to 80/iter (RAM-aware, auto-shrinks on low memory) providing genuine 20% position share in each iteration's dataset.
+
+---
+
+## Loss Weight Design
+
+### Why policy:value = 3:1
+
+The policy head learns move distributions that generalize across sources (a good move is a good move whether Stockfish, a human, or self-play chose it). The value head learns position evaluations that are source-dependent — Stockfish depth-12 evaluates positions differently than a weak model's MCTS search. With equal weights (1:1), the optimizer wasted half its gradient budget memorizing source-specific evaluations that fail on the validation set.
+
+**Solution**: `policy_loss_weight=1.5`, `value_loss_weight=0.5` (3:1 ratio). The model prioritizes learning *what to play* while still learning *how good positions are* — just with less pressure to precisely match noisy value targets.
+
+### Self-Play Value Trust Ramp
+
+Self-play value targets come from the model's own MCTS search. A weak early model produces noisy Q-values. As the model improves, its evaluations become more trustworthy. The self-play `value_weight` ramps linearly:
+
+| Iter | Self-play vw | Rationale |
+|------|-------------|-----------|
+| 0-5 | 0.30 → 0.40 | Model is weak, expert data (SF+LC) dominates |
+| 10 | 0.50 | Model improving, but SF still strong |
+| 20 | 0.70 | Model is solid, SF decayed significantly |
+| 35+ | 1.00 | Model is strong, expert data at floor — full self-trust |
+
+Config in `settings.json` → `mcts`: `selfplay_value_weight_initial=0.30`, `selfplay_value_weight_ramp_per_iter=0.02`, `selfplay_value_weight_max=1.0`.
+
+### Q-Loss Cap
+
+`q_loss_weight=0.25` caps the Q contribution to the value target at 25% (down from 50%). Early-iteration Q values from a weak model are unreliable; the schedule now tops out at 0.25 instead of 0.50, keeping the value target grounded in game outcomes (Z) rather than noisy search values (Q).
 
 ---
 
