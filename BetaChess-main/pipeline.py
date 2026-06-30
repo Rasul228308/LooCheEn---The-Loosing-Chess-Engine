@@ -35,6 +35,7 @@ from evaluation import (
 )
 from MCTS import MCTS_self_play
 from generate_legacy_games import run_legacy_generation, get_legacy_model_info
+from generate_stockfish_data import worker_generate as _sf_worker_generate
 
 NUM_PROCESSES_MCTS = 4
 NUM_ITERATIONS = 20
@@ -59,6 +60,19 @@ _settings_loaded = False
 
 _FORCE_NUM_WORKERS = None
 _NO_TRAIN = False
+
+SF_ENABLED = False
+SF_ENGINE_PATH = "engines/fairy-stockfish.exe"
+SF_DEPTH = 8
+SF_NUM_WORKERS = 4
+SF_OUTPUT_DIR = "datasets/stockfish"
+SF_POSITIONS_PER_SHARD = 1000
+SF_GAME_LIMIT = 160
+SF_TOTAL_TARGET = 8000
+SF_LICHESS_EQUIV = 200
+SF_INITIAL = 4000
+SF_DECAY = 0.88
+SF_MIN = 50
 
 
 def load_settings():
@@ -111,6 +125,37 @@ def load_settings():
     if SPRT_ENABLED:
         print(f"SPRT: min_games={SPRT_MIN_GAMES} alpha={SPRT_ALPHA} beta={SPRT_BETA} elo1={SPRT_ELO1}")
 
+    load_stockfish_settings()
+
+
+def load_stockfish_settings():
+    global SF_ENABLED, SF_ENGINE_PATH, SF_DEPTH, SF_NUM_WORKERS
+    global SF_OUTPUT_DIR, SF_POSITIONS_PER_SHARD, SF_GAME_LIMIT
+    global SF_TOTAL_TARGET, SF_LICHESS_EQUIV, SF_INITIAL, SF_DECAY, SF_MIN
+
+    with open("settings.json") as f:
+        sf = json.load(f).get("stockfish_generation", {})
+
+    SF_ENABLED = bool(sf.get("enabled", SF_ENABLED))
+    SF_ENGINE_PATH = str(sf.get("engine_path", SF_ENGINE_PATH))
+    SF_DEPTH = int(sf.get("depth", SF_DEPTH))
+    SF_NUM_WORKERS = int(sf.get("num_workers", SF_NUM_WORKERS))
+    SF_OUTPUT_DIR = str(sf.get("output_dir", SF_OUTPUT_DIR))
+    SF_POSITIONS_PER_SHARD = int(sf.get("positions_per_shard", SF_POSITIONS_PER_SHARD))
+    SF_GAME_LIMIT = int(sf.get("game_limit", SF_GAME_LIMIT))
+    SF_TOTAL_TARGET = int(sf.get("total_games_target", SF_TOTAL_TARGET))
+    SF_LICHESS_EQUIV = int(sf.get("lichess_equiv_per_iter", SF_LICHESS_EQUIV))
+    SF_INITIAL = int(sf.get("initial_games", SF_INITIAL))
+    SF_DECAY = float(sf.get("decay_per_iteration", SF_DECAY))
+    SF_MIN = int(sf.get("min_games", SF_MIN))
+
+    if SF_ENABLED:
+        print(f"Stockfish generation: enabled, engine={SF_ENGINE_PATH}, depth={SF_DEPTH}")
+        print(f"  Games: initial={SF_INITIAL}, decay={SF_DECAY:.3f}/iter, min={SF_MIN}")
+        print(f"  Target total/iter: {SF_TOTAL_TARGET} (SF + lichess_equiv={SF_LICHESS_EQUIV} + MCTS)")
+    else:
+        print("Stockfish generation: disabled")
+
 
 DEVICE = get_device()
 
@@ -159,7 +204,7 @@ def ensure_checkpoint(iteration):
     )
 
 
-def run_MCTS(iteration):
+def run_MCTS(iteration, override_games=None):
     mp.set_start_method("spawn", force=True)
     torch.set_num_threads(2)
     try:
@@ -168,6 +213,12 @@ def run_MCTS(iteration):
         pass
     current_net_filename = ensure_checkpoint(iteration)
     net = ChessNet()
+
+    if override_games is not None:
+        mcts_per_worker = max(1, override_games // NUM_PROCESSES_MCTS)
+        print(f"MCTS game override: {override_games} total -> {mcts_per_worker} per worker")
+    else:
+        mcts_per_worker = None
 
     print("#############################")
     print(f"# MCTS using {DEVICE} #")
@@ -199,7 +250,10 @@ def run_MCTS(iteration):
 
     processes = []
     for worker_id in range(NUM_PROCESSES_MCTS):
-        process = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration))
+        if mcts_per_worker is not None:
+            process = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration), kwargs={"num_games": mcts_per_worker})
+        else:
+            process = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration))
         process.start()
         processes.append(process)
 
@@ -213,6 +267,94 @@ def run_MCTS(iteration):
         torch.cuda.empty_cache()
 
     print(f"MCTS iteration {iteration} completed")
+
+
+def _compute_stockfish_games(iteration):
+    if not SF_ENABLED:
+        return 0
+    return max(SF_MIN, int(SF_INITIAL * (SF_DECAY ** iteration)))
+
+
+def _compute_mcts_games(iteration, sf_games):
+    mcts = SF_TOTAL_TARGET - sf_games - SF_LICHESS_EQUIV
+    return max(100, int(mcts))
+
+
+def run_stockfish_generation(iteration, total_games):
+    mp.set_start_method("spawn", force=True)
+    os.makedirs(SF_OUTPUT_DIR, exist_ok=True)
+
+    sentinel_files = [
+        os.path.join(SF_OUTPUT_DIR, f"_sf_worker_{w}_iter{iteration}_done")
+        for w in range(SF_NUM_WORKERS)
+    ]
+
+    all_done = all(os.path.exists(sf) for sf in sentinel_files)
+    if all_done:
+        existing_shards = _iter_shard_files(SF_OUTPUT_DIR)
+        sf_shards = [s for s in existing_shards if f"iter{iteration}" in s or "depth" in s]
+        print(f"All {SF_NUM_WORKERS} Stockfish workers already completed for iteration {iteration}; "
+              f"reusing {len(sf_shards)} existing shard files")
+        return
+
+    if not os.path.exists(SF_ENGINE_PATH):
+        raise RuntimeError(
+            f"Stockfish engine not found: {SF_ENGINE_PATH}\n"
+            "Download Fairy-Stockfish from https://github.com/ianfab/Fairy-Stockfish/releases"
+        )
+
+    games_per_worker = total_games // SF_NUM_WORKERS
+    remainder = total_games % SF_NUM_WORKERS
+    shards_per_worker = (games_per_worker * SF_GAME_LIMIT // SF_POSITIONS_PER_SHARD) + 2
+
+    worker_args_list = []
+    shard_offset = 0
+    for w in range(SF_NUM_WORKERS):
+        if os.path.exists(sentinel_files[w]):
+            print(f"Stockfish worker {w} already done for iter {iteration}, skipping")
+            shard_offset += shards_per_worker
+            continue
+        g = games_per_worker + (1 if w < remainder else 0)
+        if g == 0:
+            continue
+        worker_args_list.append({
+            "worker_id": w,
+            "engine_path": SF_ENGINE_PATH,
+            "depth": SF_DEPTH,
+            "num_games": g,
+            "game_limit": SF_GAME_LIMIT,
+            "output_dir": SF_OUTPUT_DIR,
+            "positions_per_shard": SF_POSITIONS_PER_SHARD,
+            "start_shard_idx": shard_offset,
+            "iteration": iteration,
+        })
+        shard_offset += shards_per_worker
+
+    if not worker_args_list:
+        print(f"All Stockfish workers already completed for iter {iteration}")
+        return
+
+    print(f"#############################")
+    print(f"# Stockfish gen iter {iteration}: {total_games} games "
+          f"({len(worker_args_list)} workers, depth={SF_DEPTH}) #")
+    print(f"#############################")
+
+    processes = []
+    for args in worker_args_list:
+        p = mp.Process(target=_sf_worker_generate, args=(args,))
+        p.start()
+        processes.append(p)
+
+    for p in processes:
+        p.join()
+        if p.exitcode != 0:
+            raise RuntimeError(f"Stockfish worker exited with code {p.exitcode}")
+
+    _gc_module.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    print(f"Stockfish generation iteration {iteration} completed")
 
 
 def run_net_training(iteration):
@@ -381,6 +523,16 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
     print(f"  Checkpoint dir:  model_data/{beta_chess.CHECKPOINT_PREFIX}_*")
     print(f"  Device:          {_gpu_info()}")
 
+    if SF_ENABLED:
+        sf0 = max(SF_MIN, int(SF_INITIAL * (SF_DECAY ** start_iteration)))
+        mcts0 = _compute_mcts_games(start_iteration, sf0)
+        print(f"\n  Stockfish pipeline:  enabled")
+        print(f"    Engine:          {SF_ENGINE_PATH}  depth={SF_DEPTH}")
+        print(f"    Games/iter:      {SF_TOTAL_TARGET} total = SF({sf0}) + lichess_equiv({SF_LICHESS_EQUIV}) + MCTS({mcts0})")
+        print(f"    Decay:           {SF_INITIAL} * {SF_DECAY:.3f}^iter, floor={SF_MIN}")
+    else:
+        print(f"\n  Stockfish pipeline:  disabled")
+
     if legacy_info and legacy_info.get("exists") and not skip_legacy:
         li = legacy_info
         print(f"\n  Legacy self-play model (iter0 only):")
@@ -395,10 +547,18 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
     if start_iteration == 0 and SKIP_MCTS_UNTIL > 0 and not skip_legacy:
         print(f"\n  Iteration 0 data plan:")
         print(f"    o 70% legacy self-play (generated by iter3 small model above)")
-        print(f"    o 30% lichess human games (decaying -3%/iter, reaching 0% at iter10)")
+        print(f"    o 30% lichess human games (curriculum controlled)")
+        print(f"    o Stockfish games: {_compute_stockfish_games(0)} (if enabled)")
         print(f"    o MCTS self-play starts at iteration {SKIP_MCTS_UNTIL}")
     elif start_iteration == 0:
-        print(f"\n  Iteration 0:  MCTS self-play + lichess (curriculum decay)")
+        print(f"\n  Iteration 0:  MCTS self-play + lichess (curriculum decay) "
+              f"+ SF({_compute_stockfish_games(0)})")
+    else:
+        sf_n = _compute_stockfish_games(start_iteration)
+        mcts_n = _compute_mcts_games(start_iteration, sf_n)
+        print(f"\n  Iteration {start_iteration} data plan:")
+        print(f"    o Stockfish: {sf_n} games  |  MCTS: {mcts_n} games  |  Lichess equiv: {SF_LICHESS_EQUIV}")
+        print(f"    o Total target: {SF_TOTAL_TARGET} games/iter")
 
     print("=" * 70)
     print()
@@ -592,10 +752,19 @@ Examples:
             print(f"{'=' * 70}\n")
 
             try:
+                sf_games = _compute_stockfish_games(iteration)
+                if sf_games > 0:
+                    print(f"Stockfish plan: {sf_games} games (of {SF_TOTAL_TARGET} target)")
+                    run_stockfish_generation(iteration, sf_games)
+                else:
+                    print(f"Stockfish: skipped (sf_games={sf_games})")
+
                 if iteration < SKIP_MCTS_UNTIL:
                     print(f"Skipping self-play MCTS (iteration {iteration} < SKIP_MCTS_UNTIL={SKIP_MCTS_UNTIL})")
                 else:
-                    run_MCTS(iteration)
+                    mcts_games = _compute_mcts_games(iteration, sf_games)
+                    print(f"MCTS plan: {mcts_games} games (target {SF_TOTAL_TARGET} - {sf_games} sf - {SF_LICHESS_EQUIV} lichess_equiv)")
+                    run_MCTS(iteration, override_games=mcts_games)
                 if not _NO_TRAIN:
                     run_net_training(iteration)
                 else:

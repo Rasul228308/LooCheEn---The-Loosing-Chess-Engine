@@ -853,7 +853,7 @@ def save_as_npz(all_games, cpu, iteration, source="selfplay", output_dir=None):
     return path
 
 
-def MCTS_self_play(chessnet, cpu, iteration, output_dir=None):
+def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None):
     load_settings()
 
     white_wins = 0
@@ -866,7 +866,8 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None):
     saved_alpha = DIRICHLET_ALPHA
     DIRICHLET_ALPHA = DIRICHLET_ALPHA * (DIRICHLET_ALPHA_DECAY ** max(0, iteration))
 
-    for game_idx in range(NUM_GAMES):
+    n_games = num_games if num_games is not None else NUM_GAMES
+    for game_idx in range(n_games):
         current_board, used_book = book_starts.sample_book_board(iteration)
         if used_book:
             print(f"Book start: game {game_idx} from {current_board.fen()}")
@@ -901,7 +902,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None):
             game_moves += 1
             if total_moves % 100 == 1:
                 print(
-                    f"[CPU {cpu}] Game {game_idx + 1}/{NUM_GAMES} | "
+                    f"[CPU {cpu}] Game {game_idx + 1}/{n_games} | "
                     f"Move {current_board.fullmove_number} | "
                     f"W:{white_wins} D:{draws} B:{black_wins} | "
                     f"Played: {decoded_move.uci()}"
@@ -916,7 +917,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None):
             draws += 1
 
         print(
-            f"[CPU {cpu}] Game {game_idx + 1}/{NUM_GAMES} done: "
+            f"[CPU {cpu}] Game {game_idx + 1}/{n_games} done: "
             f"{game_moves} moves | "
             f"W:{white_wins} D:{draws} B:{black_wins}"
         )

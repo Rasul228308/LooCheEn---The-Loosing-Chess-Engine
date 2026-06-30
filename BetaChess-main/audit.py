@@ -129,6 +129,13 @@ _TYPE_CHECKS = {
     "evaluation.enabled":              (bool,),
     "evaluation.sprt_alpha":           (float, 0.001,  0.5),
     "evaluation.sprt_beta":            (float, 0.001,  0.5),
+    "stockfish_generation.enabled":    (bool,),
+    "stockfish_generation.depth":      (int,   1,      20),
+    "stockfish_generation.num_workers":(int,   1,      16),
+    "stockfish_generation.initial_games": (int, 0,     100000),
+    "stockfish_generation.decay_per_iteration": (float, 0.0, 1.0),
+    "stockfish_generation.min_games":  (int,   0,      10000),
+    "stockfish_generation.total_games_target": (int, 100, 100000),
 }
 
 _SETTINGS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
@@ -278,6 +285,7 @@ def _audit_settings():
         ("book_data_dir",    "book data"),
         ("solved_data_dir",  "solved data"),
         ("legacy_data_dir",  "legacy data"),
+        ("stockfish_data_dir", "stockfish data"),
     ]:
         try:
             dir_path = data.get("data", {}).get(dir_key, "")
@@ -292,6 +300,24 @@ def _audit_settings():
                 warnings.append(msg)
             else:
                 print(f"  PASS [{dir_key}] {full_path} exists")
+
+    # ---- stockfish engine path check ----
+    try:
+        sf_cfg = data.get("stockfish_generation", {})
+        sf_enabled = sf_cfg.get("enabled", False)
+        if sf_enabled:
+            engine_path = sf_cfg.get("engine_path", "")
+            if engine_path:
+                base_dir = os.path.dirname(_SETTINGS_PATH)
+                full_engine = os.path.join(base_dir, engine_path) if not os.path.isabs(engine_path) else engine_path
+                if not os.path.exists(full_engine):
+                    msg = f"Stockfish engine not found: {full_engine}"
+                    print(f"  WARN {msg}")
+                    warnings.append(msg)
+                else:
+                    print(f"  PASS [stockfish_generation.engine_path] {full_engine} exists")
+    except Exception as e:
+        print(f"  WARN stockfish_generation engine check: {e}")
 
     ok = fail_count == 0
     print(f"  Settings: {pass_count} checked, {fail_count} failed, {len(warnings)} warnings")

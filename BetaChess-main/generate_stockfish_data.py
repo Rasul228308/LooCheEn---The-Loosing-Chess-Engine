@@ -84,6 +84,7 @@ def worker_generate(args):
     """
     Per-worker function. Launches one Fairy-Stockfish instance,
     plays num_games self-play games, returns collected position data.
+    Writes a sentinel file on completion for crash-resume support.
     """
     worker_id = args["worker_id"]
     engine_path = args["engine_path"]
@@ -93,6 +94,7 @@ def worker_generate(args):
     output_dir = args["output_dir"]
     positions_per_shard = args["positions_per_shard"]
     start_shard_idx = args["start_shard_idx"]
+    iteration = args.get("iteration", None)
 
     proc = subprocess.Popen(
         [engine_path],
@@ -220,6 +222,12 @@ def worker_generate(args):
               f"W={game_results.get('1-0', 0)} "
               f"B={game_results.get('0-1', 0)} "
               f"D={game_results.get('1/2-1/2', 0)}")
+
+        if iteration is not None:
+            sentinel_path = os.path.join(output_dir, f"_sf_worker_{worker_id}_iter{iteration}_done")
+            with open(sentinel_path, "w") as sf:
+                sf.write(f"{num_games} games, {total_positions} positions\n")
+            print(f"[Worker {worker_id}] Wrote sentinel: {sentinel_path}")
 
         return {
             "total_positions": total_positions,

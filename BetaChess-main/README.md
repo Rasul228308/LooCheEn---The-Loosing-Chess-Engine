@@ -78,6 +78,7 @@ GPU-accelerated when available, gracefully falls back to CPU. Designed to conver
 |---------|--------|
 | Self-play → consolidated NPZ (not pickle) | ✅ |
 | Lichess Antichess PGN import with filtering | ✅ |
+| **Stockfish pipeline integration** (auto-generated per iteration, crash-resume) | ✅ |
 | Book-start self-play with decay | ✅ |
 | Solved endgame shard generation (K+PvK) | ✅ |
 | Auto-checkpoint cleanup (keep last 3) | ✅ |
@@ -137,10 +138,14 @@ pip install psutil              # optional: RAM/CPU resource monitoring
 python -c "from beta_chess import create_beta_net; create_beta_net()"
 
 # Run full training pipeline (CPU or GPU, auto-detected)
+# Stockfish games are auto-generated per iteration if stockfish_generation.enabled = true
 python pipeline.py
 
 # Run with torch.compile (experimental)
 python pipeline.py --compile-model --compile-mode reduce-overhead
+
+# Run pre-flight audit only (dry-run, no training)
+python pipeline.py --dry-run
 
 # Run model-vs-model evaluation
 python arena.py
@@ -153,6 +158,9 @@ python create_book_starts.py my_openings.pgn --max-plies 8 --output-dir datasets
 
 # Import Lichess Antichess games for training
 python human_import.py lichess_antichess.pgn.zst --min-rating 2200 --output-dir datasets/human_antichess
+
+# Generate Stockfish games standalone (optional — pipeline does this automatically)
+python generate_stockfish_data.py --engine-path engines/fairy-stockfish.exe --depth 8 --num-games 4000
 
 # Benchmark
 python benchmark.py --positions 32 --inference-repeats 8 --reads 128 --searches 8 --profile-mcts
@@ -209,6 +217,63 @@ python -m unittest discover -s tests -v
 | `data.book_data_dir` | `datasets/book` | Book position shards |
 | `data.solved_data_dir` | `datasets/solved` | Solved endgame shards |
 | `data.per_batch_source_quotas` | false | Enforce source mix per batch |
+
+---
+
+## Stockfish Pipeline Integration
+
+### Rationale
+
+Starting a neural network from scratch with self-play alone means the model must first learn Antichess fundamentals through trial and error — a slow and noisy process. By feeding it **Fairy-Stockfish at depth 8** (engine search, provably correct tactics) and **Lichess human games** (real strategic reasoning) heavily in early iterations, we **jump-start the value function** with correct evaluations.
+
+However, expert data has **diminishing returns**: once the model surpasses Stockfish-depth-8 play, more Stockfish games provide no new information. The expert fraction decays exponentially, but never hits zero — a small constant drip acts as a regularization signal preventing the model from drifting into self-play pathologies.
+
+### How It Works
+
+```
+Total games per iteration = 8000 (fixed, prevents NN overfitting)
+
+8000 = stockfish_games(iter) + lichess_equiv + mcts_games(iter)
+       ^^^^^^^^^^^^^^^^^^^^   ^^^^^^^^^^^^   ^^^^^^^^^^^^^^^^^
+       Exponential decay      Rotating win   Fills the gap
+       4000*0.88^iter → 50    ~200 equiv     Derived: 8000 - sf - lichess
+```
+
+As Stockfish decays (iterations progress), MCTS self-play automatically ramps up to maintain the 8k total. The model transitions from "learning from experts" to "learning from itself" naturally.
+
+### Configuration
+
+`settings.json` → `stockfish_generation`:
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | true | Enable per-iteration Stockfish generation |
+| `engine_path` | `engines/fairy-stockfish.exe` | Path to Fairy-Stockfish binary |
+| `depth` | 8 | Search depth per move (5=solid, 8=strong, 12=expert) |
+| `num_workers` | 4 | Parallel UCI engine instances |
+| `initial_games` | 4000 | Games at iteration 0 |
+| `decay_per_iteration` | 0.88 | Per-iteration multiplier (exponential decay) |
+| `min_games` | 50 | Non-zero floor (regularization signal) |
+| `total_games_target` | 8000 | Total games per iteration (SF + Lichess + MCTS) |
+| `lichess_equiv_per_iter` | 200 | Estimated game-equivalents from Lichess rotating window |
+
+### Schedule Example
+
+| Iter | SF Games | MCTS Games | Lichess (equiv) | Total |
+|------|----------|------------|-----------------|-------|
+| 1 | 3520 | 4280 | 200 | 8000 |
+| 5 | 2110 | 5690 | 200 | 8000 |
+| 10 | 1114 | 6686 | 200 | 8000 |
+| 20 | 310 | 7490 | 200 | 8000 |
+| 35+ | 50 | 7750 | 200 | 8000 |
+
+### Crash-Resume
+
+Each Stockfish worker writes a sentinel file (`_sf_worker_{w}_iter{N}_done`) on completion. If the pipeline crashes mid-generation, completed workers are skipped on resume — only incomplete workers regenerate. Same pattern as MCTS self-play sentinels.
+
+### Curriculum
+
+Expert data fractions in training also decay across iterations with non-zero floors (Phase 3: 3% Stockfish, 2% Lichess), controlled via `data.curriculum_phases` in settings.json. Per-batch quotas are shifted to favor expert data (20% selfplay, 35% Lichess, 45% Stockfish) to ensure expert moves are well-represented in each gradient step.
 
 ---
 
