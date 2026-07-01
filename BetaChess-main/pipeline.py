@@ -533,6 +533,7 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
         print("#############################")
         print("# Endgame validation gate   #")
         print("#############################")
+        ensure_solved_val_data()
         cand_acc, n = evaluate_endgame_accuracy(candidate_path, SOLVED_VAL_DIR, ENDGAME_VAL_SAMPLE_SIZE)
         base_acc, _ = evaluate_endgame_accuracy(baseline_path, SOLVED_VAL_DIR, ENDGAME_VAL_SAMPLE_SIZE)
 
@@ -835,9 +836,6 @@ Examples:
 
     # Refresh cached device reference — may have changed via settings or CLI
     DEVICE = get_device()
-
-    # Auto-generate solved endgame validation data if missing (cached on disk)
-    ensure_solved_val_data()
 
     ensure_checkpoint(0)
 
