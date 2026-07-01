@@ -326,8 +326,13 @@ def ensure_solved_val_data():
         print(f"Found {len(shards)} existing solved validation shards in {SOLVED_VAL_DIR}")
         return
     print(f"No solved validation data found in {SOLVED_VAL_DIR}; auto-generating...")
-    from create_solved_shards import generate_all_val_data
-    generate_all_val_data(output_dir=SOLVED_VAL_DIR)
+    try:
+        from create_solved_shards import generate_all_val_data
+        generate_all_val_data(output_dir=SOLVED_VAL_DIR)
+    except Exception as e:
+        print(f"WARNING: Failed to auto-generate solved validation data: {e}")
+        print(f"Endgame validation will be skipped. Generate manually with:")
+        print(f"  python create_solved_shards.py --output-dir {SOLVED_VAL_DIR}")
 
 
 def evaluate_endgame_accuracy(model_path, solved_val_dir, sample_size):
@@ -827,6 +832,12 @@ Examples:
         else:
             beta_chess._DEVICE = _torch.device(args.device)
         print(f"[CLI] Override: device={args.device}")
+
+    # Refresh cached device reference — may have changed via settings or CLI
+    DEVICE = get_device()
+
+    # Auto-generate solved endgame validation data if missing (cached on disk)
+    ensure_solved_val_data()
 
     ensure_checkpoint(0)
 

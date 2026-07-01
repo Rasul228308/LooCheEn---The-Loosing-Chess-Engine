@@ -59,16 +59,19 @@ BOOK_DATA_DIR = "datasets/book"
 SOLVED_DATA_DIR = "datasets/solved"
 LEGACY_DATA_DIR = "datasets/legacy_model"
 STOCKFISH_DATA_DIR = "datasets/stockfish"
+OPENING_BOOK_DATA_DIR = "datasets/opening_book"
 SOURCE_FRACTION_LIMITS = {
     "lichess": 0.2,
     "book": 0.1,
     "solved": 0.1,
+    "opening_book": 0.05,
 }
 SOURCE_WEIGHTS = {
     "selfplay": (1.0, 1.0, 1.0),
     "solved": (1.0, 1.0, 0.0),
     "book": (0.2, 0.0, 0.0),
     "lichess": (0.15, 0.0, 0.0),
+    "opening_book": (0.0, 0.8, 0.0),
     "stockfish": (0.5, 0.5, 0.0),
     "unknown": (1.0, 1.0, 0.0),
 }
@@ -96,7 +99,7 @@ def load_settings():
     global LEARNING_RATE, LR_STEP_SIZE, LR_GAMMA, NUM_EPOCHS, CONV_CHANNELS
     global SE_CHANNELS, POLICY_CHANNELS, VALUE_FC_SIZE, POLICY_LOSS_WEIGHT
     global VALUE_LOSS_WEIGHT, Q_LOSS_WEIGHT, MAX_REPLAY_POSITIONS, MAX_TRAIN_POSITIONS
-    global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR, LEGACY_DATA_DIR, STOCKFISH_DATA_DIR
+    global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR, LEGACY_DATA_DIR, STOCKFISH_DATA_DIR, OPENING_BOOK_DATA_DIR
     global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS, AUGMENT_SYMMETRY
     global CURRICULUM_ENABLED, CURRICULUM_PHASES, CHECKPOINT_INTERVAL_EPOCHS
     global WEIGHT_DECAY, WARMUP_EPOCHS, GRAD_CLIP_NORM, MOVES_LEFT_LOSS_WEIGHT, MOVES_LEFT_FC_SIZE, LR_SCHEDULER
@@ -160,6 +163,7 @@ def load_settings():
     BOOK_DATA_DIR = str(data_settings.get("book_data_dir", BOOK_DATA_DIR))
     SOLVED_DATA_DIR = str(data_settings.get("solved_data_dir", SOLVED_DATA_DIR))
     LEGACY_DATA_DIR = str(data_settings.get("legacy_data_dir", LEGACY_DATA_DIR))
+    OPENING_BOOK_DATA_DIR = str(data_settings.get("opening_book_data_dir", OPENING_BOOK_DATA_DIR))
     STOCKFISH_DATA_DIR = str(data_settings.get("stockfish_data_dir", STOCKFISH_DATA_DIR))
     SOURCE_FRACTION_LIMITS = {
         "lichess": float(data_settings.get("max_lichess_fraction", 0.2)),
@@ -167,6 +171,7 @@ def load_settings():
         "solved": float(data_settings.get("max_solved_fraction", 0.1)),
         "stockfish": float(data_settings.get("max_stockfish_fraction", 0.5)),
         "legacy": float(data_settings.get("max_legacy_fraction", 0.3)),
+        "opening_book": float(data_settings.get("max_opening_book_fraction", 0.05)),
     }
     SOURCE_WEIGHTS = {
         "selfplay": (
@@ -198,6 +203,11 @@ def load_settings():
             float(data_settings.get("legacy_policy_weight", 0.5)),
             float(data_settings.get("legacy_value_weight", 0.3)),
             float(data_settings.get("legacy_moves_left_weight", 0.3)),
+        ),
+        "opening_book": (
+            float(data_settings.get("opening_book_policy_weight", 0.0)),
+            float(data_settings.get("opening_book_value_weight", 0.8)),
+            float(data_settings.get("opening_book_moves_left_weight", 0.0)),
         ),
         "unknown": (
             float(data_settings.get("unknown_policy_weight", 1.0)),
@@ -959,6 +969,7 @@ def load_external_training_rows():
         ("book", BOOK_DATA_DIR),
         ("solved", SOLVED_DATA_DIR),
         ("legacy", LEGACY_DATA_DIR),
+        ("opening_book", OPENING_BOOK_DATA_DIR),
     ]
     loaded_rows = []
     loaded_files = 0
@@ -1070,6 +1081,7 @@ def get_curriculum_fraction_limits(iteration, lichess_exhausted=False):
                 "solved": float(phase.get("max_solved", SOURCE_FRACTION_LIMITS.get("solved", 0.1))),
                 "stockfish": float(phase.get("max_stockfish", SOURCE_FRACTION_LIMITS.get("stockfish", 0.5))),
                 "legacy": float(phase.get("max_legacy", SOURCE_FRACTION_LIMITS.get("legacy", 0.3))),
+                "opening_book": float(phase.get("max_opening_book", SOURCE_FRACTION_LIMITS.get("opening_book", 0.05))),
             }
             if "lichess_decay_per_iter" in phase:
                 decay = float(phase["lichess_decay_per_iter"])
