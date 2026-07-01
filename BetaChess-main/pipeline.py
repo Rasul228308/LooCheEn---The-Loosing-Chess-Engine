@@ -277,10 +277,20 @@ def run_MCTS(iteration, override_games=None):
 
     processes = []
     for worker_id in range(NUM_PROCESSES_MCTS):
+        ckpt_path = os.path.join(data_dir, f"_mcts_worker_{worker_id}_iter{iteration}_ckpt.json")
+        resume_from = 0
+        if os.path.exists(ckpt_path):
+            try:
+                with open(ckpt_path, "r") as f:
+                    ckpt = json.load(f)
+                resume_from = int(ckpt.get("game_idx", 0))
+                print(f"MCTS worker {worker_id} resuming from game {resume_from}")
+            except Exception as ex:
+                print(f"MCTS worker {worker_id} corrupt checkpoint, restarting: {ex}")
         if mcts_per_worker is not None:
-            process = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration), kwargs={"num_games": mcts_per_worker})
+            process = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration), kwargs={"num_games": mcts_per_worker, "resume_from": resume_from})
         else:
-            process = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration))
+            process = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration), kwargs={"resume_from": resume_from})
         process.start()
         processes.append(process)
 
@@ -305,7 +315,16 @@ def _compute_stockfish_depth(iteration):
 def _compute_stockfish_games(iteration):
     if not SF_ENABLED:
         return 0
-    sf_games = max(SF_MIN, int(SF_INITIAL * (SF_DECAY ** iteration)))
+    phase_cfg = beta_chess.get_phase_sf_config(iteration)
+    has_override = "initial_games" in phase_cfg or "decay_rate" in phase_cfg
+    if has_override:
+        initial = phase_cfg.get("initial_games", SF_INITIAL)
+        decay = phase_cfg.get("decay_rate", SF_DECAY)
+        phase_start = phase_cfg.get("_phase_start", 0)
+        relative_iter = max(0, iteration - phase_start)
+        sf_games = max(SF_MIN, int(initial * (decay ** relative_iter)))
+    else:
+        sf_games = max(SF_MIN, int(SF_INITIAL * (SF_DECAY ** iteration)))
     depth = _compute_stockfish_depth(iteration)
     depth_levels = depth - SF_DEPTH
     if depth_levels > 0:
@@ -314,8 +333,28 @@ def _compute_stockfish_games(iteration):
 
 
 def _compute_mcts_games(iteration, sf_games):
-    mcts = SF_TOTAL_TARGET - sf_games - SF_LICHESS_EQUIV
+    phase_cfg = beta_chess.get_phase_sf_config(iteration)
+    lichess_equiv = phase_cfg.get("lichess_equiv", SF_LICHESS_EQUIV)
+    mcts = SF_TOTAL_TARGET - sf_games - lichess_equiv
     return max(100, int(mcts))
+
+
+def _apply_iteration_phase_config(iteration):
+    config = beta_chess.get_phase_config(iteration)
+    sw = config.get("source_weights")
+    if sw:
+        for src, vals in sw.items():
+            beta_chess.SOURCE_WEIGHTS[src] = vals
+        phase_range = f"{config.get('phase_start', '?')}-{config.get('phase_end', '?')}"
+        print(f"[Phase {phase_range}] Source weights: {dict((k, v) for k, v in beta_chess.SOURCE_WEIGHTS.items() if k in ('selfplay', 'lichess', 'stockfish'))}")
+    bq = config.get("batch_quotas")
+    if bq:
+        beta_chess.SOURCE_BATCH_QUOTAS = bq
+        print(f"[Phase {phase_range}] Batch quotas: {bq}")
+    ls = config.get("lichess_shards")
+    if ls is not None:
+        beta_chess.MAX_LICHESS_SHARDS_PER_ITER = int(ls)
+        print(f"[Phase {phase_range}] Lichess shards/iter: {ls}")
 
 
 def ensure_solved_val_data():
@@ -413,6 +452,20 @@ def run_stockfish_generation(iteration, total_games):
             print(f"Stockfish worker {w} already done for iter {iteration}, skipping")
             shard_offset += shards_per_worker
             continue
+
+        ckpt_path = os.path.join(SF_OUTPUT_DIR, f"_sf_worker_{w}_iter{iteration}_ckpt.json")
+        resume_from = 0
+        resume_shard_idx = shard_offset
+        if os.path.exists(ckpt_path):
+            try:
+                with open(ckpt_path, "r") as f:
+                    ckpt = json.load(f)
+                resume_from = int(ckpt.get("game_num", 0))
+                resume_shard_idx = int(ckpt.get("shard_idx", shard_offset))
+                print(f"Stockfish worker {w} resuming from game {resume_from} (shard {resume_shard_idx})")
+            except Exception as ex:
+                print(f"Stockfish worker {w} corrupt checkpoint, restarting: {ex}")
+
         g = games_per_worker + (1 if w < remainder else 0)
         if g == 0:
             continue
@@ -424,10 +477,11 @@ def run_stockfish_generation(iteration, total_games):
             "game_limit": SF_GAME_LIMIT,
             "output_dir": SF_OUTPUT_DIR,
             "positions_per_shard": SF_POSITIONS_PER_SHARD,
-            "start_shard_idx": shard_offset,
+            "start_shard_idx": resume_shard_idx,
             "iteration": iteration,
             "engine_threads": SF_ENGINE_THREADS,
             "engine_hash_mb": SF_ENGINE_HASH_MB,
+            "resume_from": resume_from,
         })
         shard_offset += shards_per_worker
 
@@ -900,6 +954,8 @@ Examples:
             print(f"{'=' * 70}\n")
 
             try:
+                _apply_iteration_phase_config(iteration)
+
                 sf_games = _compute_stockfish_games(iteration)
                 if sf_games > 0:
                     print(f"Stockfish plan: {sf_games} games at depth={_compute_stockfish_depth(iteration)} (of {SF_TOTAL_TARGET} target)")

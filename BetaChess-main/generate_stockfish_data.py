@@ -25,6 +25,7 @@ Multiple depth tiers (for curriculum learning):
 """
 
 import argparse
+import json
 import multiprocessing as mp
 import os
 import subprocess
@@ -96,6 +97,7 @@ def worker_generate(args):
     positions_per_shard = args["positions_per_shard"]
     start_shard_idx = args["start_shard_idx"]
     iteration = args.get("iteration", None)
+    resume_from = args.get("resume_from", 0)
 
     proc = subprocess.Popen(
         [engine_path],
@@ -129,6 +131,8 @@ def worker_generate(args):
         shard_idx = start_shard_idx
 
         for game_num in range(num_games):
+            if game_num < resume_from:
+                continue
             board = chess.variant.AntichessBoard()
             game_moves = []
             positions_in_game = []
@@ -218,6 +222,26 @@ def worker_generate(args):
                       f"B={game_results.get('0-1', 0)} "
                       f"D={game_results.get('1/2-1/2', 0)}")
 
+            if (game_num + 1) % 100 == 0 and (game_num + 1) > resume_from:
+                if all_rows:
+                    _write_shard(all_rows, output_dir, shard_idx,
+                                 source_tag=f"depth{depth}")
+                    print(f"[Worker {worker_id}] Wrote checkpoint shard {shard_idx} "
+                          f"({len(all_rows)} positions)")
+                    all_rows = []
+                    shard_idx += 1
+                if iteration is not None:
+                    ckpt_path = os.path.join(output_dir,
+                        f"_sf_worker_{worker_id}_iter{iteration}_ckpt.json")
+                    ckpt_data = {
+                        "game_num": game_num + 1,
+                        "shard_idx": shard_idx,
+                        "total_positions": total_positions,
+                        "game_results": dict(game_results),
+                    }
+                    with open(ckpt_path, "w") as cf:
+                        json.dump(ckpt_data, cf)
+
         if all_rows:
             _write_shard(all_rows, output_dir, shard_idx,
                          source_tag=f"depth{depth}")
@@ -236,6 +260,10 @@ def worker_generate(args):
             with open(sentinel_path, "w") as sf:
                 sf.write(f"{num_games} games, {total_positions} positions\n")
             print(f"[Worker {worker_id}] Wrote sentinel: {sentinel_path}")
+
+            ckpt_path = os.path.join(output_dir, f"_sf_worker_{worker_id}_iter{iteration}_ckpt.json")
+            if os.path.exists(ckpt_path):
+                os.remove(ckpt_path)
 
         return {
             "total_positions": total_positions,

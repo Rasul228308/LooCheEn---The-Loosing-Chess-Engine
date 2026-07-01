@@ -829,12 +829,14 @@ def select_action_by_temperature(board, policy, search_mode=None):
     return int(legal_moves[int(np.argmax(legal_probs))])
 
 
-def save_as_npz(all_games, cpu, iteration, source="selfplay", output_dir=None):
+def save_as_npz(all_games, cpu, iteration, source="selfplay", output_dir=None, suffix=""):
     folder = output_dir if output_dir is not None else f"./datasets/iter{iteration}/"
     os.makedirs(folder, exist_ok=True)
     rows = []
     for game_data in all_games:
         rows.extend(game_data)
+    if not rows:
+        return ""
     states = []
     policies = []
     values = []
@@ -846,7 +848,7 @@ def save_as_npz(all_games, cpu, iteration, source="selfplay", output_dir=None):
         values.append(float(row["value"]))
         q_values.append(float(row["q_value"]))
         moves_left_list.append(float(row.get("moves_left", float("nan"))))
-    path = os.path.join(folder, f"dataset_cpu{cpu}.npz")
+    path = os.path.join(folder, f"dataset_cpu{cpu}{suffix}.npz")
     np.savez_compressed(
         path,
         states=np.asarray(states, dtype=np.float32),
@@ -861,7 +863,7 @@ def save_as_npz(all_games, cpu, iteration, source="selfplay", output_dir=None):
     return path
 
 
-def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None):
+def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, resume_from=0):
     load_settings()
 
     white_wins = 0
@@ -876,7 +878,13 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None):
     sp_value_weight = min(SP_VALUE_WEIGHT_MAX, SP_VALUE_WEIGHT_INITIAL + SP_VALUE_WEIGHT_RAMP * max(0, iteration))
 
     n_games = num_games if num_games is not None else NUM_GAMES
+    folder = output_dir if output_dir is not None else f"./datasets/iter{iteration}/"
+    os.makedirs(folder, exist_ok=True)
+    ckpt_path = os.path.join(folder, f"_mcts_worker_{cpu}_iter{iteration}_ckpt.json")
+
     for game_idx in range(n_games):
+        if game_idx < resume_from:
+            continue
         current_board, used_book = book_starts.sample_book_board(iteration)
         if used_book:
             print(f"Book start: game {game_idx} from {current_board.fen()}")
@@ -950,12 +958,30 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None):
 
         all_games.append(dataset_with_values)
 
+        if (game_idx + 1) % 100 == 0 and (game_idx + 1) > resume_from:
+            partial_path = save_as_npz(all_games, cpu, iteration, output_dir=output_dir,
+                                       suffix=f"_partial_{game_idx + 1}")
+            print(f"[CPU {cpu}] Checkpoint saved: {len(all_games)} games to {partial_path}")
+            ckpt_data = {
+                "game_idx": game_idx + 1,
+                "white_wins": white_wins,
+                "black_wins": black_wins,
+                "draws": draws,
+                "total_moves": total_moves,
+            }
+            with open(ckpt_path, "w") as cf:
+                json.dump(ckpt_data, cf)
+            all_games = []
+
     DIRICHLET_ALPHA = saved_alpha
 
-    path = save_as_npz(all_games, cpu, iteration, output_dir=output_dir)
-    print(f"Saved {len(all_games)} games to {path}")
+    if all_games:
+        path = save_as_npz(all_games, cpu, iteration, output_dir=output_dir)
+        print(f"Saved {len(all_games)} games to {path}")
 
-    folder = output_dir if output_dir is not None else f"./datasets/iter{iteration}/"
     sentinel_path = os.path.join(folder, f"_mcts_worker_{cpu}_done")
     with open(sentinel_path, "w") as sf:
         sf.write(f"{len(all_games)} games\n")
+
+    if os.path.exists(ckpt_path):
+        os.remove(ckpt_path)

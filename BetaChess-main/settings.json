@@ -106,53 +106,103 @@
     "lichess_exhausted_floor": 0.02,
     "max_lichess_shards_per_iter": 80,
     "lichess_window_ram_aware": true,
-    "_comment_curriculum": "4-phase curriculum with non-zero expert floors: bootstrap (0-14) heavy expert data -> transition (15-34) mixed -> dominant (35-49) mostly self-play -> pure+ (50-60) self-play with small expert regularization drip",
+    "_comment_curriculum": "4-phase curriculum: Phase 0 (0-9) lichess hoarding 70% -> Phase 1 (10-14) transition, SF jumps to 4000 -> Phase 2 (15-34) self-play dominant -> Phase 3 (35-60) pure self-play with expert drip",
     "curriculum_phases": [
       {
-        "_comment": "Phase 0: BOOTSTRAP - max expert guidance, slow decay",
+        "_comment": "Phase 0: LICHESS HOARDING (0-9) - deplete 120k lichess pool fast, minimal self-play",
         "start_iter": 0,
-        "end_iter": 15,
-        "max_stockfish": 0.5,
-        "stockfish_decay_per_iter": 0.010,
-        "max_lichess": 0.4,
-        "lichess_decay_per_iter": 0.010,
+        "end_iter": 10,
+        "max_stockfish": 0.20,
+        "max_lichess": 0.70,
+        "lichess_decay_per_iter": 0.015,
         "max_legacy": 0.0,
         "max_book": 0.0,
-        "max_solved": 0.0
+        "max_solved": 0.0,
+        "source_weights": {
+          "selfplay": [0.2, 0.2, 1.0],
+          "lichess": [1.0, 1.0, 0.0],
+          "stockfish": [0.5, 0.5, 0.0]
+        },
+        "batch_quotas": {
+          "selfplay": 0.10,
+          "lichess": 0.65,
+          "stockfish": 0.25
+        },
+        "stockfish_initial_games": 1000,
+        "stockfish_decay_rate": 0.95,
+        "lichess_equiv": 500,
+        "lichess_shards_per_iter": 400
       },
       {
-        "_comment": "Phase 1: TRANSITION - shift toward self-play, slower decay",
+        "_comment": "Phase 1: TRANSITION (10-14) - lichess drops, stockfish jumps to 4000, self-play rises",
+        "start_iter": 10,
+        "end_iter": 15,
+        "max_stockfish": 0.35,
+        "max_lichess": 0.55,
+        "lichess_decay_per_iter": 0.05,
+        "max_legacy": 0.0,
+        "max_book": 0.0,
+        "max_solved": 0.0,
+        "source_weights": {
+          "selfplay": [0.5, 0.5, 1.0],
+          "lichess": [0.5, 0.5, 0.0],
+          "stockfish": [1.0, 1.0, 0.0]
+        },
+        "batch_quotas": {
+          "selfplay": 0.25,
+          "lichess": 0.35,
+          "stockfish": 0.40
+        },
+        "stockfish_initial_games": 4000,
+        "stockfish_decay_rate": 0.95,
+        "lichess_equiv": 2000,
+        "lichess_shards_per_iter": 200
+      },
+      {
+        "_comment": "Phase 2: SELF-PLAY DOMINANT (15-34) - model begins to stand on its own, expert data provides guidance",
         "start_iter": 15,
         "end_iter": 35,
-        "max_stockfish": 0.3,
-        "stockfish_decay_per_iter": 0.01,
-        "max_lichess": 0.2,
-        "lichess_decay_per_iter": 0.008,
+        "max_stockfish": 0.30,
+        "stockfish_decay_per_iter": 0.0075,
+        "max_lichess": 0.30,
+        "lichess_decay_per_iter": 0.011,
         "max_legacy": 0.0,
         "max_book": 0.0,
-        "max_solved": 0.0
+        "max_solved": 0.0,
+        "source_weights": {
+          "selfplay": [1.0, 1.0, 1.0],
+          "lichess": [0.3, 0.3, 0.0],
+          "stockfish": [0.5, 0.5, 0.0]
+        },
+        "batch_quotas": {
+          "selfplay": 0.50,
+          "lichess": 0.15,
+          "stockfish": 0.35
+        },
+        "lichess_shards_per_iter": 80
       },
       {
-        "_comment": "Phase 2: SELF-PLAY DOMINANT - model stands on its own, expert drip",
+        "_comment": "Phase 3: PURE+ (35-60) - self-play dominant with small non-zero expert floor for regularization",
         "start_iter": 35,
-        "end_iter": 50,
-        "max_stockfish": 0.1,
+        "end_iter": 61,
+        "max_stockfish": 0.15,
         "stockfish_decay_per_iter": 0.005,
         "max_lichess": 0.08,
-        "lichess_decay_per_iter": 0.0,
+        "lichess_decay_per_iter": 0.003,
         "max_legacy": 0.0,
         "max_book": 0.0,
-        "max_solved": 0.0
-      },
-      {
-        "_comment": "Phase 3: PURE+ - self-play dominant with small non-zero expert floor for regularization",
-        "start_iter": 50,
-        "end_iter": 61,
-        "max_stockfish": 0.03,
-        "max_lichess": 0.02,
-        "max_legacy": 0.0,
-        "max_book": 0.0,
-        "max_solved": 0.0
+        "max_solved": 0.0,
+        "source_weights": {
+          "selfplay": [1.0, 1.0, 1.0],
+          "lichess": [0.15, 0.15, 0.0],
+          "stockfish": [0.3, 0.3, 0.0]
+        },
+        "batch_quotas": {
+          "selfplay": 0.70,
+          "lichess": 0.10,
+          "stockfish": 0.20
+        },
+        "lichess_shards_per_iter": 80
       }
     ]
   },
