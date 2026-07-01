@@ -440,16 +440,24 @@ def run_stockfish_generation(iteration, total_games):
           f"({len(worker_args_list)} workers, depth={depth}, threads={SF_ENGINE_THREADS}, hash={SF_ENGINE_HASH_MB}MB) #")
     print(f"#############################")
 
-    processes = []
-    for args in worker_args_list:
-        p = mp.Process(target=_sf_worker_generate, args=(args,))
-        p.start()
-        processes.append(p)
+    _prev_cuda_visible = os.environ.get("CUDA_VISIBLE_DEVICES", "__not_set__")
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    try:
+        processes = []
+        for args in worker_args_list:
+            p = mp.Process(target=_sf_worker_generate, args=(args,))
+            p.start()
+            processes.append(p)
 
-    for p in processes:
-        p.join()
-        if p.exitcode != 0:
-            raise RuntimeError(f"Stockfish worker exited with code {p.exitcode}")
+        for p in processes:
+            p.join()
+            if p.exitcode != 0:
+                raise RuntimeError(f"Stockfish worker exited with code {p.exitcode}")
+    finally:
+        if _prev_cuda_visible == "__not_set__":
+            del os.environ["CUDA_VISIBLE_DEVICES"]
+        else:
+            os.environ["CUDA_VISIBLE_DEVICES"] = _prev_cuda_visible
 
     _gc_module.collect()
     if torch.cuda.is_available():

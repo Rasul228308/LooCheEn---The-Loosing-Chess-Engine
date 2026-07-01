@@ -86,6 +86,7 @@ def worker_generate(args):
     plays num_games self-play games, returns collected position data.
     Writes a sentinel file on completion for crash-resume support.
     """
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
     worker_id = args["worker_id"]
     engine_path = args["engine_path"]
     depth = args["depth"]
@@ -100,7 +101,7 @@ def worker_generate(args):
         [engine_path],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         text=True,
         bufsize=1,
     )
@@ -210,7 +211,7 @@ def worker_generate(args):
                       f"({len(shard_rows)} positions)")
                 shard_idx += 1
 
-            if (game_num + 1) % 100 == 0:
+            if (game_num + 1) % 10 == 0:
                 print(f"[Worker {worker_id}] {game_num + 1}/{num_games} games, "
                       f"{total_positions} positions, results: "
                       f"W={game_results.get('1-0', 0)} "
