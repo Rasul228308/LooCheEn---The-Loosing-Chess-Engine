@@ -121,12 +121,50 @@ Scale up by editing `settings.json → training`. The torso (ResBlocks) dominate
 
 ---
 
-## Installation
+## Setup & Installation
+
+### Prerequisites
+
+- Python 3.10+
+- Git
+- [Fairy-Stockfish](https://github.com/fairy-stockfish/Fairy-Stockfish/releases) binary for Antichess variant support (place in `engines/fairy-stockfish.exe`)
+
+### Quick Setup (Recommended)
+
+```bash
+# 1. Clone and enter the repo
+git clone <repo-url> && cd BetaChess-main
+
+# 2. Create a virtual environment
+python -m venv .venv
+
+# 3. Activate it
+#    Windows:
+.venv\Scripts\Activate.ps1
+#    Linux/macOS:
+source .venv/bin/activate
+
+# 4. Install the project + all dev tools in one shot
+pip install -e ".[dev]"
+
+# 5. Install pre-commit hooks (auto-runs lint/format on every commit)
+pre-commit install
+```
+
+This installs everything in one command — core dependencies (PyTorch, NumPy, python-chess, etc.) plus all development tools (ruff, mypy, pytest, pylint, black, bandit, pre-commit).
+
+### Manual Installation (Alternative)
 
 ```bash
 pip install -r requirements.txt
 pip install onnxruntime       # optional: ONNX inference backend
 pip install psutil              # optional: RAM/CPU resource monitoring
+```
+
+### Optional Extras
+
+```bash
+pip install -e ".[dev,onnx,profiling]"   # everything: dev tools + ONNX + profilers
 ```
 
 ---
@@ -166,8 +204,142 @@ python generate_stockfish_data.py --engine-path engines/fairy-stockfish.exe --de
 python benchmark.py --positions 32 --inference-repeats 8 --reads 128 --searches 8 --profile-mcts
 
 # Run tests
-python -m unittest discover -s tests -v
+python -m pytest tests/ -v
 ```
+
+---
+
+## Development Tools & Code Quality
+
+The project uses a multi-layered toolchain for code hygiene — some tools block commits, others show advisory warnings, and others run in CI/CD.
+
+### Toolchain Overview
+
+| Tool | Layer | Blocks Commit? | Purpose |
+|------|-------|---------------|---------|
+| **ruff** | pre-commit (blocking) + VS Code (on-save) | Yes | Lint + auto-fix + format (replaces flake8, isort, black, pyupgrade) |
+| **mypy** | pre-commit (advisory) + VS Code (inline) | No | Static type checking (errors shown, commit always proceeds) |
+| **pylint** | pre-commit (advisory) + VS Code (inline) | No | Deep code quality analysis — complexity, smells, style |
+| **bandit** | pre-commit (advisory) | No | Security lint — subprocess calls, unsafe I/O, hardcoded paths |
+| **pytest** | CI/CD + manual | N/A | Test runner (replaces unittest discover) |
+| **radon** | CI/CD + manual | N/A | Cyclomatic complexity + maintainability index |
+| **vulture** | manual | N/A | Dead code detection |
+| **hypothesis** | manual | N/A | Property-based testing (random input fuzzing) |
+
+### Pre-commit Hooks
+
+Pre-commit runs automatically before every `git commit`. The configuration lives at `.pre-commit-config.yaml`.
+
+**Blocking hooks** (commit is rejected on failure — but ruff auto-fixes, so failures are rare):
+- `ruff` — lint with auto-fix
+- `ruff-format` — code formatter (120-char lines, double quotes)
+- `trailing-whitespace` / `end-of-file-fixer` — whitespace hygiene
+- `check-yaml` / `check-toml` / `check-json` — syntax validation
+- `detect-private-key` — prevents secret leaks
+- `check-added-large-files` — rejects files >5MB
+
+**Advisory hooks** (issues are displayed but commits **always** succeed):
+- `mypy` — static type analysis
+- `pylint` — code quality & code smells
+- `bandit` — security vulnerability scan
+
+The advisory hooks use a non-blocking wrapper (`tools/advisory_hook.py`) that runs the tool, prints any issues to stderr, and always returns exit code 0. This means you see problems but can commit anyway — ideal for iterative development where design choices or temporary issues shouldn't halt progress.
+
+### Running Tools Manually
+
+```bash
+# Lint + format (auto-fix where possible)
+ruff check --fix .
+ruff format .
+
+# Type checking
+mypy . --config-file=pyproject.toml
+
+# Code quality deep-dive (the files you care about)
+pylint beta_chess.py MCTS.py pipeline.py
+
+# Security scan
+bandit -c pyproject.toml -r .
+
+# Run all pre-commit hooks on demand
+pre-commit run --all-files
+```
+
+### Code Quality Metrics
+
+```bash
+# Cyclomatic complexity report (grades A-F, min grade B shown)
+radon cc . --min B --show-complexity --total-average
+
+# Maintainability index score (0-100, higher = better)
+radon mi .
+
+# Detect dead (unused) code
+vulture .
+
+# Enforce complexity thresholds (fails CI if exceeded)
+xenon --max-absolute B --max-modules A --max-average A .
+```
+
+### Testing
+
+```bash
+# Run the full test suite
+pytest tests/ -v
+
+# Run a specific test file
+pytest tests/test_core.py -v
+
+# Run with coverage
+pip install pytest-cov
+pytest tests/ --cov=. --cov-report=term
+
+# Property-based testing (requires hypothesis)
+pytest tests/ --hypothesis-show-statistics
+```
+
+### VS Code Integration
+
+The `.vscode/settings.json` is pre-configured. When you open the project in VS Code, these activate automatically:
+
+| Extension | What it Does |
+|-----------|-------------|
+| **Ruff** (`charliermarsh.ruff`) | Format on save (primary), organize imports, fix-all code actions |
+| **Mypy** (`ms-python.mypy-type-checker`) | Inline type errors as you type |
+| **Pylint** (`ms-python.pylint`) | Code quality warnings inline in the editor |
+| **Pylance** (`ms-python.vscode-pylance`) | Intellisense, auto-imports, basic type checking |
+| **Black Formatter** (`ms-python.black-formatter`) | **Disabled** — ruff format is used instead |
+
+> **Note:** The VS Code extensions show inline diagnostics but still need the corresponding pip packages installed in your virtual environment. Running `pip install -e ".[dev]"` installs all of them.
+
+### CI/CD (GitHub Actions)
+
+The workflow at `.github/workflows/ci.yml` runs automatically on every push and PR:
+
+| Job | What it Checks | Platform |
+|-----|---------------|----------|
+| **lint** | ruff lint + format check | ubuntu-latest |
+| **typecheck** | mypy static analysis | ubuntu-latest |
+| **security** | bandit vulnerability scan | ubuntu-latest |
+| **test** | pytest full test suite | ubuntu-latest |
+| **code-quality** | pylint + radon complexity (PRs only, advisory) | ubuntu-latest |
+
+The `code-quality` job runs only on pull requests and never fails the pipeline — it's a report-only step (using pylint's `--exit-zero` flag and radon's `|| true` fallback).
+
+### Tool Configuration Files
+
+| File | Configures |
+|------|-----------|
+| `pyproject.toml` | ruff, mypy, bandit, pytest, radon, project metadata |
+| `.pylintrc` | pylint (generous limits for monolithic files) |
+| `.pre-commit-config.yaml` | pre-commit hooks (blocking + advisory) |
+| `.editorconfig` | Editor-agnostic settings (indentation, charset, line endings) |
+| `.github/workflows/ci.yml` | CI/CD pipeline |
+| `.vscode/settings.json` | VS Code extensions, formatter, test runner |
+
+### Mypy Limitation (Directory Name)
+
+mypy currently cannot process this project because the directory is named `BetaChess-main` — hyphens are invalid in Python package names. The mypy pre-commit hook silently passes (via the advisory wrapper). mypy will produce real type-checking output after the directory is renamed as part of the planned package restructuring (see `DEVELOPMENT_PLAN.md` Phase 1).
 
 ---
 

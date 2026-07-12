@@ -285,9 +285,9 @@ def load_settings():
             limits.append(f"GPU>{WATCHDOG_GPU_MAX_TEMP}C")
         if WATCHDOG_RAM_MAX_MB > 0:
             limits.append(f"RAM>{WATCHDOG_RAM_MAX_MB}MB")
-        if WATCHDOG_CPU_MAX_USAGE < 100:
-            limits.append(f"CPU>{WATCHDOG_CPU_MAX_USAGE}%")
-        print(f"WATCHDOG: {' '.join(limits)} after {WATCHDOG_CONSECUTIVE_CHECKS} consecutive checks")
+    if WATCHDOG_CPU_MAX_USAGE < 100:
+        limits.append(f"CPU>{WATCHDOG_CPU_MAX_USAGE}%")
+    print(f"WATCHDOG: {' '.join(limits)} after {WATCHDOG_CONSECUTIVE_CHECKS} consecutive checks")
 
 
 def get_model_config():
@@ -328,11 +328,14 @@ def get_best_available_device(device_setting="auto"):
     return torch.device("cpu")
 
 
-def get_device():
+def get_device(cfg=None):
     global _DEVICE
     if _DEVICE is not None:
         return _DEVICE
-    _DEVICE = get_best_available_device(DEVICE_SETTING)
+    if cfg is not None:
+        _DEVICE = get_best_available_device(cfg.general.device)
+    else:
+        _DEVICE = get_best_available_device(DEVICE_SETTING)
     return _DEVICE
 
 
@@ -969,28 +972,50 @@ def _save_lichess_shard_state(state):
         json.dump(state, f)
 
 
-def _ram_safe_lichess_shards():
-    if not LICHESS_WINDOW_RAM_AWARE:
-        return MAX_LICHESS_SHARDS_PER_ITER
+def _ram_safe_lichess_shards(cfg=None):
+    _ram_aware = LICHESS_WINDOW_RAM_AWARE if cfg is None else cfg.data.lichess_window_ram_aware
+    _max_shards = MAX_LICHESS_SHARDS_PER_ITER if cfg is None else cfg.data.max_lichess_shards_per_iter
+    if not _ram_aware:
+        return _max_shards
     try:
         import psutil
 
         free_ram_mb = psutil.virtual_memory().available / (1024 * 1024)
         safe_for_lichess_mb = free_ram_mb * 0.5
-        max_shards = max(8, min(MAX_LICHESS_SHARDS_PER_ITER, int(safe_for_lichess_mb)))
+        max_shards = max(8, min(_max_shards, int(safe_for_lichess_mb)))
         return max_shards
     except ImportError:
-        return MAX_LICHESS_SHARDS_PER_ITER
+        return _max_shards
 
 
-def load_external_training_rows():
+def load_external_training_rows(cfg=None):
+    if cfg is not None:
+        d = cfg.data
+        _human = d.human_data_dir
+        _stockfish = d.stockfish_data_dir
+        _book = d.book_data_dir
+        _solved = d.solved_data_dir
+        _legacy = d.legacy_data_dir
+        _opening = d.opening_book_data_dir
+        _max_ext = d.max_external_positions
+        _window_aware = d.lichess_window_ram_aware
+    else:
+        _human = HUMAN_DATA_DIR
+        _stockfish = STOCKFISH_DATA_DIR
+        _book = BOOK_DATA_DIR
+        _solved = SOLVED_DATA_DIR
+        _legacy = LEGACY_DATA_DIR
+        _opening = OPENING_BOOK_DATA_DIR
+        _max_ext = MAX_EXTERNAL_POSITIONS
+        _window_aware = LICHESS_WINDOW_RAM_AWARE
+
     source_dirs = [
-        ("lichess", HUMAN_DATA_DIR),
-        ("stockfish", STOCKFISH_DATA_DIR),
-        ("book", BOOK_DATA_DIR),
-        ("solved", SOLVED_DATA_DIR),
-        ("legacy", LEGACY_DATA_DIR),
-        ("opening_book", OPENING_BOOK_DATA_DIR),
+        ("lichess", _human),
+        ("stockfish", _stockfish),
+        ("book", _book),
+        ("solved", _solved),
+        ("legacy", _legacy),
+        ("opening_book", _opening),
     ]
     loaded_rows = []
     loaded_files = 0
@@ -1008,7 +1033,10 @@ def load_external_training_rows():
             total = state["total_shards"]
             order = state["shard_order"]
             consumed = state["consumed_shards"]
-            window_size = max(1, min(_ram_safe_lichess_shards(), total))
+            if cfg is not None:
+                window_size = max(1, min(_ram_safe_lichess_shards(cfg=cfg), total))
+            else:
+                window_size = max(1, min(_ram_safe_lichess_shards(), total))
             if consumed >= total:
                 state["fully_consumed"] = True
             window_start = consumed % total
@@ -1021,14 +1049,14 @@ def load_external_training_rows():
             _save_lichess_shard_state(state)
             lichess_exhausted = state["fully_consumed"]
             print(
-                f"loading {len(selected_files)}/{total} {source} shard files from {folder} (window={window_size}, RAM-aware={LICHESS_WINDOW_RAM_AWARE})"
+                f"loading {len(selected_files)}/{total} {source} shard files from {folder} (window={window_size}, RAM-aware={_window_aware})"
             )
             for path in selected_files:
                 try:
                     shard_rows = _load_training_shard(path, source)
                     loaded_rows.extend(shard_rows)
                     loaded_files += 1
-                    loaded_rows = _cap_rows(loaded_rows, MAX_EXTERNAL_POSITIONS)
+                    loaded_rows = _cap_rows(loaded_rows, _max_ext)
                     gc.collect()
                 except Exception as exc:
                     print(f"Error loading external shard {path}: {exc}")
@@ -1040,13 +1068,13 @@ def load_external_training_rows():
                 shard_rows = _load_training_shard(path, source)
                 loaded_rows.extend(shard_rows)
                 loaded_files += 1
-                loaded_rows = _cap_rows(loaded_rows, MAX_EXTERNAL_POSITIONS)
+                loaded_rows = _cap_rows(loaded_rows, _max_ext)
                 gc.collect()
             except Exception as exc:
                 print(f"Error loading external shard {path}: {exc}")
 
     print(f"loaded {loaded_files} external shard files")
-    loaded_rows = _cap_rows(loaded_rows, MAX_EXTERNAL_POSITIONS)
+    loaded_rows = _cap_rows(loaded_rows, _max_ext)
     describe_rows(loaded_rows, "external training data")
     return loaded_rows, lichess_exhausted
 
@@ -1325,15 +1353,28 @@ def _log_memory_light(label):
         pass
 
 
-def _check_watchdog(consecutive_violations):
+def _check_watchdog(consecutive_violations, cfg=None):
     """Check GPU temp, RAM, CPU usage. Return (ok: bool, violations: int, msg: str)."""
-    if not WATCHDOG_ENABLED:
+    if cfg is not None:
+        _enabled = cfg.watchdog.enabled
+        _gpu_temp = cfg.watchdog.gpu_max_temp_c
+        _ram_mb = cfg.watchdog.ram_max_mb
+        _cpu_pct = cfg.watchdog.cpu_max_usage_pct
+        _checks = cfg.watchdog.consecutive_checks
+    else:
+        _enabled = WATCHDOG_ENABLED
+        _gpu_temp = WATCHDOG_GPU_MAX_TEMP
+        _ram_mb = WATCHDOG_RAM_MAX_MB
+        _cpu_pct = WATCHDOG_CPU_MAX_USAGE
+        _checks = WATCHDOG_CONSECUTIVE_CHECKS
+
+    if not _enabled:
         return True, 0, ""
 
     violations = 0
     msgs = []
 
-    if WATCHDOG_GPU_MAX_TEMP > 0 and torch.cuda.is_available():
+    if _gpu_temp > 0 and torch.cuda.is_available():
         try:
             import subprocess
 
@@ -1345,35 +1386,35 @@ def _check_watchdog(consecutive_violations):
             )
             temp = int(result.stdout.strip().split("\n")[0])
             msgs.append(f"GPU={temp}C")
-            if temp > WATCHDOG_GPU_MAX_TEMP:
+            if temp > _gpu_temp:
                 violations += 1
-                msgs[-1] = f"GPU={temp}C > {WATCHDOG_GPU_MAX_TEMP}C"
+                msgs[-1] = f"GPU={temp}C > {_gpu_temp}C"
         except Exception as e:
             msgs.append(f"GPU=? (nvidia-smi failed: {e})")
 
-    if WATCHDOG_RAM_MAX_MB > 0:
+    if _ram_mb > 0:
         try:
             import psutil
 
             rss_mb = psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024)
             msgs.append(f"RAM={rss_mb:.0f}MB")
-            if rss_mb > WATCHDOG_RAM_MAX_MB:
+            if rss_mb > _ram_mb:
                 violations += 1
-                msgs[-1] = f"RAM={rss_mb:.0f}MB > {WATCHDOG_RAM_MAX_MB}MB"
+                msgs[-1] = f"RAM={rss_mb:.0f}MB > {_ram_mb}MB"
         except ImportError:
             msgs.append("RAM=? (psutil not available)")
         except Exception as e:
             msgs.append(f"RAM=? ({e})")
 
-    if WATCHDOG_CPU_MAX_USAGE < 100:
+    if _cpu_pct < 100:
         try:
             import psutil
 
             cpu_pct = psutil.cpu_percent(interval=0.5)
             msgs.append(f"CPU={cpu_pct:.0f}%")
-            if cpu_pct > WATCHDOG_CPU_MAX_USAGE:
+            if cpu_pct > _cpu_pct:
                 violations += 1
-                msgs[-1] = f"CPU={cpu_pct:.0f}% > {WATCHDOG_CPU_MAX_USAGE}%"
+                msgs[-1] = f"CPU={cpu_pct:.0f}% > {_cpu_pct}%"
         except ImportError:
             msgs.append("CPU=? (psutil not available)")
         except Exception as e:
@@ -1383,11 +1424,11 @@ def _check_watchdog(consecutive_violations):
 
     if violations > 0:
         consecutive_violations += 1
-        if consecutive_violations >= WATCHDOG_CONSECUTIVE_CHECKS:
-            print(f"{msg} -- TRIGGERED ({consecutive_violations}/{WATCHDOG_CONSECUTIVE_CHECKS} consecutive)")
+        if consecutive_violations >= _checks:
+            print(f"{msg} -- TRIGGERED ({consecutive_violations}/{_checks} consecutive)")
             return False, consecutive_violations, msg
         else:
-            print(f"{msg} -- warning ({consecutive_violations}/{WATCHDOG_CONSECUTIVE_CHECKS})")
+            print(f"{msg} -- warning ({consecutive_violations}/{_checks})")
             return True, consecutive_violations, msg
     else:
         if consecutive_violations > 0:
@@ -1572,8 +1613,12 @@ def _ema_smooth(data, alpha=0.9):
     return smoothed
 
 
-def train(net, dataset, iteration=0):
+def train(net, dataset, iteration=0, cfg=None):
     load_settings()
+    if cfg is None:
+        from config import load_config
+
+        cfg = load_config()
 
     global MAX_TRAIN_POSITIONS, MAX_REPLAY_POSITIONS, MAX_EXTERNAL_POSITIONS
     if MAX_TRAIN_POSITIONS_AUTO:

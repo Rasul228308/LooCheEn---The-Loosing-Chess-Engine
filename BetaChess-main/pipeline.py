@@ -604,7 +604,14 @@ def run_stockfish_generation(iteration, total_games):
     print(f"Stockfish generation iteration {iteration} completed")
 
 
-def run_net_training(iteration):
+def run_net_training(iteration, cfg=None):
+    if cfg is None:
+        from config import load_config
+
+        cfg = load_config()
+
+    t = cfg.training
+
     _gc_module.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -623,8 +630,8 @@ def run_net_training(iteration):
         try:
             shard_rows = _load_training_shard(path, "selfplay")
             datasets.extend(shard_rows)
-            if MAX_CURRENT_ITERATION_POSITIONS > 0 and len(datasets) > MAX_CURRENT_ITERATION_POSITIONS:
-                datasets = random.sample(datasets, MAX_CURRENT_ITERATION_POSITIONS)
+            if t.max_current_iteration_positions > 0 and len(datasets) > t.max_current_iteration_positions:
+                datasets = random.sample(datasets, t.max_current_iteration_positions)
         except Exception as e:
             print(f"Error loading {path}: {e}")
 
@@ -633,7 +640,6 @@ def run_net_training(iteration):
 
     if len(datasets) == 0:
         print(f"No self-play data found for iteration {iteration} -- relying on external data only")
-    # Keep datasets as a list; train() handles conversion internally
 
     mp.set_start_method("spawn", force=True)
     net = ChessNet()
@@ -650,7 +656,7 @@ def run_net_training(iteration):
     if _compile_model:
         net = compile_model(net, _compile_mode)
 
-    best_checkpoint = train(net, datasets, iteration)
+    best_checkpoint = train(net, datasets, iteration, cfg=cfg)
     if best_checkpoint is None or os.path.abspath(best_checkpoint) != os.path.abspath(save_as):
         save_model_checkpoint(net, save_as)
 
