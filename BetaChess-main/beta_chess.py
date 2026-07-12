@@ -675,8 +675,16 @@ class ChessLoss(nn.Module):
         return total_error
 
 
-def _source_weights(source):
+def _source_weights(source, cfg=None):
     source = str(source or "unknown").lower()
+    if cfg is not None and source in cfg.data._phase_source_weights:
+        return cfg.data._phase_source_weights[source]
+    if cfg is None:
+        from config import load_config
+
+        cfg = load_config()
+        if source in cfg.data._phase_source_weights:
+            return cfg.data._phase_source_weights[source]
     pw, vw, mw = SOURCE_WEIGHTS.get(source, SOURCE_WEIGHTS["unknown"])
     return pw, vw, mw
 

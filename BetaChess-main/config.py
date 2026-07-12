@@ -138,6 +138,9 @@ class DataSettings:
     max_lichess_shards_per_iter: int = 80
     lichess_window_ram_aware: bool = True
     curriculum_phases: list[dict[str, Any]] = field(default_factory=list)
+    _phase_source_weights: dict[str, tuple[float, float, float]] = field(default_factory=dict)
+    _phase_batch_quotas: dict[str, float] = field(default_factory=dict)
+    _phase_lichess_shards: int | None = None
 
 
 @dataclass

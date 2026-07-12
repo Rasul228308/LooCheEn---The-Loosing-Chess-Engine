@@ -127,8 +127,6 @@ def load_settings():
             print(f"ONNX model not found at {onnx_path}; falling back to PyTorch")
             ONNX_SESSION = None
 
-    book_starts.load_settings_book_starts()
-
 
 DEVICE = get_device()
 

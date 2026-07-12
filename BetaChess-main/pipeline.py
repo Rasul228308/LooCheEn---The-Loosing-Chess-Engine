@@ -349,10 +349,14 @@ def _compute_mcts_games(iteration, sf_games):
 
 def _apply_iteration_phase_config(iteration):
     config = beta_chess.get_phase_config(iteration)
+    from config import load_config
+
+    cfg = load_config()
     sw = config.get("source_weights")
     if sw:
         for src, vals in sw.items():
             beta_chess.SOURCE_WEIGHTS[src] = vals
+            cfg.data._phase_source_weights[src] = (float(vals[0]), float(vals[1]), float(vals[2]))
         phase_range = f"{config.get('phase_start', '?')}-{config.get('phase_end', '?')}"
         print(
             f"[Phase {phase_range}] Source weights: { {k: v for k, v in beta_chess.SOURCE_WEIGHTS.items() if k in ('selfplay', 'lichess', 'stockfish')} }"
@@ -360,10 +364,12 @@ def _apply_iteration_phase_config(iteration):
     bq = config.get("batch_quotas")
     if bq:
         beta_chess.SOURCE_BATCH_QUOTAS = bq
+        cfg.data._phase_batch_quotas = bq
         print(f"[Phase {phase_range}] Batch quotas: {bq}")
     ls = config.get("lichess_shards")
     if ls is not None:
         beta_chess.MAX_LICHESS_SHARDS_PER_ITER = int(ls)
+        cfg.data._phase_lichess_shards = int(ls)
         print(f"[Phase {phase_range}] Lichess shards/iter: {ls}")
 
 
