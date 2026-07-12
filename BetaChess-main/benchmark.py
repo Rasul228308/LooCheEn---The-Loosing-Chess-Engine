@@ -10,7 +10,7 @@ import torch
 
 import encoding
 import MCTS
-from beta_chess import CHECKPOINT_PREFIX, ChessNet, DEVICE, load_model_checkpoint
+from beta_chess import CHECKPOINT_PREFIX, DEVICE, ChessNet, load_model_checkpoint
 
 
 def maybe_set_torch_threads(num_threads):
@@ -38,9 +38,7 @@ def maybe_compile_model(net, enabled, mode):
 
 
 def make_inference_batch(positions):
-    encoded = [
-        encoding.encode_board(board).transpose(2, 0, 1) for board in positions
-    ]
+    encoded = [encoding.encode_board(board).transpose(2, 0, 1) for board in positions]
     return torch.from_numpy(np.asarray(encoded)).float().to(DEVICE)
 
 
@@ -132,12 +130,16 @@ def benchmark_selfplay(net, num_games, num_reads, max_moves):
     total_moves = 0
     start = time.perf_counter()
 
-    for game_idx in range(num_games):
+    for _game_idx in range(num_games):
         board = chess.variant.AntichessBoard()
         root = None
         while board.outcome(claim_draw=True) is None and board.fullmove_number <= max_moves:
             best_move, root = MCTS.UCT_search(
-                board, num_reads, net, root=root, search_mode="eval",
+                board,
+                num_reads,
+                net,
+                root=root,
+                search_mode="eval",
             )
             decoded = encoding.decode_action(best_move, board)
             board.push(decoded)
@@ -251,9 +253,7 @@ def main():
 
     compiled = False
     if args.compile_model:
-        compiled_net, compile_ready = maybe_compile_model(
-            net, args.compile_model, args.compile_mode
-        )
+        compiled_net, compile_ready = maybe_compile_model(net, args.compile_model, args.compile_mode)
         if compile_ready and validate_compiled_model(compiled_net, inference_batch):
             net = compiled_net
             compiled = True
@@ -269,9 +269,13 @@ def main():
         net, positions, args.reads, args.searches, profile_mcts=args.profile_mcts
     )
     if args.benchmark_selfplay:
-        selfplay_moves_sec, selfplay_games_hour, selfplay_avg_moves, selfplay_total_moves, selfplay_seconds = benchmark_selfplay(
-            net, args.selfplay_games, args.reads, MCTS.GAME_MOVE_LIMIT
-        )
+        (
+            selfplay_moves_sec,
+            selfplay_games_hour,
+            selfplay_avg_moves,
+            selfplay_total_moves,
+            selfplay_seconds,
+        ) = benchmark_selfplay(net, args.selfplay_games, args.reads, MCTS.GAME_MOVE_LIMIT)
 
     print("Benchmark results")
     print(f"device: {DEVICE}")
@@ -279,13 +283,14 @@ def main():
     print(f"torch_threads: {torch.get_num_threads()}")
     try:
         import psutil
+
         p = psutil.Process()
-        print(f"rss_mb: {p.memory_info().rss/ (1024*1024):.1f}")
+        print(f"rss_mb: {p.memory_info().rss / (1024 * 1024):.1f}")
         print(f"cpu_count_logical: {psutil.cpu_count(logical=True)}")
         print(f"cpu_count_physical: {psutil.cpu_count(logical=False)}")
         if torch.cuda.is_available():
-            print(f"gpu_allocated_mb: {torch.cuda.memory_allocated()/ (1024*1024):.1f}")
-            print(f"gpu_reserved_mb: {torch.cuda.memory_reserved()/ (1024*1024):.1f}")
+            print(f"gpu_allocated_mb: {torch.cuda.memory_allocated() / (1024 * 1024):.1f}")
+            print(f"gpu_reserved_mb: {torch.cuda.memory_reserved() / (1024 * 1024):.1f}")
     except ImportError:
         pass
     print(f"compiled_model: {compiled}")
@@ -306,10 +311,7 @@ def main():
         print(f"requested_leaf_evaluations: {requested}")
         print(f"network_leaf_evaluations: {actual}")
         print(f"deduplicated_pending_leaf: {deduped}")
-        print(
-            "avg_network_leaf_batch_size: "
-            f"{(actual / max(1, calls)):.2f}"
-        )
+        print(f"avg_network_leaf_batch_size: {(actual / max(1, calls)):.2f}")
         min_bs, avg_bs, max_bs = profiler.inference_batch_stats()
         if avg_bs is not None:
             print(f"inference_batch_size_min: {min_bs}")

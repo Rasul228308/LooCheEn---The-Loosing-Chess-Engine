@@ -123,7 +123,9 @@ def worker_generate(args):
         send_command(proc, "isready")
         read_until(proc, "readyok", timeout=15)
 
-        print(f"[Worker {worker_id}] Engine ready, depth={depth}, threads={engine_threads}, hash={engine_hash_mb}MB, games={num_games}")
+        print(
+            f"[Worker {worker_id}] Engine ready, depth={depth}, threads={engine_threads}, hash={engine_hash_mb}MB, games={num_games}"
+        )
 
         all_rows = []
         total_positions = 0
@@ -180,13 +182,14 @@ def worker_generate(args):
                     break
 
                 board_state = encoding.encode_board(board)
-                side_value = None
 
-                positions_in_game.append({
-                    "state": board_state,
-                    "move_index": move_index,
-                    "side": side,
-                })
+                positions_in_game.append(
+                    {
+                        "state": board_state,
+                        "move_index": move_index,
+                        "side": side,
+                    }
+                )
 
                 board.push(move)
                 game_moves.append(bestmove)
@@ -209,30 +212,27 @@ def worker_generate(args):
             while len(all_rows) >= positions_per_shard:
                 shard_rows = all_rows[:positions_per_shard]
                 all_rows = all_rows[positions_per_shard:]
-                _write_shard(shard_rows, output_dir, shard_idx,
-                             source_tag=f"depth{depth}")
-                print(f"[Worker {worker_id}] Wrote shard {shard_idx} "
-                      f"({len(shard_rows)} positions)")
+                _write_shard(shard_rows, output_dir, shard_idx, source_tag=f"depth{depth}")
+                print(f"[Worker {worker_id}] Wrote shard {shard_idx} ({len(shard_rows)} positions)")
                 shard_idx += 1
 
             if (game_num + 1) % 10 == 0:
-                print(f"[Worker {worker_id}] {game_num + 1}/{num_games} games, "
-                      f"{total_positions} positions, results: "
-                      f"W={game_results.get('1-0', 0)} "
-                      f"B={game_results.get('0-1', 0)} "
-                      f"D={game_results.get('1/2-1/2', 0)}")
+                print(
+                    f"[Worker {worker_id}] {game_num + 1}/{num_games} games, "
+                    f"{total_positions} positions, results: "
+                    f"W={game_results.get('1-0', 0)} "
+                    f"B={game_results.get('0-1', 0)} "
+                    f"D={game_results.get('1/2-1/2', 0)}"
+                )
 
             if (game_num + 1) % 100 == 0 and (game_num + 1) > resume_from:
                 if all_rows:
-                    _write_shard(all_rows, output_dir, shard_idx,
-                                 source_tag=f"depth{depth}")
-                    print(f"[Worker {worker_id}] Wrote checkpoint shard {shard_idx} "
-                          f"({len(all_rows)} positions)")
+                    _write_shard(all_rows, output_dir, shard_idx, source_tag=f"depth{depth}")
+                    print(f"[Worker {worker_id}] Wrote checkpoint shard {shard_idx} ({len(all_rows)} positions)")
                     all_rows = []
                     shard_idx += 1
                 if iteration is not None:
-                    ckpt_path = os.path.join(output_dir,
-                        f"_sf_worker_{worker_id}_iter{iteration}_ckpt.json")
+                    ckpt_path = os.path.join(output_dir, f"_sf_worker_{worker_id}_iter{iteration}_ckpt.json")
                     ckpt_data = {
                         "game_num": game_num + 1,
                         "shard_idx": shard_idx,
@@ -243,17 +243,17 @@ def worker_generate(args):
                         json.dump(ckpt_data, cf)
 
         if all_rows:
-            _write_shard(all_rows, output_dir, shard_idx,
-                         source_tag=f"depth{depth}")
-            print(f"[Worker {worker_id}] Wrote final shard {shard_idx} "
-                  f"({len(all_rows)} positions)")
+            _write_shard(all_rows, output_dir, shard_idx, source_tag=f"depth{depth}")
+            print(f"[Worker {worker_id}] Wrote final shard {shard_idx} ({len(all_rows)} positions)")
             shard_idx += 1
 
-        print(f"[Worker {worker_id}] Done: {total_positions} positions, "
-              f"{num_games} games, "
-              f"W={game_results.get('1-0', 0)} "
-              f"B={game_results.get('0-1', 0)} "
-              f"D={game_results.get('1/2-1/2', 0)}")
+        print(
+            f"[Worker {worker_id}] Done: {total_positions} positions, "
+            f"{num_games} games, "
+            f"W={game_results.get('1-0', 0)} "
+            f"B={game_results.get('0-1', 0)} "
+            f"D={game_results.get('1/2-1/2', 0)}"
+        )
 
         if iteration is not None:
             sentinel_path = os.path.join(output_dir, f"_sf_worker_{worker_id}_iter{iteration}_done")
@@ -282,17 +282,14 @@ def worker_generate(args):
 
 def _write_shard(rows, output_dir, shard_idx, source_tag="stockfish"):
     os.makedirs(output_dir, exist_ok=True)
-    path = os.path.join(output_dir,
-                        f"sf_{source_tag}_shard_{shard_idx:06d}.npz")
+    path = os.path.join(output_dir, f"sf_{source_tag}_shard_{shard_idx:06d}.npz")
 
     states = np.asarray([r["state"] for r in rows], dtype=np.float32)
     moves = np.asarray([r["move_index"] for r in rows], dtype=np.int32)
     values = np.asarray([r["value"] for r in rows], dtype=np.float32)
     sources = np.full(len(rows), rows[0]["source"])
-    policy_weights = np.asarray([r["policy_weight"] for r in rows],
-                                dtype=np.float32)
-    value_weights = np.asarray([r["value_weight"] for r in rows],
-                               dtype=np.float32)
+    policy_weights = np.asarray([r["policy_weight"] for r in rows], dtype=np.float32)
+    value_weights = np.asarray([r["value_weight"] for r in rows], dtype=np.float32)
 
     np.savez_compressed(
         path,
@@ -307,36 +304,30 @@ def _write_shard(rows, output_dir, shard_idx, source_tag="stockfish"):
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Generate Antichess training data using Fairy-Stockfish"
+    parser = argparse.ArgumentParser(description="Generate Antichess training data using Fairy-Stockfish")
+    parser.add_argument("--engine-path", required=True, help="Path to Fairy-Stockfish binary")
+    parser.add_argument("--depth", type=int, default=8, help="Search depth per move (default: 8)")
+    parser.add_argument("--num-games", type=int, default=2000, help="Total games to generate (default: 2000)")
+    parser.add_argument("--num-workers", type=int, default=4, help="Parallel engine instances (default: 4)")
+    parser.add_argument("--output-dir", default="datasets/stockfish", help="Output directory for NPZ shards")
+    parser.add_argument(
+        "--positions-per-shard",
+        type=int,
+        default=1000,
+        help="Positions per NPZ shard (default: 1000)",
     )
-    parser.add_argument("--engine-path", required=True,
-                        help="Path to Fairy-Stockfish binary")
-    parser.add_argument("--depth", type=int, default=8,
-                        help="Search depth per move (default: 8)")
-    parser.add_argument("--num-games", type=int, default=2000,
-                        help="Total games to generate (default: 2000)")
-    parser.add_argument("--num-workers", type=int, default=4,
-                        help="Parallel engine instances (default: 4)")
-    parser.add_argument("--output-dir", default="datasets/stockfish",
-                        help="Output directory for NPZ shards")
-    parser.add_argument("--positions-per-shard", type=int, default=1000,
-                        help="Positions per NPZ shard (default: 1000)")
-    parser.add_argument("--game-limit", type=int, default=160,
-                        help="Max plies per game (default: 160)")
+    parser.add_argument("--game-limit", type=int, default=160, help="Max plies per game (default: 160)")
     args = parser.parse_args()
 
     if not os.path.exists(args.engine_path):
         print(f"ERROR: Engine not found: {args.engine_path}")
-        print("Download Fairy-Stockfish from: "
-              "https://github.com/ianfab/Fairy-Stockfish/releases")
+        print("Download Fairy-Stockfish from: https://github.com/ianfab/Fairy-Stockfish/releases")
         sys.exit(1)
 
     games_per_worker = args.num_games // args.num_workers
     remainder = args.num_games % args.num_workers
 
-    shards_per_worker = (games_per_worker * args.game_limit
-                         // args.positions_per_shard) + 2
+    shards_per_worker = (games_per_worker * args.game_limit // args.positions_per_shard) + 2
 
     worker_args_list = []
     shard_offset = 0
@@ -344,20 +335,21 @@ def main():
         g = games_per_worker + (1 if w < remainder else 0)
         if g == 0:
             continue
-        worker_args_list.append({
-            "worker_id": w,
-            "engine_path": args.engine_path,
-            "depth": args.depth,
-            "num_games": g,
-            "game_limit": args.game_limit,
-            "output_dir": args.output_dir,
-            "positions_per_shard": args.positions_per_shard,
-            "start_shard_idx": shard_offset,
-        })
+        worker_args_list.append(
+            {
+                "worker_id": w,
+                "engine_path": args.engine_path,
+                "depth": args.depth,
+                "num_games": g,
+                "game_limit": args.game_limit,
+                "output_dir": args.output_dir,
+                "positions_per_shard": args.positions_per_shard,
+                "start_shard_idx": shard_offset,
+            }
+        )
         shard_offset += shards_per_worker
 
-    print(f"Starting {len(worker_args_list)} workers, "
-          f"depth={args.depth}, total_games={args.num_games}")
+    print(f"Starting {len(worker_args_list)} workers, depth={args.depth}, total_games={args.num_games}")
     print(f"Output: {args.output_dir}/")
 
     t0 = time.time()
@@ -371,12 +363,12 @@ def main():
         total_results.update(r["game_results"])
 
     elapsed = time.time() - t0
-    print(f"\n=== Generation Complete ===")
+    print("\n=== Generation Complete ===")
     print(f"Total: {total_positions} positions, {total_games} games")
-    print(f"Results: W={total_results.get('1-0', 0)} "
-          f"B={total_results.get('0-1', 0)} "
-          f"D={total_results.get('1/2-1/2', 0)}")
-    print(f"Time: {elapsed:.0f}s ({total_positions/elapsed:.0f} pos/s)")
+    print(
+        f"Results: W={total_results.get('1-0', 0)} B={total_results.get('0-1', 0)} D={total_results.get('1/2-1/2', 0)}"
+    )
+    print(f"Time: {elapsed:.0f}s ({total_positions / elapsed:.0f} pos/s)")
     print(f"Shards saved to: {args.output_dir}/")
 
 

@@ -1,4 +1,3 @@
-import json
 import os
 import random
 
@@ -26,22 +25,15 @@ def load_settings_book_starts():
         return
     _settings_loaded = True
 
-    try:
-        with open("settings.json") as f:
-            data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return
+    from config import load_config
 
-    book_settings = data.get("book_starts", {})
-    BOOK_START_ENABLED = bool(book_settings.get("enabled", BOOK_START_ENABLED))
-    BOOK_START_PROBABILITY = float(
-        book_settings.get("start_probability", BOOK_START_PROBABILITY)
-    )
-    BOOK_START_DECAY = float(book_settings.get("decay_per_iteration", BOOK_START_DECAY))
-    BOOK_START_MAX_PLIES = int(book_settings.get("max_plies", BOOK_START_MAX_PLIES))
-    BOOK_START_DATA_DIR = str(
-        book_settings.get("data_dir", BOOK_START_DATA_DIR)
-    )
+    bs = load_config().book_starts
+
+    BOOK_START_ENABLED = bool(bs.enabled)
+    BOOK_START_PROBABILITY = float(bs.start_probability)
+    BOOK_START_DECAY = float(bs.decay_per_iteration)
+    BOOK_START_MAX_PLIES = int(bs.max_plies)
+    BOOK_START_DATA_DIR = str(bs.data_dir)
 
     print("Loaded book-start settings")
     print(f"BOOK_START_ENABLED: {BOOK_START_ENABLED}")
@@ -85,9 +77,7 @@ def load_book_positions():
             with np.load(path, allow_pickle=False) as shard:
                 if "states" in shard:
                     states = shard["states"]
-                    _cached_positions.extend(
-                        states[idx].astype(np.float32) for idx in range(len(states))
-                    )
+                    _cached_positions.extend(states[idx].astype(np.float32) for idx in range(len(states)))
         except Exception as exc:
             print(f"Error loading book-start shard {path}: {exc}")
 

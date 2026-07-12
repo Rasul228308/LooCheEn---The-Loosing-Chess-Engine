@@ -10,3 +10,6 @@ promotion_history.jsonl
 model_data/*.pth.tar
 eval_pgns/
 audit_info.txt
+
+runs/
+*.log

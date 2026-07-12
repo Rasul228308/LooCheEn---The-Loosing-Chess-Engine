@@ -6,12 +6,11 @@ import os
 
 import chess
 import chess.variant
-import torch
 
+import book_starts
 import encoding
 from beta_chess import ChessNet, get_device, load_model_checkpoint
 from MCTS import UCT_search
-import book_starts
 
 DEVICE = get_device()
 
@@ -33,8 +32,7 @@ def _safe_outcome(board):
     return result
 
 
-def play_eval_game(model_white, model_black, num_reads=128, max_fullmoves=120, 
-                   start_board=None, verbose=False):
+def play_eval_game(model_white, model_black, num_reads=128, max_fullmoves=120, start_board=None, verbose=False):
     board = start_board if start_board is not None else chess.variant.AntichessBoard()
     moves = []
 
@@ -69,15 +67,15 @@ def game_to_pgn(moves, result, white_name, black_name):
         else:
             pgn_moves.append(uci)
     pgn_moves.append(result)
-    
+
     pgn = (
         f'[Event "BetaChess Evaluation"]\n'
         f'[White "{white_name}"]\n'
         f'[Black "{black_name}"]\n'
         f'[Result "{result}"]\n'
         f'[Variant "Antichess"]\n'
-        f'\n'
-        f'{" ".join(pgn_moves)}\n'
+        f"\n"
+        f"{' '.join(pgn_moves)}\n"
     )
     return pgn
 
@@ -85,9 +83,7 @@ def game_to_pgn(moves, result, white_name, black_name):
 def score_for_candidate(result, candidate_color):
     if result == "1/2-1/2":
         return 0.5
-    candidate_won = (
-        result == "1-0" and candidate_color == chess.WHITE
-    ) or (
+    candidate_won = (result == "1-0" and candidate_color == chess.WHITE) or (
         result == "0-1" and candidate_color == chess.BLACK
     )
     return 1.0 if candidate_won else 0.0
@@ -207,11 +203,7 @@ def evaluate_candidate_sprt(
         "sprt_stop_reason": "",
     }
 
-    print(
-        f"[SPRT] H0:p={p0:.2f}  H1:p={p1:.2f}  "
-        f"α={alpha}  β={beta}  elo1={elo1}  "
-        f"min={min_games}  max={max_games}"
-    )
+    print(f"[SPRT] H0:p={p0:.2f}  H1:p={p1:.2f}  α={alpha}  β={beta}  elo1={elo1}  min={min_games}  max={max_games}")
 
     llr = 0.0
     total_score = 0.0
@@ -245,9 +237,7 @@ def evaluate_candidate_sprt(
             white_name = "candidate" if candidate_color == chess.WHITE else "baseline"
             black_name = "baseline" if candidate_color == chess.WHITE else "candidate"
             pgn = game_to_pgn(moves, result, white_name, black_name)
-            pgn_path = os.path.join(
-                pgn_dir, f"iter{iteration}_game{games}.pgn"
-            )
+            pgn_path = os.path.join(pgn_dir, f"iter{iteration}_game{games}.pgn")
             with open(pgn_path, "w") as f:
                 f.write(pgn)
 
@@ -273,13 +263,8 @@ def evaluate_candidate_sprt(
             results["draws"] += 1
 
         score_rate = total_score / games
-        llr = (
-            total_score * math.log(p1 / p0)
-            + (games - total_score) * math.log((1.0 - p1) / (1.0 - p0))
-        )
-        results["sprt_llr_history"].append(
-            {"game": games, "llr": round(llr, 4), "score_rate": round(score_rate, 4)}
-        )
+        llr = total_score * math.log(p1 / p0) + (games - total_score) * math.log((1.0 - p1) / (1.0 - p0))
+        results["sprt_llr_history"].append({"game": games, "llr": round(llr, 4), "score_rate": round(score_rate, 4)})
 
         arrived = games >= min_games
         decided = arrived and (llr >= A or llr <= B)
@@ -294,10 +279,7 @@ def evaluate_candidate_sprt(
                     status = " | continue..."
             else:
                 status = " | (min games not reached)"
-            print(
-                f"  Game {games}: score={score_rate:.3f}  "
-                f"LLR={llr:+.3f}{status}"
-            )
+            print(f"  Game {games}: score={score_rate:.3f}  LLR={llr:+.3f}{status}")
 
         if decided:
             results["sprt_stop_reason"] = "ACCEPT_H1" if llr >= A else "ACCEPT_H0"

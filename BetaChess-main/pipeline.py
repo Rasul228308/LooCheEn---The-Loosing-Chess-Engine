@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 import argparse
+import gc as _gc_module
 import json
 import os
 import random
@@ -9,34 +10,31 @@ import signal
 import sys
 import time
 import traceback
-import gc as _gc_module
 
 import numpy as np
 import torch
 import torch.multiprocessing as mp
 
+import beta_chess
 from beta_chess import (
-    CHECKPOINT_PREFIX,
     ChessNet,
+    _iter_shard_files,
+    _load_training_shard,
     compile_model,
     create_beta_net,
     get_device,
     load_model_checkpoint,
     save_model_checkpoint,
     train,
-    _iter_shard_files,
-    _load_training_shard,
 )
-import beta_chess
 from evaluation import (
     append_promotion_log,
     evaluate_candidate_checkpoints,
     evaluate_candidate_sprt_checkpoints,
 )
-from MCTS import MCTS_self_play
-from generate_legacy_games import run_legacy_generation, get_legacy_model_info
+from generate_legacy_games import get_legacy_model_info, run_legacy_generation
 from generate_stockfish_data import worker_generate as _sf_worker_generate
-from create_solved_shards import generate_all_val_data
+from MCTS import MCTS_self_play
 
 NUM_PROCESSES_MCTS = 4
 NUM_ITERATIONS = 20
@@ -99,34 +97,32 @@ def load_settings():
     if _settings_loaded:
         return
     _settings_loaded = True
-    with open("settings.json") as f:
-        settings = json.load(f)
-    NUM_PROCESSES_MCTS = int(settings["general"]["num_processes"])
-    NUM_ITERATIONS = int(settings["general"]["num_iterations"])
-    SKIP_MCTS_UNTIL = int(settings["general"].get("skip_mcts_until_iter", 0))
-    MAX_CURRENT_ITERATION_POSITIONS = int(
-        settings.get("training", {}).get(
-            "max_current_iteration_positions", MAX_CURRENT_ITERATION_POSITIONS
-        )
-    )
-    eval_settings = settings.get("evaluation", {})
-    EVALUATION_ENABLED = bool(eval_settings.get("enabled", EVALUATION_ENABLED))
-    EVALUATION_NUM_GAMES = int(eval_settings.get("num_games", EVALUATION_NUM_GAMES))
-    EVALUATION_NUM_READS = int(eval_settings.get("num_reads", EVALUATION_NUM_READS))
-    EVALUATION_MAX_FULLMOVES = int(
-        eval_settings.get("max_fullmoves", EVALUATION_MAX_FULLMOVES)
-    )
-    PROMOTION_SCORE = float(eval_settings.get("promotion_score", PROMOTION_SCORE))
-    PROMOTION_LOG = str(eval_settings.get("promotion_log", PROMOTION_LOG))
-    SPRT_ENABLED = bool(eval_settings.get("use_sprt", SPRT_ENABLED))
-    SPRT_MIN_GAMES = int(eval_settings.get("sprt_min_games", SPRT_MIN_GAMES))
-    SPRT_ALPHA = float(eval_settings.get("sprt_alpha", SPRT_ALPHA))
-    SPRT_BETA = float(eval_settings.get("sprt_beta", SPRT_BETA))
-    SPRT_ELO1 = int(eval_settings.get("sprt_elo1", SPRT_ELO1))
-    ENDGAME_VALIDATION_ENABLED = bool(eval_settings.get("endgame_validation_enabled", ENDGAME_VALIDATION_ENABLED))
-    SOLVED_VAL_DIR = str(eval_settings.get("solved_val_dir", SOLVED_VAL_DIR))
-    ENDGAME_REGRESSION_THRESHOLD = float(eval_settings.get("endgame_regression_threshold", ENDGAME_REGRESSION_THRESHOLD))
-    ENDGAME_VAL_SAMPLE_SIZE = int(eval_settings.get("endgame_val_sample_size", ENDGAME_VAL_SAMPLE_SIZE))
+
+    from config import load_config
+
+    cfg = load_config()
+    g = cfg.general
+    e = cfg.evaluation
+
+    NUM_PROCESSES_MCTS = int(g.num_processes)
+    NUM_ITERATIONS = int(g.num_iterations)
+    SKIP_MCTS_UNTIL = int(g.skip_mcts_until_iter)
+    MAX_CURRENT_ITERATION_POSITIONS = int(cfg.training.max_current_iteration_positions)
+    EVALUATION_ENABLED = bool(e.enabled)
+    EVALUATION_NUM_GAMES = int(e.num_games)
+    EVALUATION_NUM_READS = int(e.num_reads)
+    EVALUATION_MAX_FULLMOVES = int(e.max_fullmoves)
+    PROMOTION_SCORE = float(e.promotion_score)
+    PROMOTION_LOG = str(e.promotion_log)
+    SPRT_ENABLED = bool(e.use_sprt)
+    SPRT_MIN_GAMES = int(e.sprt_min_games)
+    SPRT_ALPHA = float(e.sprt_alpha)
+    SPRT_BETA = float(e.sprt_beta)
+    SPRT_ELO1 = int(e.sprt_elo1)
+    ENDGAME_VALIDATION_ENABLED = bool(e.endgame_validation_enabled)
+    SOLVED_VAL_DIR = str(e.solved_val_dir)
+    ENDGAME_REGRESSION_THRESHOLD = float(e.endgame_regression_threshold)
+    ENDGAME_VAL_SAMPLE_SIZE = int(e.endgame_val_sample_size)
 
     print("Loaded pipeline settings")
     print(f"NUM_PROCESSES_MCTS: {NUM_PROCESSES_MCTS}")
@@ -142,7 +138,9 @@ def load_settings():
     if SPRT_ENABLED:
         print(f"SPRT: min_games={SPRT_MIN_GAMES} alpha={SPRT_ALPHA} beta={SPRT_BETA} elo1={SPRT_ELO1}")
     if ENDGAME_VALIDATION_ENABLED:
-        print(f"Endgame validation: enabled, dir={SOLVED_VAL_DIR}, sample={ENDGAME_VAL_SAMPLE_SIZE}, regression_threshold={ENDGAME_REGRESSION_THRESHOLD}")
+        print(
+            f"Endgame validation: enabled, dir={SOLVED_VAL_DIR}, sample={ENDGAME_VAL_SAMPLE_SIZE}, regression_threshold={ENDGAME_REGRESSION_THRESHOLD}"
+        )
 
     load_stockfish_settings()
 
@@ -154,29 +152,32 @@ def load_stockfish_settings():
     global SF_MAX_DEPTH, SF_DEPTH_STEP, SF_DEPTH_PENALTY
     global SF_ENGINE_THREADS, SF_ENGINE_HASH_MB
 
-    with open("settings.json") as f:
-        sf = json.load(f).get("stockfish_generation", {})
+    from config import load_config
 
-    SF_ENABLED = bool(sf.get("enabled", SF_ENABLED))
-    SF_ENGINE_PATH = str(sf.get("engine_path", SF_ENGINE_PATH))
-    SF_DEPTH = int(sf.get("depth", SF_DEPTH))
-    SF_NUM_WORKERS = int(sf.get("num_workers", SF_NUM_WORKERS))
-    SF_OUTPUT_DIR = str(sf.get("output_dir", SF_OUTPUT_DIR))
-    SF_POSITIONS_PER_SHARD = int(sf.get("positions_per_shard", SF_POSITIONS_PER_SHARD))
-    SF_GAME_LIMIT = int(sf.get("game_limit", SF_GAME_LIMIT))
-    SF_TOTAL_TARGET = int(sf.get("total_games_target", SF_TOTAL_TARGET))
-    SF_LICHESS_EQUIV = int(sf.get("lichess_equiv_per_iter", SF_LICHESS_EQUIV))
-    SF_INITIAL = int(sf.get("initial_games", SF_INITIAL))
-    SF_DECAY = float(sf.get("decay_per_iteration", SF_DECAY))
-    SF_MIN = int(sf.get("min_games", SF_MIN))
-    SF_MAX_DEPTH = int(sf.get("max_depth", SF_MAX_DEPTH))
-    SF_DEPTH_STEP = int(sf.get("depth_ramp_step", SF_DEPTH_STEP))
-    SF_DEPTH_PENALTY = float(sf.get("depth_penalty_factor", SF_DEPTH_PENALTY))
-    SF_ENGINE_THREADS = int(sf.get("engine_threads", SF_ENGINE_THREADS))
-    SF_ENGINE_HASH_MB = int(sf.get("engine_hash_mb", SF_ENGINE_HASH_MB))
+    sf = load_config().stockfish_generation
+
+    SF_ENABLED = bool(sf.enabled)
+    SF_ENGINE_PATH = str(sf.engine_path)
+    SF_DEPTH = int(sf.depth)
+    SF_NUM_WORKERS = int(sf.num_workers)
+    SF_OUTPUT_DIR = str(sf.output_dir)
+    SF_POSITIONS_PER_SHARD = int(sf.positions_per_shard)
+    SF_GAME_LIMIT = int(sf.game_limit)
+    SF_TOTAL_TARGET = int(sf.total_games_target)
+    SF_LICHESS_EQUIV = int(sf.lichess_equiv_per_iter)
+    SF_INITIAL = int(sf.initial_games)
+    SF_DECAY = float(sf.decay_per_iteration)
+    SF_MIN = int(sf.min_games)
+    SF_MAX_DEPTH = int(sf.max_depth)
+    SF_DEPTH_STEP = int(sf.depth_ramp_step)
+    SF_DEPTH_PENALTY = float(sf.depth_penalty_factor)
+    SF_ENGINE_THREADS = int(sf.engine_threads)
+    SF_ENGINE_HASH_MB = int(sf.engine_hash_mb)
 
     if SF_ENABLED:
-        print(f"Stockfish generation: enabled, engine={SF_ENGINE_PATH}, depth={SF_DEPTH}->{SF_MAX_DEPTH} (step={SF_DEPTH_STEP}, penalty={SF_DEPTH_PENALTY:.2f})")
+        print(
+            f"Stockfish generation: enabled, engine={SF_ENGINE_PATH}, depth={SF_DEPTH}->{SF_MAX_DEPTH} (step={SF_DEPTH_STEP}, penalty={SF_DEPTH_PENALTY:.2f})"
+        )
         print(f"  Games: initial={SF_INITIAL}, decay={SF_DECAY:.3f}/iter, min={SF_MIN}")
         print(f"  Target total/iter: {SF_TOTAL_TARGET} (SF + lichess_equiv={SF_LICHESS_EQUIV} + MCTS)")
         print(f"  Engine: threads={SF_ENGINE_THREADS}, hash={SF_ENGINE_HASH_MB}MB")
@@ -205,7 +206,7 @@ def save_checkpoint(iteration, status="paused"):
 
 def load_checkpoint():
     if os.path.exists("training_checkpoint.json"):
-        with open("training_checkpoint.json", "r") as f:
+        with open("training_checkpoint.json") as f:
             checkpoint = json.load(f)
         if int(checkpoint.get("last_completed_iteration", -1)) < 0:
             return None
@@ -262,15 +263,14 @@ def run_MCTS(iteration, override_games=None):
     data_dir = f"./datasets/iter{iteration}/"
     os.makedirs(data_dir, exist_ok=True)
 
-    sentinel_files = [
-        os.path.join(data_dir, f"_mcts_worker_{cpu}_done")
-        for cpu in range(NUM_PROCESSES_MCTS)
-    ]
+    sentinel_files = [os.path.join(data_dir, f"_mcts_worker_{cpu}_done") for cpu in range(NUM_PROCESSES_MCTS)]
     if all(os.path.exists(sf) for sf in sentinel_files):
         npz_files = _iter_shard_files(data_dir)
         if len(npz_files) >= NUM_PROCESSES_MCTS:
-            print(f"All {NUM_PROCESSES_MCTS} MCTS workers already completed for iteration {iteration}; "
-                  f"reusing {len(npz_files)} existing dataset files")
+            print(
+                f"All {NUM_PROCESSES_MCTS} MCTS workers already completed for iteration {iteration}; "
+                f"reusing {len(npz_files)} existing dataset files"
+            )
             return
         else:
             print(f"Sentinels found but only {len(npz_files)} npz files; regenerating")
@@ -281,16 +281,24 @@ def run_MCTS(iteration, override_games=None):
         resume_from = 0
         if os.path.exists(ckpt_path):
             try:
-                with open(ckpt_path, "r") as f:
+                with open(ckpt_path) as f:
                     ckpt = json.load(f)
                 resume_from = int(ckpt.get("game_idx", 0))
                 print(f"MCTS worker {worker_id} resuming from game {resume_from}")
             except Exception as ex:
                 print(f"MCTS worker {worker_id} corrupt checkpoint, restarting: {ex}")
         if mcts_per_worker is not None:
-            process = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration), kwargs={"num_games": mcts_per_worker, "resume_from": resume_from})
+            process = mp.Process(
+                target=MCTS_self_play,
+                args=(net, worker_id, iteration),
+                kwargs={"num_games": mcts_per_worker, "resume_from": resume_from},
+            )
         else:
-            process = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration), kwargs={"resume_from": resume_from})
+            process = mp.Process(
+                target=MCTS_self_play,
+                args=(net, worker_id, iteration),
+                kwargs={"resume_from": resume_from},
+            )
         process.start()
         processes.append(process)
 
@@ -322,13 +330,13 @@ def _compute_stockfish_games(iteration):
         decay = phase_cfg.get("decay_rate", SF_DECAY)
         phase_start = phase_cfg.get("_phase_start", 0)
         relative_iter = max(0, iteration - phase_start)
-        sf_games = max(SF_MIN, int(initial * (decay ** relative_iter)))
+        sf_games = max(SF_MIN, int(initial * (decay**relative_iter)))
     else:
-        sf_games = max(SF_MIN, int(SF_INITIAL * (SF_DECAY ** iteration)))
+        sf_games = max(SF_MIN, int(SF_INITIAL * (SF_DECAY**iteration)))
     depth = _compute_stockfish_depth(iteration)
     depth_levels = depth - SF_DEPTH
     if depth_levels > 0:
-        sf_games = max(SF_MIN, int(sf_games * (SF_DEPTH_PENALTY ** depth_levels)))
+        sf_games = max(SF_MIN, int(sf_games * (SF_DEPTH_PENALTY**depth_levels)))
     return sf_games
 
 
@@ -346,7 +354,9 @@ def _apply_iteration_phase_config(iteration):
         for src, vals in sw.items():
             beta_chess.SOURCE_WEIGHTS[src] = vals
         phase_range = f"{config.get('phase_start', '?')}-{config.get('phase_end', '?')}"
-        print(f"[Phase {phase_range}] Source weights: {dict((k, v) for k, v in beta_chess.SOURCE_WEIGHTS.items() if k in ('selfplay', 'lichess', 'stockfish'))}")
+        print(
+            f"[Phase {phase_range}] Source weights: { {k: v for k, v in beta_chess.SOURCE_WEIGHTS.items() if k in ('selfplay', 'lichess', 'stockfish')} }"
+        )
     bq = config.get("batch_quotas")
     if bq:
         beta_chess.SOURCE_BATCH_QUOTAS = bq
@@ -367,54 +377,123 @@ def ensure_solved_val_data():
     print(f"No solved validation data found in {SOLVED_VAL_DIR}; auto-generating...")
     try:
         from create_solved_shards import generate_all_val_data
+
         generate_all_val_data(output_dir=SOLVED_VAL_DIR)
     except Exception as e:
         print(f"WARNING: Failed to auto-generate solved validation data: {e}")
-        print(f"Endgame validation will be skipped. Generate manually with:")
+        print("Endgame validation will be skipped. Generate manually with:")
         print(f"  python create_solved_shards.py --output-dir {SOLVED_VAL_DIR}")
 
 
+def _sample_rows_from_solved_npz(shard_path, num_samples):
+    """Memory-efficient: sample rows from a solved npz shard without loading all rows into memory."""
+    import random as _random
+
+    with np.load(shard_path, allow_pickle=True, encoding="latin1") as shard:
+        if "rows" in shard:
+            raw_rows = beta_chess._apply_fallback_source(shard["rows"].tolist(), "solved")
+            rows = beta_chess._coerce_dataset_rows(raw_rows)
+            n = min(num_samples, len(rows))
+            return _random.sample(rows, n)
+
+        if "states" not in shard:
+            return []
+
+        states = shard["states"]
+        num_total = states.shape[0] if states.ndim >= 2 else states.shape[0] // (8 * 8 * 16)
+
+        if "policies" in shard:
+            policies_arr = shard["policies"]
+        elif "moves" in shard:
+            policies_arr = shard["moves"]
+        elif "move_indices" in shard:
+            policies_arr = shard["move_indices"]
+        else:
+            return []
+
+        values = shard["values"] if "values" in shard else np.zeros(num_total)
+        q_values = shard.get("q_values", None)
+
+        n_sample = min(num_samples, num_total)
+        indices = _random.sample(range(num_total), n_sample)
+        spw, svw, _ = beta_chess._source_weights("solved")
+
+        rows = []
+        for idx in indices:
+            if states.ndim == 1:
+                start = idx * 8 * 8 * 16
+                state = states[start : start + 8 * 8 * 16].reshape(8, 8, 16).astype(np.float32)
+            else:
+                state = np.asarray(states[idx], dtype=np.float32)
+
+            policy = beta_chess._coerce_policy(policies_arr[idx])
+            val = float(values[idx])
+            q_v = float(q_values[idx]) if q_values is not None else val
+            rows.append(
+                [
+                    state,
+                    policy.astype(np.float32),
+                    val,
+                    q_v,
+                    float(spw),
+                    float(svw),
+                    "solved",
+                    float("nan"),
+                ]
+            )
+        return rows
+
+
 def evaluate_endgame_accuracy(model_path, solved_val_dir, sample_size):
+    import random as _random
+
     shards = _iter_shard_files(solved_val_dir)
     if not shards:
         print(f"No solved validation shards found in {solved_val_dir}; skipping endgame check")
         return None, 0
-    
+
     net = ChessNet()
     net.to(DEVICE)
     if not load_model_checkpoint(net, model_path, strict=True):
         raise RuntimeError(f"Could not load {model_path}")
     net.eval()
-    
-    all_rows = []
-    for shard in shards:
+
+    # Only load a few shards to avoid OOM (each shard contains ~20K positions)
+    # We need at most `sample_size` positions (default 10K); 2-3 shards is plenty
+    num_shards_to_load = min(len(shards), max(2, sample_size // 20000 + 2))
+    selected_shards = _random.sample(shards, num_shards_to_load)
+
+    sampled_rows = []
+    for shard in selected_shards:
+        if len(sampled_rows) >= sample_size:
+            break
         try:
-            rows = _load_training_shard(shard, "solved")
-            all_rows.extend(rows)
+            remaining = sample_size - len(sampled_rows)
+            shard_rows = _sample_rows_from_solved_npz(shard, remaining)
+            sampled_rows.extend(shard_rows)
         except Exception as e:
             print(f"Error loading solved shard {shard}: {e}")
-    
-    if len(all_rows) == 0:
+
+    if len(sampled_rows) == 0:
         return None, 0
-    
-    import random as _random
-    sampled = _random.sample(all_rows, min(sample_size, len(all_rows)))
-    
+
+    _random.shuffle(sampled_rows)
+
     correct = 0
     with torch.no_grad():
-        for i in range(0, len(sampled), 256):
-            batch = sampled[i:i + 256]
+        for i in range(0, len(sampled_rows), 256):
+            batch = sampled_rows[i : i + 256]
             states_np = np.stack([np.asarray(row[0], dtype=np.float32) for row in batch])
             states = torch.from_numpy(states_np).permute(0, 3, 1, 2).to(DEVICE)
             values_true = np.array([float(row[2]) for row in batch])
-            
+
             _, value_out, _ = net(states)
             pred_classes = torch.argmax(value_out, dim=1).cpu().numpy()
             true_classes = np.where(values_true > 0.5, 2, np.where(values_true < -0.5, 0, 1))
             correct += (pred_classes == true_classes).sum()
-    
-    accuracy = correct / len(sampled)
-    return accuracy, len(sampled)
+
+    accuracy = correct / len(sampled_rows)
+    return accuracy, len(sampled_rows)
 
 
 def run_stockfish_generation(iteration, total_games):
@@ -423,16 +502,17 @@ def run_stockfish_generation(iteration, total_games):
     os.makedirs(SF_OUTPUT_DIR, exist_ok=True)
 
     sentinel_files = [
-        os.path.join(SF_OUTPUT_DIR, f"_sf_worker_{w}_iter{iteration}_done")
-        for w in range(SF_NUM_WORKERS)
+        os.path.join(SF_OUTPUT_DIR, f"_sf_worker_{w}_iter{iteration}_done") for w in range(SF_NUM_WORKERS)
     ]
 
     all_done = all(os.path.exists(sf) for sf in sentinel_files)
     if all_done:
         existing_shards = _iter_shard_files(SF_OUTPUT_DIR)
         sf_shards = [s for s in existing_shards if f"iter{iteration}" in s or "depth" in s]
-        print(f"All {SF_NUM_WORKERS} Stockfish workers already completed for iteration {iteration}; "
-              f"reusing {len(sf_shards)} existing shard files")
+        print(
+            f"All {SF_NUM_WORKERS} Stockfish workers already completed for iteration {iteration}; "
+            f"reusing {len(sf_shards)} existing shard files"
+        )
         return
 
     if not os.path.exists(SF_ENGINE_PATH):
@@ -458,7 +538,7 @@ def run_stockfish_generation(iteration, total_games):
         resume_shard_idx = shard_offset
         if os.path.exists(ckpt_path):
             try:
-                with open(ckpt_path, "r") as f:
+                with open(ckpt_path) as f:
                     ckpt = json.load(f)
                 resume_from = int(ckpt.get("game_num", 0))
                 resume_shard_idx = int(ckpt.get("shard_idx", shard_offset))
@@ -469,30 +549,34 @@ def run_stockfish_generation(iteration, total_games):
         g = games_per_worker + (1 if w < remainder else 0)
         if g == 0:
             continue
-        worker_args_list.append({
-            "worker_id": w,
-            "engine_path": SF_ENGINE_PATH,
-            "depth": depth,
-            "num_games": g,
-            "game_limit": SF_GAME_LIMIT,
-            "output_dir": SF_OUTPUT_DIR,
-            "positions_per_shard": SF_POSITIONS_PER_SHARD,
-            "start_shard_idx": resume_shard_idx,
-            "iteration": iteration,
-            "engine_threads": SF_ENGINE_THREADS,
-            "engine_hash_mb": SF_ENGINE_HASH_MB,
-            "resume_from": resume_from,
-        })
+        worker_args_list.append(
+            {
+                "worker_id": w,
+                "engine_path": SF_ENGINE_PATH,
+                "depth": depth,
+                "num_games": g,
+                "game_limit": SF_GAME_LIMIT,
+                "output_dir": SF_OUTPUT_DIR,
+                "positions_per_shard": SF_POSITIONS_PER_SHARD,
+                "start_shard_idx": resume_shard_idx,
+                "iteration": iteration,
+                "engine_threads": SF_ENGINE_THREADS,
+                "engine_hash_mb": SF_ENGINE_HASH_MB,
+                "resume_from": resume_from,
+            }
+        )
         shard_offset += shards_per_worker
 
     if not worker_args_list:
         print(f"All Stockfish workers already completed for iter {iteration}")
         return
 
-    print(f"#############################")
-    print(f"# Stockfish gen iter {iteration}: {total_games} games "
-          f"({len(worker_args_list)} workers, depth={depth}, threads={SF_ENGINE_THREADS}, hash={SF_ENGINE_HASH_MB}MB) #")
-    print(f"#############################")
+    print("#############################")
+    print(
+        f"# Stockfish gen iter {iteration}: {total_games} games "
+        f"({len(worker_args_list)} workers, depth={depth}, threads={SF_ENGINE_THREADS}, hash={SF_ENGINE_HASH_MB}MB) #"
+    )
+    print("#############################")
 
     _prev_cuda_visible = os.environ.get("CUDA_VISIBLE_DEVICES", "__not_set__")
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
@@ -539,16 +623,13 @@ def run_net_training(iteration):
         try:
             shard_rows = _load_training_shard(path, "selfplay")
             datasets.extend(shard_rows)
-            if (
-                MAX_CURRENT_ITERATION_POSITIONS > 0
-                and len(datasets) > MAX_CURRENT_ITERATION_POSITIONS
-            ):
+            if MAX_CURRENT_ITERATION_POSITIONS > 0 and len(datasets) > MAX_CURRENT_ITERATION_POSITIONS:
                 datasets = random.sample(datasets, MAX_CURRENT_ITERATION_POSITIONS)
         except Exception as e:
             print(f"Error loading {path}: {e}")
 
     load_sec = time.time() - t_load
-    print(f"Loaded {len(datasets)} positions in {load_sec:.2f}s ({len(datasets)/max(1e-6,load_sec):.0f} pos/s)")
+    print(f"Loaded {len(datasets)} positions in {load_sec:.2f}s ({len(datasets) / max(1e-6, load_sec):.0f} pos/s)")
 
     if len(datasets) == 0:
         print(f"No self-play data found for iteration {iteration} -- relying on external data only")
@@ -570,9 +651,7 @@ def run_net_training(iteration):
         net = compile_model(net, _compile_mode)
 
     best_checkpoint = train(net, datasets, iteration)
-    if best_checkpoint is None:
-        save_model_checkpoint(net, save_as)
-    elif os.path.abspath(best_checkpoint) != os.path.abspath(save_as):
+    if best_checkpoint is None or os.path.abspath(best_checkpoint) != os.path.abspath(save_as):
         save_model_checkpoint(net, save_as)
 
     print(f"Training iteration {iteration} completed, saved to {save_as}")
@@ -601,21 +680,34 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
 
         if cand_acc is not None and base_acc is not None and n > 0:
             delta = cand_acc - base_acc
-            print(f"Endgame WDL accuracy: candidate={cand_acc:.3f}, baseline={base_acc:.3f}, delta={delta:+.3f} ({n} positions)")
+            print(
+                f"Endgame WDL accuracy: candidate={cand_acc:.3f}, baseline={base_acc:.3f}, delta={delta:+.3f} ({n} positions)"
+            )
 
             if delta < -ENDGAME_REGRESSION_THRESHOLD:
-                print(f"Endgame regression {delta:+.3f} exceeds threshold {-ENDGAME_REGRESSION_THRESHOLD}; REJECTING candidate")
+                print(
+                    f"Endgame regression {delta:+.3f} exceeds threshold {-ENDGAME_REGRESSION_THRESHOLD}; REJECTING candidate"
+                )
                 shutil.copy2(baseline_path, candidate_path)
-                results = {"iteration": iteration, "promoted": False, "rejection_reason": "endgame_regression",
-                           "candidate_accuracy": float(cand_acc), "baseline_accuracy": float(base_acc),
-                           "endgame_delta": float(delta)}
+                results = {
+                    "iteration": iteration,
+                    "promoted": False,
+                    "rejection_reason": "endgame_regression",
+                    "candidate_accuracy": float(cand_acc),
+                    "baseline_accuracy": float(base_acc),
+                    "endgame_delta": float(delta),
+                }
                 append_promotion_log(PROMOTION_LOG, results)
                 return False
             elif delta < 0:
                 effective_promotion = PROMOTION_SCORE + 0.03
-                print(f"Minor endgame regression {delta:+.3f}; raising promotion bar {PROMOTION_SCORE:.2f} -> {effective_promotion:.2f}")
+                print(
+                    f"Minor endgame regression {delta:+.3f}; raising promotion bar {PROMOTION_SCORE:.2f} -> {effective_promotion:.2f}"
+                )
             else:
-                print(f"Endgame accuracy stable or improved (delta={delta:+.3f}); normal promotion bar ({effective_promotion:.2f})")
+                print(
+                    f"Endgame accuracy stable or improved (delta={delta:+.3f}); normal promotion bar ({effective_promotion:.2f})"
+                )
         else:
             print("No solved validation data; skipping endgame check")
 
@@ -672,12 +764,10 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
     append_promotion_log(PROMOTION_LOG, results)
 
     print(
-        f"Candidate score: {results['candidate_score_rate']:.3f} "
-        f"({results['candidate_score']:.1f}/{results['games']})"
+        f"Candidate score: {results['candidate_score_rate']:.3f} ({results['candidate_score']:.1f}/{results['games']})"
     )
     print(
-        f"W/D/L from candidate perspective: "
-        f"{results['candidate_wins']}/{results['draws']}/{results['baseline_wins']}"
+        f"W/D/L from candidate perspective: {results['candidate_wins']}/{results['draws']}/{results['baseline_wins']}"
     )
     if SPRT_ENABLED:
         print(f"SPRT stop reason: {results.get('sprt_stop_reason', 'N/A')}")
@@ -698,12 +788,13 @@ def _handle_interrupt(signum, frame):
 def _gpu_info():
     if not torch.cuda.is_available():
         return "cpu"
-    vram = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+    vram = torch.cuda.get_device_properties(0).total_memory / (1024**3)
     return f"cuda ({vram:.1f}GB VRAM)"
 
 
 def print_startup_banner(start_iteration, legacy_info, skip_legacy):
     from beta_chess import ChessNet as _CN
+
     _tmp = _CN()
     _params_m = sum(p.numel() for p in _tmp.parameters()) / 1e6
     del _tmp
@@ -716,42 +807,47 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
         print(f"BetaChess Pipeline -- Resuming from iteration {start_iteration}")
     print("=" * 70)
 
-    print(f"  Current model:   {beta_chess.NUM_RESIDUAL_BLOCKS} blocks x {beta_chess.CONV_CHANNELS} channels"
-          f"  |  ~{_params_m:.1f}M params"
-          f"  |  batch {beta_chess.BATCH_SIZE}")
+    print(
+        f"  Current model:   {beta_chess.NUM_RESIDUAL_BLOCKS} blocks x {beta_chess.CONV_CHANNELS} channels"
+        f"  |  ~{_params_m:.1f}M params"
+        f"  |  batch {beta_chess.BATCH_SIZE}"
+    )
     print(f"  Checkpoint dir:  model_data/{beta_chess.CHECKPOINT_PREFIX}_*")
     print(f"  Device:          {_gpu_info()}")
 
     if SF_ENABLED:
-        sf0 = max(SF_MIN, int(SF_INITIAL * (SF_DECAY ** start_iteration)))
+        sf0 = max(SF_MIN, int(SF_INITIAL * (SF_DECAY**start_iteration)))
         mcts0 = _compute_mcts_games(start_iteration, sf0)
-        print(f"\n  Stockfish pipeline:  enabled")
-        print(f"    Engine:          {SF_ENGINE_PATH}  depth={SF_DEPTH}->{SF_MAX_DEPTH}  threads={SF_ENGINE_THREADS}  hash={SF_ENGINE_HASH_MB}MB")
-        print(f"    Games/iter:      {SF_TOTAL_TARGET} total = SF({sf0}) + lichess_equiv({SF_LICHESS_EQUIV}) + MCTS({mcts0})")
+        print("\n  Stockfish pipeline:  enabled")
+        print(
+            f"    Engine:          {SF_ENGINE_PATH}  depth={SF_DEPTH}->{SF_MAX_DEPTH}  threads={SF_ENGINE_THREADS}  hash={SF_ENGINE_HASH_MB}MB"
+        )
+        print(
+            f"    Games/iter:      {SF_TOTAL_TARGET} total = SF({sf0}) + lichess_equiv({SF_LICHESS_EQUIV}) + MCTS({mcts0})"
+        )
         print(f"    Decay:           {SF_INITIAL} * {SF_DECAY:.3f}^iter, floor={SF_MIN}")
     else:
-        print(f"\n  Stockfish pipeline:  disabled")
+        print("\n  Stockfish pipeline:  disabled")
 
     if legacy_info and legacy_info.get("exists") and not skip_legacy:
         li = legacy_info
-        print(f"\n  Legacy self-play model (iter0 only):")
+        print("\n  Legacy self-play model (iter0 only):")
         print(f"    Checkpoint:    {li['checkpoint_path']}")
         print(f"    Architecture:  {li['blocks']} blocks x {li['channels']} channels  |  ~{li['params']}")
         print(f"    Status:        {li['status']}")
     elif skip_legacy:
-        print(f"\n  Legacy self-play:  SKIPPED (--no-legacy flag)")
+        print("\n  Legacy self-play:  SKIPPED (--no-legacy flag)")
     else:
         print(f"\n  Legacy self-play:  not configured (SKIP_MCTS_UNTIL={SKIP_MCTS_UNTIL}, no legacy needed)")
 
     if start_iteration == 0 and SKIP_MCTS_UNTIL > 0 and not skip_legacy:
-        print(f"\n  Iteration 0 data plan:")
-        print(f"    o 70% legacy self-play (generated by iter3 small model above)")
-        print(f"    o 30% lichess human games (curriculum controlled)")
+        print("\n  Iteration 0 data plan:")
+        print("    o 70% legacy self-play (generated by iter3 small model above)")
+        print("    o 30% lichess human games (curriculum controlled)")
         print(f"    o Stockfish games: {_compute_stockfish_games(0)} (if enabled)")
         print(f"    o MCTS self-play starts at iteration {SKIP_MCTS_UNTIL}")
     elif start_iteration == 0:
-        print(f"\n  Iteration 0:  MCTS self-play + lichess (curriculum decay) "
-              f"+ SF({_compute_stockfish_games(0)})")
+        print(f"\n  Iteration 0:  MCTS self-play + lichess (curriculum decay) + SF({_compute_stockfish_games(0)})")
     else:
         sf_n = _compute_stockfish_games(start_iteration)
         mcts_n = _compute_mcts_games(start_iteration, sf_n)
@@ -765,6 +861,7 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
 
 if __name__ == "__main__":
     import argparse
+
     parser = argparse.ArgumentParser(
         description="BetaChess Training Pipeline",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -779,43 +876,53 @@ Examples:
   python pipeline.py --no-mcts --no-eval    Train only, skip MCTS and evaluation
   python pipeline.py --resume               Resume from last checkpoint
   python pipeline.py --device cpu           Force CPU training
-        """
+        """,
     )
-    parser.add_argument("--dry-run", "--audit", dest="dry_run", action="store_true",
-                        help="Run pre-flight audit and exit (no training)")
-    parser.add_argument("--num-workers", type=int, default=None,
-                        help="Override DataLoader num_workers (default: auto-detect)")
-    parser.add_argument("--max-positions", type=int, default=None,
-                        help="Override MAX_TRAIN_POSITIONS cap")
-    parser.add_argument("--profile", action="store_true",
-                        help="Enable detailed memory/GPU profiling")
-    parser.add_argument("--skip-memory-check", action="store_true",
-                        help="Skip memory budget pre-check")
-    parser.add_argument("--no-symmetry", action="store_true",
-                        help="Disable symmetry augmentation")
-    parser.add_argument("--start-iter", type=int, default=None,
-                        help="Start from specific iteration")
-    parser.add_argument("--end-iter", type=int, default=None,
-                        help="End at specific iteration (inclusive)")
-    parser.add_argument("--no-mcts", action="store_true",
-                        help="Skip MCTS self-play entirely")
-    parser.add_argument("--no-train", action="store_true",
-                        help="Skip training entirely")
-    parser.add_argument("--no-eval", action="store_true",
-                        help="Skip evaluation/promotion gate")
-    parser.add_argument("--resume", action="store_true",
-                        help="Resume from last training checkpoint")
-    parser.add_argument("--device", type=str, default=None,
-                        help="Force device (cpu, cuda, cuda:0)")
-    parser.add_argument("--compile-model", action="store_true",
-                        help="Apply torch.compile to the model for training and inference")
-    parser.add_argument("--compile-mode", default="reduce-overhead",
-                        choices=["default", "reduce-overhead", "max-autotune"],
-                        help="torch.compile mode (default: reduce-overhead)")
-    parser.add_argument("--fresh", action="store_true",
-                        help="Delete any existing checkpoint and start training from iteration 0")
-    parser.add_argument("--no-legacy", action="store_true",
-                        help="Skip legacy self-play generation even on fresh start")
+    parser.add_argument(
+        "--dry-run",
+        "--audit",
+        dest="dry_run",
+        action="store_true",
+        help="Run pre-flight audit and exit (no training)",
+    )
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=None,
+        help="Override DataLoader num_workers (default: auto-detect)",
+    )
+    parser.add_argument("--max-positions", type=int, default=None, help="Override MAX_TRAIN_POSITIONS cap")
+    parser.add_argument("--profile", action="store_true", help="Enable detailed memory/GPU profiling")
+    parser.add_argument("--skip-memory-check", action="store_true", help="Skip memory budget pre-check")
+    parser.add_argument("--no-symmetry", action="store_true", help="Disable symmetry augmentation")
+    parser.add_argument("--start-iter", type=int, default=None, help="Start from specific iteration")
+    parser.add_argument("--end-iter", type=int, default=None, help="End at specific iteration (inclusive)")
+    parser.add_argument("--no-mcts", action="store_true", help="Skip MCTS self-play entirely")
+    parser.add_argument("--no-train", action="store_true", help="Skip training entirely")
+    parser.add_argument("--no-eval", action="store_true", help="Skip evaluation/promotion gate")
+    parser.add_argument("--resume", action="store_true", help="Resume from last training checkpoint")
+    parser.add_argument("--device", type=str, default=None, help="Force device (cpu, cuda, cuda:0)")
+    parser.add_argument(
+        "--compile-model",
+        action="store_true",
+        help="Apply torch.compile to the model for training and inference",
+    )
+    parser.add_argument(
+        "--compile-mode",
+        default="reduce-overhead",
+        choices=["default", "reduce-overhead", "max-autotune"],
+        help="torch.compile mode (default: reduce-overhead)",
+    )
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="Delete any existing checkpoint and start training from iteration 0",
+    )
+    parser.add_argument(
+        "--no-legacy",
+        action="store_true",
+        help="Skip legacy self-play generation even on fresh start",
+    )
     args = parser.parse_args()
     _compile_model = args.compile_model
     _compile_mode = args.compile_mode
@@ -825,6 +932,7 @@ Examples:
         print("[PIPELINE] --dry-run: running pre-flight audit only")
         try:
             from audit import run_audit
+
             exit_code = run_audit(full=False)
         except ImportError as e:
             print(f"[ERROR] Cannot import audit module: {e}")
@@ -838,7 +946,7 @@ Examples:
 
     signal.signal(signal.SIGINT, _handle_interrupt)
     signal.signal(signal.SIGTERM, _handle_interrupt)
-    if hasattr(signal, 'SIGBREAK'):
+    if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, _handle_interrupt)
     torch.backends.cudnn.benchmark = torch.cuda.is_available()
     torch.backends.cuda.matmul.allow_tf32 = True
@@ -853,42 +961,43 @@ Examples:
         _FORCE_NUM_WORKERS = args.num_workers
         beta_chess._FORCE_NUM_WORKERS = args.num_workers
         print(f"[CLI] Override: num_workers={args.num_workers}")
-    
+
     if args.max_positions is not None:
         beta_chess.MAX_TRAIN_POSITIONS = args.max_positions
         beta_chess.MAX_TRAIN_POSITIONS_AUTO = False
         print(f"[CLI] Override: max_train_positions={args.max_positions}")
-    
+
     if args.profile:
         beta_chess.PROFILE_RESOURCES = True
         print("[CLI] Profiling enabled")
-    
+
     if args.no_symmetry:
         beta_chess.AUGMENT_SYMMETRY = False
         print("[CLI] Symmetry augmentation disabled")
-    
+
     if args.start_iter is not None:
         start_iteration = args.start_iter
         print(f"[CLI] Override: start_iteration={start_iteration}")
-    
+
     if args.end_iter is not None:
         NUM_ITERATIONS = args.end_iter
         print(f"[CLI] Override: NUM_ITERATIONS={NUM_ITERATIONS}")
-    
+
     if args.no_mcts:
         SKIP_MCTS_UNTIL = NUM_ITERATIONS + 1
         print("[CLI] MCTS self-play disabled for all iterations")
-    
+
     if args.no_train:
         _NO_TRAIN = True
         print("[CLI] Training disabled -- only MCTS will run")
-    
+
     if args.no_eval:
         EVALUATION_ENABLED = False
         print("[CLI] Evaluation/promotion gate disabled")
-    
+
     if args.device:
         import torch as _torch
+
         os.environ["FORCE_DEVICE"] = args.device
         if args.device == "cpu":
             beta_chess._DEVICE = _torch.device("cpu")
@@ -958,7 +1067,9 @@ Examples:
 
                 sf_games = _compute_stockfish_games(iteration)
                 if sf_games > 0:
-                    print(f"Stockfish plan: {sf_games} games at depth={_compute_stockfish_depth(iteration)} (of {SF_TOTAL_TARGET} target)")
+                    print(
+                        f"Stockfish plan: {sf_games} games at depth={_compute_stockfish_depth(iteration)} (of {SF_TOTAL_TARGET} target)"
+                    )
                     run_stockfish_generation(iteration, sf_games)
                 else:
                     print(f"Stockfish: skipped (sf_games={sf_games})")
@@ -967,7 +1078,9 @@ Examples:
                     print(f"Skipping self-play MCTS (iteration {iteration} < SKIP_MCTS_UNTIL={SKIP_MCTS_UNTIL})")
                 else:
                     mcts_games = _compute_mcts_games(iteration, sf_games)
-                    print(f"MCTS plan: {mcts_games} games (target {SF_TOTAL_TARGET} - {sf_games} sf - {SF_LICHESS_EQUIV} lichess_equiv)")
+                    print(
+                        f"MCTS plan: {mcts_games} games (target {SF_TOTAL_TARGET} - {sf_games} sf - {SF_LICHESS_EQUIV} lichess_equiv)"
+                    )
                     run_MCTS(iteration, override_games=mcts_games)
                 if not _NO_TRAIN:
                     run_net_training(iteration)
@@ -981,10 +1094,10 @@ Examples:
                 print("Progress saved. Resume later with: python pipeline.py")
                 sys.exit(0)
             except Exception as e:
-                print(f"\n{'='*60}")
+                print(f"\n{'=' * 60}")
                 print(f"  PIPELINE CRASH at iteration {iteration if 'iteration' in dir() else '?'}")
                 print(f"  Error: {type(e).__name__}: {e}")
-                print(f"{'='*60}")
+                print(f"{'=' * 60}")
                 traceback.print_exc()
                 _gc_module.collect()
                 if torch.cuda.is_available():

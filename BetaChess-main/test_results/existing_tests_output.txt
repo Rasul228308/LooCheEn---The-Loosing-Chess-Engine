@@ -2,30 +2,31 @@ Auto-detected CUDA (3.0GB VRAM)
 Auto-detected CUDA (3.0GB VRAM)
 Loaded training settings
 INPUT_CHANNELS: 16
-NUM_RESIDUAL_BLOCKS: 8
-CONV_CHANNELS: 128
-SE_CHANNELS: 16
-POLICY_CHANNELS: 32
-VALUE_FC_SIZE: 64
-POLICY_LOSS_WEIGHT: 1.0
-VALUE_LOSS_WEIGHT: 1.0
-Q_LOSS_WEIGHT: 0.5
-MOVES_LEFT_LOSS_WEIGHT: 0.1
-BATCH_SIZE: 64
+NUM_RESIDUAL_BLOCKS: 12
+CONV_CHANNELS: 256
+SE_CHANNELS: 64
+POLICY_CHANNELS: 64
+VALUE_FC_SIZE: 80
+POLICY_LOSS_WEIGHT: 1.5
+VALUE_LOSS_WEIGHT: 0.5
+Q_LOSS_WEIGHT: 0.25
+MOVES_LEFT_LOSS_WEIGHT: 0.2
+BATCH_SIZE: 256
 LEARNING_RATE: 0.002
 WEIGHT_DECAY: 0.01
 WARMUP_EPOCHS: 5
 GRAD_CLIP_NORM: 1.0
 LR_SCHEDULER: cosine
-GRADIENT_ACCUMULATION_STEPS: 4
+GRADIENT_ACCUMULATION_STEPS: 1
 SAVE_LOSS_PLOT: True
 NUM_EPOCHS: 256
-MAX_REPLAY_POSITIONS: 50000
-MAX_TRAIN_POSITIONS: 150000
-MAX_EXTERNAL_POSITIONS: 50000
-EXTERNAL_DATA_DIRS: lichess=datasets/human_antichess, book=datasets/book, solved=datasets/solved
-SOURCE_FRACTION_LIMITS: {'lichess': 0.2, 'book': 0.1, 'solved': 0.1}
-SOURCE_WEIGHTS: {'selfplay': (1.0, 1.0, 1.0), 'solved': (1.0, 1.0, 0.0), 'book': (0.2, 0.0, 0.0), 'lichess': (0.3, 0.1, 0.0), 'unknown': (1.0, 1.0, 0.0)}
+MAX_REPLAY_POSITIONS: 0
+MAX_TRAIN_POSITIONS: 0
+MAX_EXTERNAL_POSITIONS: 500000
+EXTERNAL_DATA_DIRS: lichess=datasets/human_antichess_strict, stockfish=datasets/stockfish, book=datasets/book, solved=datasets/solved
+SOURCE_FRACTION_LIMITS: {'lichess': 0.5, 'book': 0.1, 'solved': 0.1, 'stockfish': 0.5, 'legacy': 0.3, 'opening_book': 0.05}
+SOURCE_WEIGHTS: {'selfplay': (1.0, 1.0, 1.0), 'solved': (1.0, 1.0, 0.0), 'book': (0.2, 0.0, 0.0), 'lichess': (0.5, 0.5, 0.0), 'stockfish': (1.0, 1.0, 0.0), 'legacy': (0.5, 0.3, 0.3), 'opening_book': (0.0, 0.8, 0.0), 'unknown': (1.0, 1.0, 0.0)}
+WATCHDOG: GPU>80C CPU>95% after 2 consecutive checks
 
 test_compile_helper_noop_when_disabled (test_core.BenchmarkTests.test_compile_helper_noop_when_disabled) ... ok
 test_random_antichess_legal_moves_roundtrip (test_core.EncodingTests.test_random_antichess_legal_moves_roundtrip) ... ok
@@ -51,6 +52,6 @@ test_source_quota_sampler_empty_source (test_core.TrainingDataTests.test_source_
 test_source_quota_sampler_respects_quotas (test_core.TrainingDataTests.test_source_quota_sampler_respects_quotas) ... ok
 
 ----------------------------------------------------------------------
-Ran 22 tests in 0.246s
+Ran 22 tests in 0.282s
 
 OK

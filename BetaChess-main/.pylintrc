@@ -1,0 +1,46 @@
+[MASTER]
+ignore=venv,.venv,__pycache__,.git,datasets,model_data,eval_pgns,test_results,engines,generate_sf_data_rs,.github
+init-hook="import sys; from pathlib import Path; sys.path.insert(0, str(Path.cwd()))"
+
+[MESSAGES CONTROL]
+disable=
+    C0114,C0115,C0116,              # missing-module/class/function-docstring
+    C0301,                           # line-too-long (ruff handles this)
+    C0302,                           # too-many-lines-in-module
+    R0801,                           # duplicate-code (monoliths have intentional overlap)
+    R0901,R0902,R0903,R0904,        # too-many-ancestors/instance-attributes/too-few-public-methods/too-many-public-methods
+    R0911,R0912,R0913,R0914,R0915,  # too-many-return-statements/branches/arguments/locals/statements
+    R1702,                           # too-many-nested-blocks
+    W0511,                           # fixme (TODO/FIXME are intentional roadmap markers)
+    W0703,                           # broad-except (PyTorch, subprocess, I/O need broad catches)
+    W1203,                           # logging-fstring-interpolation
+    E0401,                           # import-error (dynamic sys.path from pipeline)
+    E1101,                           # no-member (PyTorch dynamic attributes trigger false positives)
+
+[REPORTS]
+output-format=text
+reports=no
+score=no
+
+[FORMAT]
+max-line-length=120
+
+[DESIGN]
+max-args=12
+max-locals=25
+max-returns=10
+max-branches=20
+max-statements=80
+max-parents=10
+max-attributes=15
+min-public-methods=0
+max-public-methods=40
+
+[BASIC]
+good-names=i,j,k,x,y,_,fp,fn,tp,tn,id,fn,ex,qv,el,el0,wl,dl
+
+[IMPORTS]
+allow-wildcard-with-all=yes
+
+[EXCEPTIONS]
+overgeneral-exceptions=builtins.Exception

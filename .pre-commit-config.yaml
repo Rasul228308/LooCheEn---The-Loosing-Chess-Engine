@@ -1,0 +1,65 @@
+repos:
+  # ------------------------------------------------------------------
+  # BLOCKING HOOKS
+  # ------------------------------------------------------------------
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.5.0
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: [--maxkb=5000]
+
+  # ------------------------------------------------------------------
+  # ADVISORY HOOKS (non-blocking — always passes, issues shown only)
+  # ------------------------------------------------------------------
+  - repo: local
+    hooks:
+      - id: mypy-advisory
+        name: mypy — static type analysis (advisory)
+        entry: python BetaChess-main/tools/advisory_hook.py mypy
+        language: python
+        additional_dependencies: [mypy]
+        args: [BetaChess-main, --config-file=BetaChess-main/pyproject.toml]
+        pass_filenames: false
+        always_run: true
+        require_serial: true
+
+      - id: pylint-advisory
+        name: pylint — code quality (advisory)
+        entry: python BetaChess-main/tools/advisory_hook.py pylint
+        language: python
+        additional_dependencies: [pylint]
+        args:
+          [
+            "--rcfile=BetaChess-main/.pylintrc",
+            BetaChess-main/beta_chess.py,
+            BetaChess-main/MCTS.py,
+            BetaChess-main/pipeline.py,
+            BetaChess-main/encoding.py,
+            BetaChess-main/evaluation.py,
+          ]
+        pass_filenames: false
+        always_run: true
+        require_serial: true
+
+      - id: bandit-advisory
+        name: bandit — security lint (advisory)
+        entry: python BetaChess-main/tools/advisory_hook.py bandit
+        language: python
+        additional_dependencies: [bandit]
+        args: [-c, BetaChess-main/pyproject.toml, -r, BetaChess-main, --quiet]
+        pass_filenames: false
+        always_run: true
+        require_serial: true

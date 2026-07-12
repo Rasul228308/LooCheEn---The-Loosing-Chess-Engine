@@ -3,18 +3,17 @@
 import json
 import math
 import os
-import pickle
 import time
-from contextlib import contextmanager
 from collections import defaultdict
+from contextlib import contextmanager
 
 import chess
 import chess.variant
 import numpy as np
 import torch
 
-import encoding
 import book_starts
+import encoding
 import transposition
 from beta_chess import get_device
 
@@ -65,41 +64,34 @@ def load_settings():
         return
     _settings_loaded = True
 
-    with open("settings.json") as f:
-        data = json.load(f)
+    from config import load_config
 
-    general = data.get("general", {})
-    PROFILE_RESOURCES = bool(general.get("profile_resources", PROFILE_RESOURCES))
-    settings = data.get("mcts", {})
-    NUM_GAMES = int(settings.get("num_games", NUM_GAMES))
-    NUM_READS = int(settings.get("num_reads", NUM_READS))
-    GAME_MOVE_LIMIT = int(settings.get("game_move_limit", GAME_MOVE_LIMIT))
-    PROBABILITY_OF_SUBTREE_REUSE = float(
-        settings.get("probability_of_subtree_reuse", PROBABILITY_OF_SUBTREE_REUSE)
-    )
-    BATCH_SIZE_INFERENCE = int(
-        settings.get("inference_batch_size", BATCH_SIZE_INFERENCE)
-    )
-    ENABLE_INFERENCE_BATCHING = bool(
-        settings.get("enable_inference_batching", ENABLE_INFERENCE_BATCHING)
-    )
-    C_PUCT = float(settings.get("c_puct", C_PUCT))
-    FPU_REDUCTION = float(settings.get("fpu_reduction", FPU_REDUCTION))
-    DIRICHLET_ALPHA = float(settings.get("dirichlet_alpha", DIRICHLET_ALPHA))
-    DIRICHLET_EPSILON = float(settings.get("dirichlet_epsilon", DIRICHLET_EPSILON))
-    DIRICHLET_ALPHA_DECAY = float(settings.get("dirichlet_alpha_decay", DIRICHLET_ALPHA_DECAY))
-    ADD_ROOT_NOISE = bool(settings.get("add_root_noise", ADD_ROOT_NOISE))
-    SEARCH_MODE = str(settings.get("mode", SEARCH_MODE))
-    SELF_PLAY_TEMPERATURE = float(
-        settings.get("self_play_temperature", SELF_PLAY_TEMPERATURE)
-    )
-    TEMPERATURE_MOVES = int(settings.get("temperature_moves", TEMPERATURE_MOVES))
-    VIRTUAL_LOSS = float(settings.get("virtual_loss", VIRTUAL_LOSS))
-    EVAL_TEMPERATURE = float(settings.get("eval_temperature", EVAL_TEMPERATURE))
-    INFERENCE_BACKEND = str(settings.get("inference_backend", INFERENCE_BACKEND))
-    SP_VALUE_WEIGHT_INITIAL = float(settings.get("selfplay_value_weight_initial", SP_VALUE_WEIGHT_INITIAL))
-    SP_VALUE_WEIGHT_RAMP = float(settings.get("selfplay_value_weight_ramp_per_iter", SP_VALUE_WEIGHT_RAMP))
-    SP_VALUE_WEIGHT_MAX = float(settings.get("selfplay_value_weight_max", SP_VALUE_WEIGHT_MAX))
+    cfg = load_config()
+    s = cfg.mcts
+    g = cfg.general
+
+    PROFILE_RESOURCES = bool(g.profile_resources)
+    NUM_GAMES = int(s.num_games)
+    NUM_READS = int(s.num_reads)
+    GAME_MOVE_LIMIT = int(s.game_move_limit)
+    PROBABILITY_OF_SUBTREE_REUSE = float(s.probability_of_subtree_reuse)
+    BATCH_SIZE_INFERENCE = int(s.inference_batch_size)
+    ENABLE_INFERENCE_BATCHING = bool(s.enable_inference_batching)
+    C_PUCT = float(s.c_puct)
+    FPU_REDUCTION = float(s.fpu_reduction)
+    DIRICHLET_ALPHA = float(s.dirichlet_alpha)
+    DIRICHLET_EPSILON = float(s.dirichlet_epsilon)
+    DIRICHLET_ALPHA_DECAY = float(s.dirichlet_alpha_decay)
+    ADD_ROOT_NOISE = bool(s.add_root_noise)
+    SEARCH_MODE = str(s.mode)
+    SELF_PLAY_TEMPERATURE = float(s.self_play_temperature)
+    TEMPERATURE_MOVES = int(s.temperature_moves)
+    VIRTUAL_LOSS = float(s.virtual_loss)
+    EVAL_TEMPERATURE = float(s.eval_temperature)
+    INFERENCE_BACKEND = str(s.inference_backend)
+    SP_VALUE_WEIGHT_INITIAL = float(s.selfplay_value_weight_initial)
+    SP_VALUE_WEIGHT_RAMP = float(s.selfplay_value_weight_ramp_per_iter)
+    SP_VALUE_WEIGHT_MAX = float(s.selfplay_value_weight_max)
 
     print("Loaded MCTS settings")
     print(f"NUM_GAMES: {NUM_GAMES}")
@@ -121,10 +113,11 @@ def load_settings():
 
     global ONNX_SESSION
     if INFERENCE_BACKEND == "onnx":
-        onnx_path = settings.get("onnx_path", "model_data/chessnet.onnx")
+        onnx_path = s.onnx_path
         if os.path.exists(onnx_path):
             try:
                 from onnx_export import load_onnx_session
+
                 ONNX_SESSION = load_onnx_session(onnx_path)
                 print(f"Loaded ONNX session from {onnx_path}")
             except Exception as exc:
@@ -410,18 +403,12 @@ class UCTNode:
             return child_priors
         if alpha is None:
             alpha = DIRICHLET_ALPHA
-        noise = np.random.dirichlet(
-            np.full([child_priors.size], alpha, dtype=np.float32)
-        ).astype(np.float32)
-        return ((1.0 - DIRICHLET_EPSILON) * child_priors) + (
-            DIRICHLET_EPSILON * noise
-        )
+        noise = np.random.dirichlet(np.full([child_priors.size], alpha, dtype=np.float32)).astype(np.float32)
+        return ((1.0 - DIRICHLET_EPSILON) * child_priors) + (DIRICHLET_EPSILON * noise)
 
     def expand(self, child_priors):
         with profile_section(self.profiler, "expand_legal_actions"):
-            action_idxs = np.asarray(
-                encoding.legal_action_indices(self.game), dtype=np.int32
-            )
+            action_idxs = np.asarray(encoding.legal_action_indices(self.game), dtype=np.int32)
         if action_idxs.size == 0:
             self.is_expanded = False
             self.action_idxes = np.empty(0, dtype=np.int32)
@@ -435,22 +422,14 @@ class UCTNode:
             if prior_sum > 0.0:
                 legal_priors = legal_priors / prior_sum
             else:
-                legal_priors = np.full(
-                    action_idxs.size, 1.0 / action_idxs.size, dtype=np.float32
-                )
+                legal_priors = np.full(action_idxs.size, 1.0 / action_idxs.size, dtype=np.float32)
 
-            if (
-                self.add_root_noise
-                and self.parent is not None
-                and self.parent.parent is None
-            ):
+            if self.add_root_noise and self.parent is not None and self.parent.parent is None:
                 legal_priors = self.add_dirichlet_noise(legal_priors)
 
             self.is_expanded = True
             self.action_idxes = action_idxs
-            self.action_to_slot = {
-                int(action): slot for slot, action in enumerate(self.action_idxes)
-            }
+            self.action_to_slot = {int(action): slot for slot, action in enumerate(self.action_idxes)}
             self.child_priors = legal_priors.astype(np.float32, copy=False)
             self.child_total_value = np.zeros(action_idxs.size, dtype=np.float32)
             self.child_number_visits = np.zeros(action_idxs.size, dtype=np.float32)
@@ -564,8 +543,12 @@ def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, tt=None, profiler=Non
                 action_idxs = leaf_node.action_idxes
                 if action_idxs.size > 0:
                     raw_legal = child_priors_batch[idx][action_idxs].astype(np.float32)
-                    tt.store(fen, q_val, raw_priors=raw_legal,
-                             action_indices=action_idxs.astype(np.int16))
+                    tt.store(
+                        fen,
+                        q_val,
+                        raw_priors=raw_legal,
+                        action_indices=action_idxs.astype(np.int16),
+                    )
                 else:
                     tt.store_q_only(fen, q_val)
 
@@ -743,10 +726,9 @@ def UCT_search(
             with profile_section(profiler, "single_tensor_build"):
                 encoded_s = torch.from_numpy(encoded_s).float().to(DEVICE)
 
-            with profile_section(profiler, "network_inference"):
-                with torch.inference_mode():
-                    outputs = net(encoded_s.unsqueeze(0))
-                    child_priors, value_output = outputs[0], outputs[1]
+            with profile_section(profiler, "network_inference"), torch.inference_mode():
+                outputs = net(encoded_s.unsqueeze(0))
+                child_priors, value_output = outputs[0], outputs[1]
 
             with profile_section(profiler, "network_output_to_numpy"):
                 child_priors = child_priors.detach().cpu().numpy().reshape(-1)
@@ -769,10 +751,7 @@ def UCT_search(
 
 
 def update_root_node(root, selected_move, next_game_state):
-    if (
-        selected_move in root.children
-        and np.random.random_sample() < PROBABILITY_OF_SUBTREE_REUSE
-    ):
+    if selected_move in root.children and np.random.random_sample() < PROBABILITY_OF_SUBTREE_REUSE:
         new_root = root.children[selected_move]
         new_root.parent = DummyNode()
         new_root.number_visits = float(max(1.0, new_root.child_number_visits.sum()))
@@ -820,10 +799,7 @@ def select_action_by_temperature(board, policy, search_mode=None):
     if board.fullmove_number <= TEMPERATURE_MOVES and temperature > 1e-6:
         scaled = np.power(legal_probs, 1.0 / temperature)
         scaled_sum = float(scaled.sum())
-        if scaled_sum <= 0.0:
-            scaled = np.full(len(legal_moves), 1.0 / len(legal_moves))
-        else:
-            scaled = scaled / scaled_sum
+        scaled = np.full(len(legal_moves), 1.0 / len(legal_moves)) if scaled_sum <= 0.0 else scaled / scaled_sum
         return int(np.random.choice(legal_moves, p=scaled))
 
     return int(legal_moves[int(np.argmax(legal_probs))])
@@ -892,10 +868,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         root = None
         game_moves = 0
 
-        while (
-            terminal_value(current_board) is None
-            and current_board.fullmove_number <= GAME_MOVE_LIMIT
-        ):
+        while terminal_value(current_board) is None and current_board.fullmove_number <= GAME_MOVE_LIMIT:
             board_state = encoding.encode_board(current_board)
             side_to_move = current_board.turn
             _, root = UCT_search(
@@ -945,22 +918,25 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
             z_value = white_value if side_to_move == chess.WHITE else -white_value
             q_value = root_q if side_to_move == chess.WHITE else -root_q
             moves_left = max(0.0, float(total_plies - current_ply)) / max(1.0, float(GAME_MOVE_LIMIT))
-            dataset_with_values.append({
-                "state": state,
-                "policy": policy,
-                "value": z_value,
-                "q_value": q_value,
-                "source": "selfplay",
-                "policy_weight": 1.0,
-                "value_weight": sp_value_weight,
-                "moves_left": moves_left,
-            })
+            dataset_with_values.append(
+                {
+                    "state": state,
+                    "policy": policy,
+                    "value": z_value,
+                    "q_value": q_value,
+                    "source": "selfplay",
+                    "policy_weight": 1.0,
+                    "value_weight": sp_value_weight,
+                    "moves_left": moves_left,
+                }
+            )
 
         all_games.append(dataset_with_values)
 
         if (game_idx + 1) % 100 == 0 and (game_idx + 1) > resume_from:
-            partial_path = save_as_npz(all_games, cpu, iteration, output_dir=output_dir,
-                                       suffix=f"_partial_{game_idx + 1}")
+            partial_path = save_as_npz(
+                all_games, cpu, iteration, output_dir=output_dir, suffix=f"_partial_{game_idx + 1}"
+            )
             print(f"[CPU {cpu}] Checkpoint saved: {len(all_games)} games to {partial_path}")
             ckpt_data = {
                 "game_idx": game_idx + 1,

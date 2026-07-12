@@ -33,9 +33,8 @@ from io import StringIO
 import chess
 import chess.pgn
 import chess.variant
-import numpy as np
 
-from human_import import open_pgn_text, game_to_rows, write_npz_shard, parse_int
+from human_import import game_to_rows, open_pgn_text, parse_int, write_npz_shard
 
 # ── file discovery ──
 
@@ -43,8 +42,13 @@ DATASETS_DIR = "datasets"
 
 SKIP_DIRS = {
     os.path.normpath(os.path.join(DATASETS_DIR, d))
-    for d in ("human_antichess", "human_antichess_strict", "book_starts",
-              "human_antichess_loose", "human_antichess_medium")
+    for d in (
+        "human_antichess",
+        "human_antichess_strict",
+        "book_starts",
+        "human_antichess_loose",
+        "human_antichess_medium",
+    )
 }
 
 
@@ -62,7 +66,7 @@ def discover_files():
 # ── header / movetext helpers ──
 
 _HEADER_RE = re.compile(r'^\[(\w+)\s+"(.*)"\]$')
-_MOVE_NUM_RE = re.compile(r'(?:^|\s)(\d+)(?:\.\.\.)?\.\s')
+_MOVE_NUM_RE = re.compile(r"(?:^|\s)(\d+)(?:\.\.\.)?\.\s")
 
 
 def parse_headers_from_text(text):
@@ -104,6 +108,7 @@ def read_game_text_blocks(handle):
 
 
 # ── filters ──
+
 
 def _base_seconds(tc):
     if not tc or tc == "-":
@@ -151,6 +156,7 @@ def strict_header_filter(headers, args, counts):
 
 # ── per-file worker ──
 
+
 def _process_one_file(args_packed):
     fpath, out_dir, filter_args_ns, file_idx = args_packed
     args = filter_args_ns
@@ -161,9 +167,16 @@ def _process_one_file(args_packed):
     os.makedirs(temp_dir, exist_ok=True)
 
     counts = {
-        "scanned": 0, "not_antichess": 0, "bad_result": 0, "unrated": 0,
-        "abnormal_term": 0, "low_min_rating": 0, "low_avg_rating": 0,
-        "too_fast_tc": 0, "too_short": 0, "accepted_games": 0,
+        "scanned": 0,
+        "not_antichess": 0,
+        "bad_result": 0,
+        "unrated": 0,
+        "abnormal_term": 0,
+        "low_min_rating": 0,
+        "low_avg_rating": 0,
+        "too_fast_tc": 0,
+        "too_short": 0,
+        "accepted_games": 0,
         "total_positions_saved": 0,
     }
 
@@ -204,11 +217,11 @@ def _process_one_file(args_packed):
                 shard_rows.extend(rows)
 
                 while len(shard_rows) >= args.shard_size:
-                    chunk = shard_rows[:args.shard_size]
+                    chunk = shard_rows[: args.shard_size]
                     p = write_npz_shard(chunk, temp_dir, shard_idx)
                     written.append(p)
                     shard_idx += 1
-                    shard_rows = shard_rows[args.shard_size:]
+                    shard_rows = shard_rows[args.shard_size :]
 
     except Exception as exc:
         print(f"  ERROR in {fname}: {exc}", file=sys.stderr)
@@ -219,14 +232,17 @@ def _process_one_file(args_packed):
 
     elapsed = time.time() - t0
     stats = {
-        "file": fname, "elapsed_s": round(elapsed, 1),
-        "scanned": counts["scanned"], "accepted": counts["accepted_games"],
+        "file": fname,
+        "elapsed_s": round(elapsed, 1),
+        "scanned": counts["scanned"],
+        "accepted": counts["accepted_games"],
         "positions": counts["total_positions_saved"],
     }
     return counts, written, stats
 
 
 # ── merge helpers ──
+
 
 def _merge_worker_shards(work_dir):
     temp_dirs = sorted(glob.glob(os.path.join(work_dir, "temp_worker_*")))
@@ -260,6 +276,7 @@ def _merge_counts(counts_list):
 
 # ── pre-scan ──
 
+
 def _do_pre_scan(files):
     print("\n" + "=" * 60)
     print("PRE-SCAN: counting headers (fast, one-time)")
@@ -283,15 +300,16 @@ def _do_pre_scan(files):
         pct = (ac / gc * 100) if gc > 0 else 0.0
         all_games += gc
         all_antichess += ac
-        results.append({
-            "filename": os.path.basename(fpath),
-            "size_mb": round(size_mb, 2),
-            "total_games": gc,
-            "antichess_games": ac,
-            "antichess_pct": round(pct, 2),
-        })
-        print(f"  {results[-1]['filename']:55s}  {gc:>8d} games  "
-              f"{ac:>8d} antichess  ({pct:5.1f}%)  {size_mb:>7.1f} MB")
+        results.append(
+            {
+                "filename": os.path.basename(fpath),
+                "size_mb": round(size_mb, 2),
+                "total_games": gc,
+                "antichess_games": ac,
+                "antichess_pct": round(pct, 2),
+            }
+        )
+        print(f"  {results[-1]['filename']:55s}  {gc:>8d} games  {ac:>8d} antichess  ({pct:5.1f}%)  {size_mb:>7.1f} MB")
     summary = {
         "total_files": len(files),
         "total_size_mb": round(total_size, 2),
@@ -302,21 +320,19 @@ def _do_pre_scan(files):
     os.makedirs(DATASETS_DIR, exist_ok=True)
     with open(os.path.join(DATASETS_DIR, "pre_scan.json"), "w") as f:
         json.dump(summary, f, indent=2)
-    print(f"\nSaved: datasets/pre_scan.json\n")
+    print("\nSaved: datasets/pre_scan.json\n")
 
 
 # ── main ──
 
+
 def main():
-    parser = argparse.ArgumentParser(
-        description="Single-pass strict filter Lichess Antichess PGNs -> NPZ shards."
-    )
+    parser = argparse.ArgumentParser(description="Single-pass strict filter Lichess Antichess PGNs -> NPZ shards.")
     parser.add_argument("--min-base-seconds", type=int, default=120)
     parser.add_argument("--min-rating", type=int, default=2000)
     parser.add_argument("--min-avg-rating", type=int, default=2150)
     parser.add_argument("--min-plies", type=int, default=46)
-    parser.add_argument("--workers", type=int, default=0,
-                        help="Worker count (default: CPU count).")
+    parser.add_argument("--workers", type=int, default=0, help="Worker count (default: CPU count).")
     parser.add_argument("--policy-weight", type=float, default=0.3)
     parser.add_argument("--value-weight", type=float, default=0.1)
     parser.add_argument("--shard-size", type=int, default=10000)
@@ -358,12 +374,14 @@ def main():
     for old in glob.glob(os.path.join(work_dir, "lichess_shard_*.npz")):
         os.remove(old)
 
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print("SINGLE-PASS STRICT FILTER")
-    print(f"{'='*60}")
-    print(f"  Filters: base_s>={ns.min_base_seconds}  "
-          f"rating>={ns.min_rating}  avg>={ns.min_avg_rating}  "
-          f"plies>={ns.min_plies}")
+    print(f"{'=' * 60}")
+    print(
+        f"  Filters: base_s>={ns.min_base_seconds}  "
+        f"rating>={ns.min_rating}  avg>={ns.min_avg_rating}  "
+        f"plies>={ns.min_plies}"
+    )
     print(f"  Output: {work_dir}/")
     t0 = time.time()
 
@@ -374,13 +392,13 @@ def main():
         results = pool.map(_process_one_file, items)
 
     # Merge temp dirs → sequentially-numbered shards
-    print(f"\n  Merging worker shards ...")
+    print("\n  Merging worker shards ...")
     all_paths = _merge_worker_shards(work_dir)
     elapsed = time.time() - t0
 
     # Collate stats
     counts_list, all_stats = [], []
-    for c, paths, st in results:
+    for c, _paths, st in results:
         counts_list.append(c)
         all_stats.append(st)
 
@@ -388,17 +406,25 @@ def main():
     in_mb = sum(os.path.getsize(f) / 1048576.0 for f in files if os.path.isfile(f))
     out_mb = sum(os.path.getsize(p) / 1048576.0 for p in all_paths if os.path.isfile(p))
 
-    print(f"\n  {'-'*50}")
-    print(f"  Elapsed: {elapsed:.0f}s  |  scanned={totals['scanned']}  "
-          f"accepted={totals['accepted_games']}  positions={totals['total_positions_saved']}")
-    print(f"  Shards: {len(all_paths)}  |  In: {in_mb:.0f} MB  Out: {out_mb:.1f} MB"
-          + (f"  Shrunk: {in_mb/out_mb:.1f}x" if out_mb > 0 else ""))
-    print(f"  Rejects: not_antichess={totals['not_antichess']}  "
-          f"bad_result={totals['bad_result']}  unrated={totals['unrated']}  "
-          f"abnormal={totals['abnormal_term']}")
-    print(f"  Rejects: low_min={totals['low_min_rating']}  "
-          f"low_avg={totals['low_avg_rating']}  too_fast={totals['too_fast_tc']}  "
-          f"too_short={totals['too_short']}")
+    print(f"\n  {'-' * 50}")
+    print(
+        f"  Elapsed: {elapsed:.0f}s  |  scanned={totals['scanned']}  "
+        f"accepted={totals['accepted_games']}  positions={totals['total_positions_saved']}"
+    )
+    print(
+        f"  Shards: {len(all_paths)}  |  In: {in_mb:.0f} MB  Out: {out_mb:.1f} MB"
+        + (f"  Shrunk: {in_mb / out_mb:.1f}x" if out_mb > 0 else "")
+    )
+    print(
+        f"  Rejects: not_antichess={totals['not_antichess']}  "
+        f"bad_result={totals['bad_result']}  unrated={totals['unrated']}  "
+        f"abnormal={totals['abnormal_term']}"
+    )
+    print(
+        f"  Rejects: low_min={totals['low_min_rating']}  "
+        f"low_avg={totals['low_avg_rating']}  too_fast={totals['too_fast_tc']}  "
+        f"too_short={totals['too_short']}"
+    )
 
     # Write summary
     summary = {

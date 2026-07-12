@@ -1,12 +1,12 @@
 #!/usr/bin/env python
 
+import gc
 import json
 import os
 import pickle
 import random
 import time
 from collections import Counter, defaultdict
-import gc
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -15,8 +15,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
-
 from torch.utils.data import DataLoader, Dataset
+
+try:
+    from torch.utils.tensorboard import SummaryWriter  # noqa: F401
+except ImportError:
+    SummaryWriter = None  # type: ignore[assignment]
 
 import encoding
 
@@ -99,7 +103,14 @@ def load_settings():
     global LEARNING_RATE, LR_STEP_SIZE, LR_GAMMA, NUM_EPOCHS, CONV_CHANNELS
     global SE_CHANNELS, POLICY_CHANNELS, VALUE_FC_SIZE, POLICY_LOSS_WEIGHT
     global VALUE_LOSS_WEIGHT, Q_LOSS_WEIGHT, MAX_REPLAY_POSITIONS, MAX_TRAIN_POSITIONS
-    global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR, LEGACY_DATA_DIR, STOCKFISH_DATA_DIR, OPENING_BOOK_DATA_DIR
+    global \
+        MAX_EXTERNAL_POSITIONS, \
+        HUMAN_DATA_DIR, \
+        BOOK_DATA_DIR, \
+        SOLVED_DATA_DIR, \
+        LEGACY_DATA_DIR, \
+        STOCKFISH_DATA_DIR, \
+        OPENING_BOOK_DATA_DIR
     global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS, AUGMENT_SYMMETRY
     global CURRICULUM_ENABLED, CURRICULUM_PHASES, CHECKPOINT_INTERVAL_EPOCHS
     global WEIGHT_DECAY, WARMUP_EPOCHS, GRAD_CLIP_NORM, MOVES_LEFT_LOSS_WEIGHT, MOVES_LEFT_FC_SIZE, LR_SCHEDULER
@@ -116,123 +127,120 @@ def load_settings():
         return
     _settings_loaded = True
 
-    with open("settings.json") as f:
-        data = json.load(f)
+    from config import load_config
 
-    settings = data.get("training", {})
-    data_settings = data.get("data", {})
-    general_settings = data.get("general", {})
-    DEVICE_SETTING = str(general_settings.get("device", DEVICE_SETTING))
+    cfg = load_config()
+    t = cfg.training
+    d = cfg.data
+    g = cfg.general
+    wd = cfg.watchdog
+
+    DEVICE_SETTING = str(g.device)
     global _DEVICE
     _DEVICE = get_best_available_device(DEVICE_SETTING)
-    PROFILE_RESOURCES = bool(general_settings.get("profile_resources", PROFILE_RESOURCES))
-    INPUT_CHANNELS = int(settings.get("input_channels", encoding.INPUT_CHANNELS))
-    NUM_RESIDUAL_BLOCKS = int(settings.get("num_residual_blocks", NUM_RESIDUAL_BLOCKS))
-    BATCH_SIZE = int(settings.get("batch_size", BATCH_SIZE))
-    PATIENCE = int(settings.get("patience", PATIENCE))
-    PRINT_INTERVAL = int(settings.get("print_interval", PRINT_INTERVAL))
-    LEARNING_RATE = float(settings.get("learning_rate", LEARNING_RATE))
-    LR_STEP_SIZE = int(settings.get("lr_step_size", LR_STEP_SIZE))
-    LR_GAMMA = float(settings.get("lr_gamma", LR_GAMMA))
-    NUM_EPOCHS = int(settings.get("num_epochs", NUM_EPOCHS))
-    CONV_CHANNELS = int(settings.get("conv_channels", CONV_CHANNELS))
-    SE_CHANNELS = int(settings.get("se_channels", SE_CHANNELS))
-    POLICY_CHANNELS = int(settings.get("policy_channels", POLICY_CHANNELS))
-    VALUE_FC_SIZE = int(settings.get("value_fc_size", VALUE_FC_SIZE))
-    POLICY_LOSS_WEIGHT = float(settings.get("policy_loss_weight", POLICY_LOSS_WEIGHT))
-    VALUE_LOSS_WEIGHT = float(settings.get("value_loss_weight", VALUE_LOSS_WEIGHT))
-    Q_LOSS_WEIGHT = float(settings.get("q_loss_weight", Q_LOSS_WEIGHT))
-    MOVES_LEFT_LOSS_WEIGHT = float(settings.get("moves_left_loss_weight", MOVES_LEFT_LOSS_WEIGHT))
-    MOVES_LEFT_FC_SIZE = int(settings.get("moves_left_fc_size", MOVES_LEFT_FC_SIZE))
-    WEIGHT_DECAY = float(settings.get("weight_decay", WEIGHT_DECAY))
-    WARMUP_EPOCHS = int(settings.get("warmup_epochs", WARMUP_EPOCHS))
-    GRAD_CLIP_NORM = float(settings.get("grad_clip_norm", GRAD_CLIP_NORM))
-    LR_SCHEDULER = str(settings.get("lr_scheduler", LR_SCHEDULER))
-    GRADIENT_ACCUMULATION_STEPS = int(settings.get("gradient_accumulation_steps", GRADIENT_ACCUMULATION_STEPS))
-    SAVE_LOSS_PLOT = bool(settings.get("save_loss_plot", SAVE_LOSS_PLOT))
-    USE_AMSGRAD = bool(settings.get("use_amsgrad", USE_AMSGRAD))
-    MAX_TRAIN_POSITIONS_AUTO = bool(settings.get("max_train_positions_auto", MAX_TRAIN_POSITIONS_AUTO))
-    MAX_REPLAY_POSITIONS = int(
-        settings.get("max_replay_positions", MAX_REPLAY_POSITIONS)
-    )
-    MAX_TRAIN_POSITIONS = int(settings.get("max_train_positions", MAX_TRAIN_POSITIONS))
-    MAX_EXTERNAL_POSITIONS = int(
-        data_settings.get("max_external_positions", MAX_EXTERNAL_POSITIONS)
-    )
-    HUMAN_DATA_DIR = str(data_settings.get("human_data_dir", HUMAN_DATA_DIR))
-    BOOK_DATA_DIR = str(data_settings.get("book_data_dir", BOOK_DATA_DIR))
-    SOLVED_DATA_DIR = str(data_settings.get("solved_data_dir", SOLVED_DATA_DIR))
-    LEGACY_DATA_DIR = str(data_settings.get("legacy_data_dir", LEGACY_DATA_DIR))
-    OPENING_BOOK_DATA_DIR = str(data_settings.get("opening_book_data_dir", OPENING_BOOK_DATA_DIR))
-    STOCKFISH_DATA_DIR = str(data_settings.get("stockfish_data_dir", STOCKFISH_DATA_DIR))
+    PROFILE_RESOURCES = bool(g.profile_resources)
+    INPUT_CHANNELS = int(t.input_channels)
+    NUM_RESIDUAL_BLOCKS = int(t.num_residual_blocks)
+    BATCH_SIZE = int(t.batch_size)
+    PATIENCE = int(t.patience)
+    PRINT_INTERVAL = int(t.print_interval)
+    LEARNING_RATE = float(t.learning_rate)
+    LR_STEP_SIZE = int(t.lr_step_size)
+    LR_GAMMA = float(t.lr_gamma)
+    NUM_EPOCHS = int(t.num_epochs)
+    CONV_CHANNELS = int(t.conv_channels)
+    SE_CHANNELS = int(t.se_channels)
+    POLICY_CHANNELS = int(t.policy_channels)
+    VALUE_FC_SIZE = int(t.value_fc_size)
+    POLICY_LOSS_WEIGHT = float(t.policy_loss_weight)
+    VALUE_LOSS_WEIGHT = float(t.value_loss_weight)
+    Q_LOSS_WEIGHT = float(t.q_loss_weight)
+    MOVES_LEFT_LOSS_WEIGHT = float(t.moves_left_loss_weight)
+    MOVES_LEFT_FC_SIZE = int(t.moves_left_fc_size)
+    WEIGHT_DECAY = float(t.weight_decay)
+    WARMUP_EPOCHS = int(t.warmup_epochs)
+    GRAD_CLIP_NORM = float(t.grad_clip_norm)
+    LR_SCHEDULER = str(t.lr_scheduler)
+    GRADIENT_ACCUMULATION_STEPS = int(t.gradient_accumulation_steps)
+    SAVE_LOSS_PLOT = bool(t.save_loss_plot)
+    USE_AMSGRAD = bool(t.use_amsgrad)
+    MAX_TRAIN_POSITIONS_AUTO = bool(t.max_train_positions_auto)
+    MAX_REPLAY_POSITIONS = int(t.max_replay_positions)
+    MAX_TRAIN_POSITIONS = int(t.max_train_positions)
+    MAX_EXTERNAL_POSITIONS = int(d.max_external_positions)
+    HUMAN_DATA_DIR = str(d.human_data_dir)
+    BOOK_DATA_DIR = str(d.book_data_dir)
+    SOLVED_DATA_DIR = str(d.solved_data_dir)
+    LEGACY_DATA_DIR = str(d.legacy_data_dir)
+    OPENING_BOOK_DATA_DIR = str(d.opening_book_data_dir)
+    STOCKFISH_DATA_DIR = str(d.stockfish_data_dir)
     SOURCE_FRACTION_LIMITS = {
-        "lichess": float(data_settings.get("max_lichess_fraction", 0.2)),
-        "book": float(data_settings.get("max_book_fraction", 0.1)),
-        "solved": float(data_settings.get("max_solved_fraction", 0.1)),
-        "stockfish": float(data_settings.get("max_stockfish_fraction", 0.5)),
-        "legacy": float(data_settings.get("max_legacy_fraction", 0.3)),
-        "opening_book": float(data_settings.get("max_opening_book_fraction", 0.05)),
+        "lichess": float(d.max_lichess_fraction),
+        "book": float(d.max_book_fraction),
+        "solved": float(d.max_solved_fraction),
+        "stockfish": float(d.max_stockfish_fraction),
+        "legacy": float(d.max_legacy_fraction),
+        "opening_book": float(d.max_opening_book_fraction),
     }
     SOURCE_WEIGHTS = {
         "selfplay": (
-            float(data_settings.get("selfplay_policy_weight", 1.0)),
-            float(data_settings.get("selfplay_value_weight", 1.0)),
-            float(data_settings.get("selfplay_moves_left_weight", 1.0)),
+            float(d.selfplay_policy_weight),
+            float(d.selfplay_value_weight),
+            float(getattr(d, "selfplay_moves_left_weight", 1.0)),
         ),
         "solved": (
-            float(data_settings.get("solved_policy_weight", 1.0)),
-            float(data_settings.get("solved_value_weight", 1.0)),
-            float(data_settings.get("solved_moves_left_weight", 0.0)),
+            float(d.solved_policy_weight),
+            float(d.solved_value_weight),
+            float(getattr(d, "solved_moves_left_weight", 0.0)),
         ),
         "book": (
-            float(data_settings.get("book_policy_weight", 0.2)),
-            float(data_settings.get("book_value_weight", 0.0)),
-            float(data_settings.get("book_moves_left_weight", 0.0)),
+            float(d.book_policy_weight),
+            float(d.book_value_weight),
+            float(getattr(d, "book_moves_left_weight", 0.0)),
         ),
         "lichess": (
-            float(data_settings.get("lichess_policy_weight", 0.15)),
-            float(data_settings.get("lichess_value_weight", 0.0)),
-            float(data_settings.get("lichess_moves_left_weight", 0.0)),
+            float(d.lichess_policy_weight),
+            float(d.lichess_value_weight),
+            float(getattr(d, "lichess_moves_left_weight", 0.0)),
         ),
         "stockfish": (
-            float(data_settings.get("stockfish_policy_weight", 0.5)),
-            float(data_settings.get("stockfish_value_weight", 0.5)),
-            float(data_settings.get("stockfish_moves_left_weight", 0.0)),
+            float(d.stockfish_policy_weight),
+            float(d.stockfish_value_weight),
+            float(getattr(d, "stockfish_moves_left_weight", 0.0)),
         ),
         "legacy": (
-            float(data_settings.get("legacy_policy_weight", 0.5)),
-            float(data_settings.get("legacy_value_weight", 0.3)),
-            float(data_settings.get("legacy_moves_left_weight", 0.3)),
+            float(d.legacy_policy_weight),
+            float(d.legacy_value_weight),
+            float(d.legacy_moves_left_weight),
         ),
         "opening_book": (
-            float(data_settings.get("opening_book_policy_weight", 0.0)),
-            float(data_settings.get("opening_book_value_weight", 0.8)),
-            float(data_settings.get("opening_book_moves_left_weight", 0.0)),
+            float(d.opening_book_policy_weight),
+            float(d.opening_book_value_weight),
+            float(getattr(d, "opening_book_moves_left_weight", 0.0)),
         ),
         "unknown": (
-            float(data_settings.get("unknown_policy_weight", 1.0)),
-            float(data_settings.get("unknown_value_weight", 1.0)),
-            float(data_settings.get("unknown_moves_left_weight", 0.0)),
+            float(d.unknown_policy_weight),
+            float(d.unknown_value_weight),
+            float(getattr(d, "unknown_moves_left_weight", 0.0)),
         ),
     }
-    PER_BATCH_SOURCE_QUOTAS = bool(data_settings.get("per_batch_source_quotas", PER_BATCH_SOURCE_QUOTAS))
-    SOURCE_BATCH_QUOTAS = data_settings.get("source_batch_quotas", SOURCE_BATCH_QUOTAS)
-    AUGMENT_SYMMETRY = bool(data_settings.get("augment_symmetry", AUGMENT_SYMMETRY))
+    PER_BATCH_SOURCE_QUOTAS = bool(d.per_batch_source_quotas)
+    SOURCE_BATCH_QUOTAS = d.source_batch_quotas
+    AUGMENT_SYMMETRY = bool(d.augment_symmetry)
 
-    CURRICULUM_ENABLED = bool(data_settings.get("curriculum_enabled", CURRICULUM_ENABLED))
-    CURRICULUM_PHASES = data_settings.get("curriculum_phases", CURRICULUM_PHASES)
-    LICHESS_EXHAUSTED_FLOOR = float(data_settings.get("lichess_exhausted_floor", LICHESS_EXHAUSTED_FLOOR))
-    MAX_LICHESS_SHARDS_PER_ITER = int(data_settings.get("max_lichess_shards_per_iter", MAX_LICHESS_SHARDS_PER_ITER))
-    LICHESS_WINDOW_RAM_AWARE = bool(data_settings.get("lichess_window_ram_aware", LICHESS_WINDOW_RAM_AWARE))
+    CURRICULUM_ENABLED = bool(d.curriculum_enabled)
+    CURRICULUM_PHASES = d.curriculum_phases
+    LICHESS_EXHAUSTED_FLOOR = float(d.lichess_exhausted_floor)
+    MAX_LICHESS_SHARDS_PER_ITER = int(d.max_lichess_shards_per_iter)
+    LICHESS_WINDOW_RAM_AWARE = bool(d.lichess_window_ram_aware)
 
-    wd = data.get("watchdog", {})
-    WATCHDOG_ENABLED = bool(wd.get("enabled", False))
-    WATCHDOG_GPU_MAX_TEMP = int(wd.get("gpu_max_temp_c", 80))
-    WATCHDOG_RAM_MAX_MB = int(wd.get("ram_max_mb", 0))
-    WATCHDOG_CPU_MAX_USAGE = int(wd.get("cpu_max_usage_pct", 95))
-    WATCHDOG_CONSECUTIVE_CHECKS = int(wd.get("consecutive_checks", 2))
+    WATCHDOG_ENABLED = bool(wd.enabled)
+    WATCHDOG_GPU_MAX_TEMP = int(wd.gpu_max_temp_c)
+    WATCHDOG_RAM_MAX_MB = int(wd.ram_max_mb)
+    WATCHDOG_CPU_MAX_USAGE = int(wd.cpu_max_usage_pct)
+    WATCHDOG_CONSECUTIVE_CHECKS = int(wd.consecutive_checks)
 
-    CHECKPOINT_INTERVAL_EPOCHS = int(settings.get("checkpoint_interval_epochs", CHECKPOINT_INTERVAL_EPOCHS))
+    CHECKPOINT_INTERVAL_EPOCHS = int(t.checkpoint_interval_epochs)
     CHECKPOINT_PREFIX = f"current_net_b{NUM_RESIDUAL_BLOCKS}c{CONV_CHANNELS}"
 
     if INPUT_CHANNELS != encoding.INPUT_CHANNELS:
@@ -305,7 +313,7 @@ def get_best_available_device(device_setting="auto"):
     if device_setting not in ("auto", ""):
         requested = torch.device(device_setting)
         if requested.type == "cuda" and not torch.cuda.is_available():
-            print(f"CUDA requested but not available; falling back to CPU")
+            print("CUDA requested but not available; falling back to CPU")
             return torch.device("cpu")
         if requested.type == "cuda":
             vram = torch.cuda.get_device_properties(requested.index or 0).total_memory / (1024**3)
@@ -375,12 +383,12 @@ class BoardData(Dataset):
         value_weight = np.float32(self.value_weights[idx])
         source = str(self.sources[idx])
         moves_left = np.float32(self.moves_left[idx])
-        
+
         if self.augment_symmetry and random.random() < 0.5:
             flipped_state = encoding.flip_board_lr(state_raw)
             policy = encoding.flip_policy_lr(state_raw, policy)
             state_raw = flipped_state
-        
+
         state = np.ascontiguousarray(state_raw.transpose(2, 0, 1))
         return state, policy, value, q_value, policy_weight, value_weight, source, moves_left
 
@@ -409,10 +417,11 @@ class SourceQuotaBatchSampler:
 
     def __iter__(self):
         import random
+
         pools = {s: list(idxs) for s, idxs in self.source_indices.items()}
         for s in pools:
             random.shuffle(pools[s])
-        ptrs = {s: 0 for s in pools}
+        ptrs = dict.fromkeys(pools, 0)
         for src in self.quota_sources:
             if src not in ptrs:
                 ptrs[src] = 0
@@ -431,14 +440,11 @@ class SourceQuotaBatchSampler:
             needed = self.batch_size - len(batch)
             if needed > 0:
                 remaining = []
-                for src, pool in pools.items():
+                for _src, pool in pools.items():
                     for idx in pool:
                         if idx not in consumed_set:
                             remaining.append(idx)
-                if len(remaining) <= needed:
-                    take = remaining
-                else:
-                    take = random.sample(remaining, needed)
+                take = remaining if len(remaining) <= needed else random.sample(remaining, needed)
                 batch.extend(take)
                 consumed_set.update(take)
             random.shuffle(batch)
@@ -448,13 +454,16 @@ class SourceQuotaBatchSampler:
 
 
 class ConvBlock(nn.Module):
-    def __init__(self):
+    def __init__(self, input_channels=None, conv_channels=None):
         super().__init__()
-        self.conv = nn.Conv2d(INPUT_CHANNELS, CONV_CHANNELS, 3, stride=1, padding=1)
-        self.bn = nn.BatchNorm2d(CONV_CHANNELS)
+        in_ch = input_channels if input_channels is not None else INPUT_CHANNELS
+        conv_ch = conv_channels if conv_channels is not None else CONV_CHANNELS
+        self._in_ch = in_ch
+        self.conv = nn.Conv2d(in_ch, conv_ch, 3, stride=1, padding=1)
+        self.bn = nn.BatchNorm2d(conv_ch)
 
     def forward(self, x):
-        x = x.view(-1, INPUT_CHANNELS, 8, 8)
+        x = x.view(-1, self._in_ch, 8, 8)
         return F.relu(self.bn(self.conv(x)))
 
 
@@ -474,18 +483,15 @@ class SqueezeExcitation(nn.Module):
 
 
 class ResBlock(nn.Module):
-    def __init__(self, channels):
+    def __init__(self, channels, se_channels=None):
         super().__init__()
+        se_ch = se_channels if se_channels is not None else SE_CHANNELS
         self.conv1 = nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=False)
         self.bn1 = nn.BatchNorm2d(channels)
         self.conv2 = nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=False)
         self.bn2 = nn.BatchNorm2d(channels)
         self.drop = nn.Dropout2d(0.15)
-        self.se = (
-            SqueezeExcitation(channels, SE_CHANNELS)
-            if SE_CHANNELS > 0
-            else nn.Identity()
-        )
+        self.se = SqueezeExcitation(channels, se_ch) if se_ch > 0 else nn.Identity()
 
     def forward(self, x):
         residual = x
@@ -498,26 +504,29 @@ class ResBlock(nn.Module):
 
 
 class OutBlock(nn.Module):
-    def __init__(self):
+    def __init__(self, conv_channels=None, policy_channels=None, value_fc_size=None, moves_left_fc_size=None):
         super().__init__()
-        self.policy_conv1 = nn.Conv2d(
-            CONV_CHANNELS, POLICY_CHANNELS, kernel_size=3, padding=1
-        )
-        self.policy_bn1 = nn.BatchNorm2d(POLICY_CHANNELS)
+        conv_ch = conv_channels if conv_channels is not None else CONV_CHANNELS
+        pol_ch = policy_channels if policy_channels is not None else POLICY_CHANNELS
+        v_fc = value_fc_size if value_fc_size is not None else VALUE_FC_SIZE
+        ml_fc = moves_left_fc_size if moves_left_fc_size is not None else MOVES_LEFT_FC_SIZE
+
+        self.policy_conv1 = nn.Conv2d(conv_ch, pol_ch, kernel_size=3, padding=1)
+        self.policy_bn1 = nn.BatchNorm2d(pol_ch)
         self.policy_drop = nn.Dropout2d(0.1)
-        self.policy_conv2 = nn.Conv2d(POLICY_CHANNELS, 73, kernel_size=1)
+        self.policy_conv2 = nn.Conv2d(pol_ch, 73, kernel_size=1)
 
-        self.value_conv = nn.Conv2d(CONV_CHANNELS, 32, kernel_size=1)
+        self.value_conv = nn.Conv2d(conv_ch, 32, kernel_size=1)
         self.value_bn = nn.BatchNorm2d(32)
-        self.value_fc1 = nn.Linear(32 * 8 * 8, VALUE_FC_SIZE)
+        self.value_fc1 = nn.Linear(32 * 8 * 8, v_fc)
         self.value_drop = nn.Dropout(0.1)
-        self.value_fc2 = nn.Linear(VALUE_FC_SIZE, 3)
+        self.value_fc2 = nn.Linear(v_fc, 3)
 
-        self.moves_left_conv = nn.Conv2d(CONV_CHANNELS, 32, kernel_size=1)
+        self.moves_left_conv = nn.Conv2d(conv_ch, 32, kernel_size=1)
         self.moves_left_bn = nn.BatchNorm2d(32)
-        self.moves_left_fc1 = nn.Linear(32 * 8 * 8, MOVES_LEFT_FC_SIZE)
+        self.moves_left_fc1 = nn.Linear(32 * 8 * 8, ml_fc)
         self.moves_left_drop = nn.Dropout(0.1)
-        self.moves_left_fc2 = nn.Linear(MOVES_LEFT_FC_SIZE, 1)
+        self.moves_left_fc2 = nn.Linear(ml_fc, 1)
 
     def forward(self, x):
         policy = F.relu(self.policy_bn1(self.policy_conv1(x)))
@@ -544,14 +553,31 @@ class OutBlock(nn.Module):
 
 
 class ChessNet(nn.Module):
-    def __init__(self):
+    def __init__(
+        self,
+        input_channels=None,
+        num_residual_blocks=None,
+        conv_channels=None,
+        se_channels=None,
+        policy_channels=None,
+        value_fc_size=None,
+        moves_left_fc_size=None,
+    ):
         load_settings()
         super().__init__()
-        self.conv = ConvBlock()
-        self.res_blocks = nn.ModuleList(
-            [ResBlock(CONV_CHANNELS) for _ in range(NUM_RESIDUAL_BLOCKS)]
+        in_ch = input_channels if input_channels is not None else INPUT_CHANNELS
+        nr = num_residual_blocks if num_residual_blocks is not None else NUM_RESIDUAL_BLOCKS
+        conv_ch = conv_channels if conv_channels is not None else CONV_CHANNELS
+        se_ch = se_channels if se_channels is not None else SE_CHANNELS
+        pol_ch = policy_channels if policy_channels is not None else POLICY_CHANNELS
+        v_fc = value_fc_size if value_fc_size is not None else VALUE_FC_SIZE
+        ml_fc = moves_left_fc_size if moves_left_fc_size is not None else MOVES_LEFT_FC_SIZE
+
+        self.conv = ConvBlock(input_channels=in_ch, conv_channels=conv_ch)
+        self.res_blocks = nn.ModuleList([ResBlock(conv_ch, se_channels=se_ch) for _ in range(nr)])
+        self.outblock = OutBlock(
+            conv_channels=conv_ch, policy_channels=pol_ch, value_fc_size=v_fc, moves_left_fc_size=ml_fc
         )
-        self.outblock = OutBlock()
 
     def forward(self, x):
         x = self.conv(x)
@@ -611,14 +637,8 @@ class ChessLoss(nn.Module):
         policy_error = -(target_policy.float() * policy_pred.log()).sum(dim=1)
         target_wdl = scalar_value_to_wdl(target_value.float())
         value_error = -(target_wdl * value_pred.log()).sum(dim=1)
-        if policy_weight is None:
-            policy_weight = torch.ones_like(policy_error)
-        else:
-            policy_weight = policy_weight.float().view(-1)
-        if value_weight is None:
-            value_weight = torch.ones_like(value_error)
-        else:
-            value_weight = value_weight.float().view(-1)
+        policy_weight = torch.ones_like(policy_error) if policy_weight is None else policy_weight.float().view(-1)
+        value_weight = torch.ones_like(value_error) if value_weight is None else value_weight.float().view(-1)
 
         policy_component = POLICY_LOSS_WEIGHT * policy_weight * policy_error
         value_component = VALUE_LOSS_WEIGHT * value_weight * value_error
@@ -629,7 +649,7 @@ class ChessLoss(nn.Module):
                 ml_error = F.smooth_l1_loss(
                     moves_left_pred.view(-1)[valid],
                     target_moves_left.view(-1)[valid],
-                    reduction='none'
+                    reduction="none",
                 )
                 if moves_left_weight is None:
                     moves_left_weight = torch.ones_like(ml_error)
@@ -643,7 +663,12 @@ class ChessLoss(nn.Module):
 
         total_error = (policy_component + value_component + moves_left_component).mean()
         if return_parts:
-            return total_error, policy_component.mean(), value_component.mean(), moves_left_component.mean()
+            return (
+                total_error,
+                policy_component.mean(),
+                value_component.mean(),
+                moves_left_component.mean(),
+            )
         return total_error
 
 
@@ -783,10 +808,7 @@ def _coerce_dataset_rows(dataset):
     rows = []
     for row in dataset:
         try:
-            if isinstance(row, dict):
-                coerced = _coerce_dict_row(row)
-            else:
-                coerced = _coerce_sequence_row(row)
+            coerced = _coerce_dict_row(row) if isinstance(row, dict) else _coerce_sequence_row(row)
         except (TypeError, ValueError):
             coerced = None
         if coerced is not None:
@@ -850,7 +872,7 @@ def _apply_fallback_source(raw_rows, fallback_source):
 
 def _rows_from_npz(path, fallback_source):
     rows = []
-    with np.load(path, allow_pickle=True) as shard:
+    with np.load(path, allow_pickle=True, encoding="latin1") as shard:
         if "rows" in shard:
             raw_rows = _apply_fallback_source(shard["rows"].tolist(), fallback_source)
             return _coerce_dataset_rows(raw_rows)
@@ -869,15 +891,11 @@ def _rows_from_npz(path, fallback_source):
             return []
 
         values = shard["values"] if "values" in shard else np.zeros(len(states))
-        sources = (
-            shard["sources"]
-            if "sources" in shard
-            else np.full(len(states), fallback_source, dtype=object)
-        )
-        q_values = shard["q_values"] if "q_values" in shard else None
-        moves_left_arr = shard["moves_left"] if "moves_left" in shard else None
-        policy_weights = shard["policy_weights"] if "policy_weights" in shard else None
-        value_weights = shard["value_weights"] if "value_weights" in shard else None
+        sources = shard["sources"] if "sources" in shard else np.full(len(states), fallback_source, dtype=object)
+        q_values = shard.get("q_values", None)
+        moves_left_arr = shard.get("moves_left", None)
+        policy_weights = shard.get("policy_weights", None)
+        value_weights = shard.get("value_weights", None)
 
         spw, svw, smw = _source_weights(fallback_source)
         for idx in range(len(states)):
@@ -888,16 +906,18 @@ def _rows_from_npz(path, fallback_source):
             src = str(sources[idx])
             pw = float(policy_weights[idx]) if policy_weights is not None else spw
             vw = float(value_weights[idx]) if value_weights is not None else svw
-            rows.append([
-                np.asarray(states[idx], dtype=np.float32),
-                policy.astype(np.float32),
-                val,
-                q_v,
-                pw,
-                vw,
-                src,
-                ml,
-            ])
+            rows.append(
+                [
+                    np.asarray(states[idx], dtype=np.float32),
+                    policy.astype(np.float32),
+                    val,
+                    q_v,
+                    pw,
+                    vw,
+                    src,
+                    ml,
+                ]
+            )
 
     return rows
 
@@ -918,7 +938,7 @@ def _load_lichess_shard_state():
     state_path = os.path.join(HUMAN_DATA_DIR, "_shard_state.json")
     if os.path.exists(state_path):
         try:
-            with open(state_path, "r") as f:
+            with open(state_path) as f:
                 return json.load(f)
         except (json.JSONDecodeError, KeyError):
             print(f"[ShardState] corrupt state file at {state_path}, reinitializing")
@@ -954,6 +974,7 @@ def _ram_safe_lichess_shards():
         return MAX_LICHESS_SHARDS_PER_ITER
     try:
         import psutil
+
         free_ram_mb = psutil.virtual_memory().available / (1024 * 1024)
         safe_for_lichess_mb = free_ram_mb * 0.5
         max_shards = max(8, min(MAX_LICHESS_SHARDS_PER_ITER, int(safe_for_lichess_mb)))
@@ -999,7 +1020,9 @@ def load_external_training_rows():
                 state["fully_consumed"] = True
             _save_lichess_shard_state(state)
             lichess_exhausted = state["fully_consumed"]
-            print(f"loading {len(selected_files)}/{total} {source} shard files from {folder} (window={window_size}, RAM-aware={LICHESS_WINDOW_RAM_AWARE})")
+            print(
+                f"loading {len(selected_files)}/{total} {source} shard files from {folder} (window={window_size}, RAM-aware={LICHESS_WINDOW_RAM_AWARE})"
+            )
             for path in selected_files:
                 try:
                     shard_rows = _load_training_shard(path, source)
@@ -1051,11 +1074,7 @@ def apply_source_fraction_limits(rows, fraction_limits=None):
                 break
 
             keep_set = set(random.sample(source_indices, max_source_rows))
-            kept = [
-                row
-                for i, row in enumerate(kept)
-                if str(row[6]) != source or i in keep_set
-            ]
+            kept = [row for i, row in enumerate(kept) if str(row[6]) != source or i in keep_set]
 
     return kept
 
@@ -1188,9 +1207,7 @@ def load_some_previous_games(iteration):
         if not os.path.exists(prev_iter_folder):
             continue
 
-        all_files = [
-            os.path.join(prev_iter_folder, file) for file in os.listdir(prev_iter_folder)
-        ]
+        all_files = [os.path.join(prev_iter_folder, file) for file in os.listdir(prev_iter_folder)]
         keep_ratio = max(0.0, 1.0 - (iteration - prev_iter) * 0.25)
         num_files_to_load = int(len(all_files) * keep_ratio)
         total_loaded_files += num_files_to_load
@@ -1204,8 +1221,8 @@ def load_some_previous_games(iteration):
 
         for file in files_to_load:
             try:
-                with open(file, "rb") as pickle_in:
-                    loaded_rows.extend(_coerce_dataset_rows(pickle.load(pickle_in)))
+                rows = _load_training_shard(file, "self_play")
+                loaded_rows.extend(rows)
             except Exception as e:
                 print(f"Error loading {file}: {e}")
 
@@ -1246,7 +1263,7 @@ def load_model_checkpoint(net, path, strict=True):
         else:
             skipped.append(key)
 
-    missing = [key for key in current_state.keys() if key not in compatible]
+    missing = [key for key in current_state if key not in compatible]
     if strict and (skipped or missing):
         print(
             f"Checkpoint {path} is not compatible with the current model "
@@ -1263,8 +1280,10 @@ def load_model_checkpoint(net, path, strict=True):
         )
     return True
 
+
 try:
     import psutil
+
     _HAS_PSUTIL = True
 except ImportError:
     _HAS_PSUTIL = False
@@ -1290,6 +1309,7 @@ def _log_memory_light(label):
     """Lightweight memory log — always available (no psutil required for basic info)."""
     try:
         import psutil
+
         rss_mb = psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024)
         parts = [f"[MEM] {label}: RSS={rss_mb:.0f}MB"]
         if torch.cuda.is_available():
@@ -1316,9 +1336,12 @@ def _check_watchdog(consecutive_violations):
     if WATCHDOG_GPU_MAX_TEMP > 0 and torch.cuda.is_available():
         try:
             import subprocess
+
             result = subprocess.run(
                 ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader"],
-                capture_output=True, text=True, timeout=5
+                capture_output=True,
+                text=True,
+                timeout=5,
             )
             temp = int(result.stdout.strip().split("\n")[0])
             msgs.append(f"GPU={temp}C")
@@ -1331,6 +1354,7 @@ def _check_watchdog(consecutive_violations):
     if WATCHDOG_RAM_MAX_MB > 0:
         try:
             import psutil
+
             rss_mb = psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024)
             msgs.append(f"RAM={rss_mb:.0f}MB")
             if rss_mb > WATCHDOG_RAM_MAX_MB:
@@ -1344,6 +1368,7 @@ def _check_watchdog(consecutive_violations):
     if WATCHDOG_CPU_MAX_USAGE < 100:
         try:
             import psutil
+
             cpu_pct = psutil.cpu_percent(interval=0.5)
             msgs.append(f"CPU={cpu_pct:.0f}%")
             if cpu_pct > WATCHDOG_CPU_MAX_USAGE:
@@ -1391,26 +1416,30 @@ def _safe_num_workers(dataset_size_bytes, max_workers=4):
     """Determine safe num_workers for DataLoader based on available RAM."""
     try:
         import psutil
+
         avail = psutil.virtual_memory().available
     except ImportError:
         print("[DataLoader] psutil not available; defaulting to num_workers=0")
         return 0
-    
+
     overhead_per_worker = int(dataset_size_bytes * 1.3)
     for nw in range(max_workers, -1, -1):
         total_est = dataset_size_bytes + nw * overhead_per_worker
         if total_est < 0.55 * avail:
             if nw == 0:
-                print(f"[DataLoader] Low memory: dataset={dataset_size_bytes/1024**2:.0f}MB, "
-                      f"avail={avail/1024**2:.0f}MB -> forcing num_workers=0")
+                print(
+                    f"[DataLoader] Low memory: dataset={dataset_size_bytes / 1024**2:.0f}MB, "
+                    f"avail={avail / 1024**2:.0f}MB -> forcing num_workers=0"
+                )
             return nw
-    print(f"[DataLoader] Very low memory: forcing num_workers=0")
+    print("[DataLoader] Very low memory: forcing num_workers=0")
     return 0
 
 
 def detect_optimal_dataset_sizes():
     try:
         import psutil
+
         avail_mb = psutil.virtual_memory().available / (1024**2)
     except ImportError:
         return 100000, 30000, 30000
@@ -1420,7 +1449,9 @@ def detect_optimal_dataset_sizes():
     max_positions = max(5000, min(max_positions, 300000))
     replay = int(max_positions * 0.25)
     external = int(max_positions * 0.25)
-    print(f"[AUTO] RAM={avail_mb:.0f}MB, safety={SAFETY_FACTOR} -> max_train={max_positions}, replay={replay}, ext={external}")
+    print(
+        f"[AUTO] RAM={avail_mb:.0f}MB, safety={SAFETY_FACTOR} -> max_train={max_positions}, replay={replay}, ext={external}"
+    )
     return max_positions, replay, external
 
 
@@ -1428,11 +1459,26 @@ def _crash_path(iteration):
     return f"model_data/crash_resume_iter{iteration + 1}.pth.tar"
 
 
-def _save_crash_checkpoint(net, optimizer, scheduler, epoch, best_val_loss, counter,
-                           ema_val, train_losses, val_losses, saved_best, scaler, iteration,
-                           train_policy_losses=None, train_value_losses=None,
-                           train_moves_left_losses=None, val_policy_losses=None,
-                           val_value_losses=None, val_moves_left_losses=None):
+def _save_crash_checkpoint(
+    net,
+    optimizer,
+    scheduler,
+    epoch,
+    best_val_loss,
+    counter,
+    ema_val,
+    train_losses,
+    val_losses,
+    saved_best,
+    scaler,
+    iteration,
+    train_policy_losses=None,
+    train_value_losses=None,
+    train_moves_left_losses=None,
+    val_policy_losses=None,
+    val_value_losses=None,
+    val_moves_left_losses=None,
+):
     path = _crash_path(iteration)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     state = {
@@ -1470,9 +1516,11 @@ def _load_crash_checkpoint(net, optimizer, scheduler, scaler, iteration):
         if saved_config is not None:
             current_config = get_model_config()
             if saved_config != current_config:
-                print(f"[Crash] Skip stale resume checkpoint — model config changed:\n"
-                      f"  saved:   {saved_config}\n"
-                      f"  current: {current_config}")
+                print(
+                    f"[Crash] Skip stale resume checkpoint — model config changed:\n"
+                    f"  saved:   {saved_config}\n"
+                    f"  current: {current_config}"
+                )
                 os.remove(path)
                 return None
         net.load_state_dict(state["model_state_dict"])
@@ -1537,7 +1585,7 @@ def train(net, dataset, iteration=0):
     if len(previous_games) > 0:
         rows.extend(previous_games.tolist())
         rows = _cap_rows(rows, MAX_TRAIN_POSITIONS)
-    print(f"[TIMING] load_some_previous_games = {time.time()-_t0:.1f}s, {len(previous_games)} rows")
+    print(f"[TIMING] load_some_previous_games = {time.time() - _t0:.1f}s, {len(previous_games)} rows")
 
     _t0 = time.time()
     external_rows, lichess_exhausted = load_external_training_rows()
@@ -1547,8 +1595,12 @@ def train(net, dataset, iteration=0):
         rows = apply_source_fraction_limits(rows, fraction_limits=curriculum_limits)
         rows = _cap_rows(rows, MAX_TRAIN_POSITIONS)
     if lichess_exhausted:
-        print(f"[Data] iteration {iteration}: all lichess shards consumed, cycling with floor={LICHESS_EXHAUSTED_FLOOR}")
-    print(f"[TIMING] load_external_training_rows = {time.time()-_t0:.1f}s, {len(external_rows) if external_rows else 0} rows")
+        print(
+            f"[Data] iteration {iteration}: all lichess shards consumed, cycling with floor={LICHESS_EXHAUSTED_FLOOR}"
+        )
+    print(
+        f"[TIMING] load_external_training_rows = {time.time() - _t0:.1f}s, {len(external_rows) if external_rows else 0} rows"
+    )
 
     describe_rows(rows, "combined training data")
 
@@ -1561,7 +1613,7 @@ def train(net, dataset, iteration=0):
             seen.add(key)
             deduped.append(row)
     if len(deduped) < len(rows):
-        print(f"Deduplication: {len(rows)} -> {len(deduped)} ({len(rows)-len(deduped)} duplicates removed)")
+        print(f"Deduplication: {len(rows)} -> {len(deduped)} ({len(rows) - len(deduped)} duplicates removed)")
         rows = deduped
 
     _log_memory_light("Post-dedup (before array conversion)")
@@ -1573,7 +1625,7 @@ def train(net, dataset, iteration=0):
     dataset = np.array(rows, dtype=object)
     _log_memory_light(f"After np.array(dtype=object): {len(dataset)} rows")
     est_bytes = _estimate_dataset_memory(rows)
-    print(f"[Data] Estimated dataset memory: {est_bytes/1024**2:.0f}MB ({len(dataset)} rows)")
+    print(f"[Data] Estimated dataset memory: {est_bytes / 1024**2:.0f}MB ({len(dataset)} rows)")
     np.random.shuffle(dataset)
 
     net.to(DEVICE)
@@ -1583,9 +1635,7 @@ def train(net, dataset, iteration=0):
     criterion = ChessLoss().to(DEVICE)
     optimizer = optim.AdamW(net.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY, amsgrad=USE_AMSGRAD)
     if LR_SCHEDULER == "cosine":
-        warmup_scheduler = optim.lr_scheduler.LinearLR(
-            optimizer, start_factor=0.001, total_iters=max(1, WARMUP_EPOCHS)
-        )
+        warmup_scheduler = optim.lr_scheduler.LinearLR(optimizer, start_factor=0.001, total_iters=max(1, WARMUP_EPOCHS))
         cosine_scheduler = optim.lr_scheduler.CosineAnnealingLR(
             optimizer, T_max=max(1, NUM_EPOCHS - WARMUP_EPOCHS), eta_min=1e-5
         )
@@ -1595,10 +1645,8 @@ def train(net, dataset, iteration=0):
             milestones=[max(1, WARMUP_EPOCHS)],
         )
     else:
-        scheduler = optim.lr_scheduler.StepLR(
-            optimizer, step_size=LR_STEP_SIZE, gamma=LR_GAMMA
-        )
-    scaler = torch.amp.GradScaler('cuda', enabled=torch.cuda.is_available())
+        scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=LR_STEP_SIZE, gamma=LR_GAMMA)
+    scaler = torch.amp.GradScaler("cuda", enabled=torch.cuda.is_available())
 
     split_idx = max(1, int(len(dataset) * 0.85))
     if split_idx >= len(dataset):
@@ -1610,7 +1658,7 @@ def train(net, dataset, iteration=0):
     print(f"validation source counts: {dict(val_set.source_counts())}")
 
     pin_memory = torch.cuda.is_available()
-    
+
     # Auto-detect safe num_workers (or use override)
     est_bytes = _estimate_dataset_memory(rows)
     if _FORCE_NUM_WORKERS is not None:
@@ -1618,17 +1666,20 @@ def train(net, dataset, iteration=0):
         print(f"[DataLoader] Forced num_workers={nw} (CLI override)")
     else:
         nw = _safe_num_workers(est_bytes, max_workers=min(4, os.cpu_count() or 2))
-    
+
     if nw == 0:
         print("[DataLoader] Using num_workers=0 (main process only) — slower but safe")
-    
+
     # Wrapper to safely create DataLoader with fallback
     def _safe_create_loader(dataset_obj, shuffle, batch_size, nw, pin_memory):
         persistent = nw > 0
         try:
             loader = DataLoader(
-                dataset_obj, batch_size=batch_size, shuffle=shuffle,
-                num_workers=nw, pin_memory=pin_memory,
+                dataset_obj,
+                batch_size=batch_size,
+                shuffle=shuffle,
+                num_workers=nw,
+                pin_memory=pin_memory,
                 prefetch_factor=4 if nw > 0 else None,
                 persistent_workers=persistent,
             )
@@ -1641,10 +1692,13 @@ def train(net, dataset, iteration=0):
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             return DataLoader(
-                dataset_obj, batch_size=batch_size, shuffle=shuffle,
-                num_workers=0, pin_memory=pin_memory,
+                dataset_obj,
+                batch_size=batch_size,
+                shuffle=shuffle,
+                num_workers=0,
+                pin_memory=pin_memory,
             ), 0
-    
+
     if PER_BATCH_SOURCE_QUOTAS and SOURCE_BATCH_QUOTAS:
         train_sources = set(train_set.sources)
         quota_sources_available = train_sources & set(SOURCE_BATCH_QUOTAS.keys())
@@ -1654,20 +1708,27 @@ def train(net, dataset, iteration=0):
             batch_sampler = SourceQuotaBatchSampler(train_set, BATCH_SIZE, SOURCE_BATCH_QUOTAS)
             try:
                 train_loader = DataLoader(
-                    train_set, batch_sampler=batch_sampler, num_workers=nw,
-                    pin_memory=pin_memory, prefetch_factor=4 if nw > 0 else None,
+                    train_set,
+                    batch_sampler=batch_sampler,
+                    num_workers=nw,
+                    pin_memory=pin_memory,
+                    prefetch_factor=4 if nw > 0 else None,
                     persistent_workers=nw > 0,
                 )
             except (MemoryError, RuntimeError) as e:
-                print(f"[DataLoader] SourceQuotaBatchSampler + num_workers={nw} failed: {e}; falling back to num_workers=0")
+                print(
+                    f"[DataLoader] SourceQuotaBatchSampler + num_workers={nw} failed: {e}; falling back to num_workers=0"
+                )
                 gc.collect()
                 train_loader = DataLoader(
-                    train_set, batch_sampler=batch_sampler, num_workers=0,
+                    train_set,
+                    batch_sampler=batch_sampler,
+                    num_workers=0,
                     pin_memory=pin_memory,
                 )
     else:
         train_loader, actual_nw = _safe_create_loader(train_set, True, BATCH_SIZE, nw, pin_memory)
-    
+
     val_loader, _ = _safe_create_loader(val_set, False, BATCH_SIZE, nw, pin_memory)
 
     _log_memory_light("Post-DataLoader creation")
@@ -1717,6 +1778,9 @@ def train(net, dataset, iteration=0):
 
         _log_memory_light("Training loop start")
 
+        writer = SummaryWriter(f"runs/iter_{iteration}") if SummaryWriter is not None else None
+        _global_step = 0
+
         for epoch in range(start_epoch, NUM_EPOCHS):
             net.train()
             total_train_loss = 0.0
@@ -1729,7 +1793,7 @@ def train(net, dataset, iteration=0):
                 cum_bwd_opt_ms = 0.0
             else:
                 cum_data_ms = cum_fwd_ms = cum_bwd_opt_ms = 0.0
-    
+
             for i, data in enumerate(train_loader, 0):
                 if PROFILE_RESOURCES:
                     t0 = time.perf_counter()
@@ -1744,8 +1808,8 @@ def train(net, dataset, iteration=0):
                 moves_left = moves_left.to(DEVICE, non_blocking=True).float()
                 if PROFILE_RESOURCES:
                     t1 = time.perf_counter()
-    
-                with torch.amp.autocast('cuda', enabled=torch.cuda.is_available()):
+
+                with torch.amp.autocast("cuda", enabled=torch.cuda.is_available()):
                     policy_pred, value_pred, moves_left_pred = net(state)
                     loss, policy_loss, value_loss, moves_left_loss = criterion(
                         value,
@@ -1760,7 +1824,7 @@ def train(net, dataset, iteration=0):
                     )
                 if PROFILE_RESOURCES:
                     t2 = time.perf_counter()
-    
+
                 scaler.scale(loss).backward()
                 if (i + 1) % GRADIENT_ACCUMULATION_STEPS == 0:
                     scaler.unscale_(optimizer)
@@ -1778,7 +1842,7 @@ def train(net, dataset, iteration=0):
                     cum_data_ms += (t1 - t0) * 1000.0
                     cum_fwd_ms += (t2 - t1) * 1000.0
                     cum_bwd_opt_ms += (t3 - t2) * 1000.0
-    
+
                 if (i + 1) % PRINT_INTERVAL == 0:
                     q_pred = wdl_to_q(value_pred[0]).item()
                     print(
@@ -1792,17 +1856,26 @@ def train(net, dataset, iteration=0):
                     )
                     print(f"Policy: target={policy[0].argmax().item()}, pred={policy_pred[0].argmax().item()}")
                     print(f"Value: target={value[0].item()}, pred_q={q_pred:.4f}")
-    
+
             if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1:
                 net.eval()
                 total_val_loss = torch.tensor(0.0, device=DEVICE)
                 total_val_policy_loss = torch.tensor(0.0, device=DEVICE)
                 total_val_value_loss = torch.tensor(0.0, device=DEVICE)
                 total_val_moves_left_loss = torch.tensor(0.0, device=DEVICE)
-    
+
                 with torch.inference_mode():
-                    for i, data in enumerate(val_loader, 0):
-                        state, policy, z_value, q_value, policy_weight, value_weight, _, moves_left = data
+                    for _i, data in enumerate(val_loader, 0):
+                        (
+                            state,
+                            policy,
+                            z_value,
+                            q_value,
+                            policy_weight,
+                            value_weight,
+                            _,
+                            moves_left,
+                        ) = data
                         state = state.to(DEVICE, non_blocking=True).float()
                         policy = policy.to(DEVICE, non_blocking=True).float()
                         z_value = z_value.to(DEVICE, non_blocking=True).float()
@@ -1811,7 +1884,7 @@ def train(net, dataset, iteration=0):
                         policy_weight = policy_weight.to(DEVICE, non_blocking=True).float()
                         value_weight = value_weight.to(DEVICE, non_blocking=True).float()
                         moves_left = moves_left.to(DEVICE, non_blocking=True).float()
-    
+
                         policy_pred, value_pred, moves_left_pred = net(state)
                         loss, policy_loss, value_loss, moves_left_loss = criterion(
                             value,
@@ -1828,7 +1901,7 @@ def train(net, dataset, iteration=0):
                         total_val_policy_loss += policy_loss
                         total_val_value_loss += value_loss
                         total_val_moves_left_loss += moves_left_loss
-    
+
                 avg_val_loss = total_val_loss.item() / max(1, len(val_loader))
                 avg_val_policy_loss = total_val_policy_loss.item() / max(1, len(val_loader))
                 avg_val_value_loss = total_val_value_loss.item() / max(1, len(val_loader))
@@ -1838,13 +1911,13 @@ def train(net, dataset, iteration=0):
                 avg_val_policy_loss = 0.0
                 avg_val_value_loss = 0.0
                 avg_val_moves_left_loss = 0.0
-    
+
             batches = max(1, len(train_loader))
             avg_train_loss = total_train_loss / batches
             avg_train_policy_loss = total_train_policy_loss / batches
             avg_train_value_loss = total_train_value_loss / batches
             avg_train_moves_left_loss = total_train_moves_left_loss / batches
-    
+
             train_losses.append(avg_train_loss)
             val_losses.append(avg_val_loss)
             train_policy_losses.append(avg_train_policy_loss)
@@ -1855,34 +1928,34 @@ def train(net, dataset, iteration=0):
                 val_value_losses.append(avg_val_value_loss)
                 val_moves_left_losses.append(avg_val_moves_left_loss)
             else:
-                val_policy_losses.append(float('nan'))
-                val_value_losses.append(float('nan'))
-                val_moves_left_losses.append(float('nan'))
+                val_policy_losses.append(float("nan"))
+                val_value_losses.append(float("nan"))
+                val_moves_left_losses.append(float("nan"))
             print(
                 f"Epoch {epoch + 1}: train_loss={avg_train_loss:.6f} "
                 f"(policy={avg_train_policy_loss:.6f}, value={avg_train_value_loss:.6f}, "
                 f"moves_left={avg_train_moves_left_loss:.6f})"
-                + (f", val_loss={avg_val_loss:.6f} "
-                   f"(policy={avg_val_policy_loss:.6f}, value={avg_val_value_loss:.6f}, "
-                   f"moves_left={avg_val_moves_left_loss:.6f})"
-                   if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1 else "")
+                + (
+                    f", val_loss={avg_val_loss:.6f} "
+                    f"(policy={avg_val_policy_loss:.6f}, value={avg_val_value_loss:.6f}, "
+                    f"moves_left={avg_val_moves_left_loss:.6f})"
+                    if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1
+                    else ""
+                )
             )
             if PROFILE_RESOURCES:
                 print(
                     f"Epoch timing: data_load={cum_data_ms:.0f}ms "
                     f"forward={cum_fwd_ms:.0f}ms backward+opt={cum_bwd_opt_ms:.0f}ms "
-                    f"({cum_data_ms/batches:.2f}/{cum_fwd_ms/batches:.2f}/{cum_bwd_opt_ms/batches:.2f}ms per batch)"
+                    f"({cum_data_ms / batches:.2f}/{cum_fwd_ms / batches:.2f}/{cum_bwd_opt_ms / batches:.2f}ms per batch)"
                 )
-    
+
             if PROFILE_RESOURCES:
-                _log_memory(f"Epoch {epoch+1} end")
-    
+                _log_memory(f"Epoch {epoch + 1} end")
+
             val_did_run = epoch % 4 == 3 or epoch == NUM_EPOCHS - 1
             if val_did_run:
-                if ema_val is None:
-                    ema_val = avg_val_loss
-                else:
-                    ema_val = 0.9 * ema_val + 0.1 * avg_val_loss
+                ema_val = avg_val_loss if ema_val is None else 0.9 * ema_val + 0.1 * avg_val_loss
                 if ema_val < best_val_loss - 1e-5:
                     best_val_loss = ema_val
                     counter = 0
@@ -1894,160 +1967,326 @@ def train(net, dataset, iteration=0):
                     counter += 1
                     print(f"Early stopping counter: {counter} out of {PATIENCE} (EMA val: {ema_val:.6f})")
                     print(f"Best val loss: {best_val_loss}")
-    
+
             if counter >= PATIENCE:
                 print("Early stopping")
                 break
-    
+
             scheduler.step()
-    
+
+            _global_step += 1
+            if writer is not None:
+                writer.add_scalar("Loss/train_total", avg_train_loss, _global_step)
+                writer.add_scalar("Loss/train_policy", avg_train_policy_loss, _global_step)
+                writer.add_scalar("Loss/train_value", avg_train_value_loss, _global_step)
+                writer.add_scalar("Loss/train_moves_left", avg_train_moves_left_loss, _global_step)
+                writer.add_scalar("LR", optimizer.param_groups[0]["lr"], _global_step)
+                if val_did_run:
+                    writer.add_scalar("Loss/val_total", avg_val_loss, _global_step)
+                    writer.add_scalar("Loss/val_policy", avg_val_policy_loss, _global_step)
+                    writer.add_scalar("Loss/val_value", avg_val_value_loss, _global_step)
+                    writer.add_scalar("Loss/val_moves_left", avg_val_moves_left_loss, _global_step)
+
             if CHECKPOINT_INTERVAL_EPOCHS > 0 and (epoch + 1) % CHECKPOINT_INTERVAL_EPOCHS == 0:
                 _save_crash_checkpoint(
-                    net, optimizer, scheduler, epoch + 1, best_val_loss, counter,
-                    ema_val, train_losses, val_losses, saved_best, scaler, iteration,
-                    train_policy_losses, train_value_losses, train_moves_left_losses,
-                    val_policy_losses, val_value_losses, val_moves_left_losses,
+                    net,
+                    optimizer,
+                    scheduler,
+                    epoch + 1,
+                    best_val_loss,
+                    counter,
+                    ema_val,
+                    train_losses,
+                    val_losses,
+                    saved_best,
+                    scaler,
+                    iteration,
+                    train_policy_losses,
+                    train_value_losses,
+                    train_moves_left_losses,
+                    val_policy_losses,
+                    val_value_losses,
+                    val_moves_left_losses,
                 )
 
             ok, watchdog_violations, wd_msg = _check_watchdog(watchdog_violations)
             if not ok:
                 print(f"[WATCHDOG] Shutting down gracefully -- {wd_msg}")
                 _save_crash_checkpoint(
-                    net, optimizer, scheduler, epoch + 1, best_val_loss, counter,
-                    ema_val, train_losses, val_losses, saved_best, scaler, iteration,
-                    train_policy_losses, train_value_losses, train_moves_left_losses,
-                    val_policy_losses, val_value_losses, val_moves_left_losses,
+                    net,
+                    optimizer,
+                    scheduler,
+                    epoch + 1,
+                    best_val_loss,
+                    counter,
+                    ema_val,
+                    train_losses,
+                    val_losses,
+                    saved_best,
+                    scaler,
+                    iteration,
+                    train_policy_losses,
+                    train_value_losses,
+                    train_moves_left_losses,
+                    val_policy_losses,
+                    val_value_losses,
+                    val_moves_left_losses,
                 )
                 print("[WATCHDOG] Checkpoint saved. Resume later with: python pipeline.py")
                 raise SystemExit(0)
 
         if PROFILE_RESOURCES:
             _log_memory("Train complete")
-    
+
         if SAVE_LOSS_PLOT:
-            plt.style.use('seaborn-v0_8-darkgrid')
+            plt.style.use("seaborn-v0_8-darkgrid")
             fig, axes = plt.subplots(2, 2, figsize=(14, 10))
             fig.suptitle(
                 f"Iteration {iteration} — Training Curves\n"
                 f"Model: {NUM_RESIDUAL_BLOCKS} blocks × {CONV_CHANNELS} ch | "
                 f"Device: {DEVICE} | Batch: {BATCH_SIZE}×{GRADIENT_ACCUMULATION_STEPS}",
-                fontsize=12, fontweight='bold'
+                fontsize=12,
+                fontweight="bold",
             )
-    
+
             epochs = list(range(1, len(train_losses) + 1))
             val_mask = [not (isinstance(v, float) and np.isnan(v)) for v in val_losses]
-            val_epochs = [e for e, m in zip(epochs, val_mask) if m]
-            val_vals = [v for v, m in zip(val_losses, val_mask) if m]
-    
+            val_epochs = [e for e, m in zip(epochs, val_mask, strict=False) if m]
+            val_vals = [v for v, m in zip(val_losses, val_mask, strict=False) if m]
+
             # ---- Top-Left: Total Loss ----
             ax = axes[0, 0]
-            ax.plot(epochs, train_losses, color='#1f77b4', alpha=0.35, linewidth=0.7,
-                    label='Train (raw)')
-            ax.plot(epochs, _ema_smooth(train_losses, 0.92), color='#1f77b4', linewidth=1.6,
-                    label='Train (smoothed)')
+            ax.plot(
+                epochs,
+                train_losses,
+                color="#1f77b4",
+                alpha=0.35,
+                linewidth=0.7,
+                label="Train (raw)",
+            )
+            ax.plot(
+                epochs,
+                _ema_smooth(train_losses, 0.92),
+                color="#1f77b4",
+                linewidth=1.6,
+                label="Train (smoothed)",
+            )
             if val_epochs:
-                ax.plot(epochs, val_losses, color='#ff7f0e', alpha=0.40, linewidth=0.7,
-                        label='Val (raw)', drawstyle='steps-post')
-                ax.plot(val_epochs, val_vals, color='#ff7f0e', linewidth=1.8,
-                        label='Val', marker='o', markersize=3)
-            ax.set_ylabel('Loss', fontsize=10)
-            ax.set_title('Total Loss (Weighted Sum)', fontsize=11, fontweight='bold')
-            ax.legend(fontsize=7, loc='upper right', framealpha=0.9)
+                ax.plot(
+                    epochs,
+                    val_losses,
+                    color="#ff7f0e",
+                    alpha=0.40,
+                    linewidth=0.7,
+                    label="Val (raw)",
+                    drawstyle="steps-post",
+                )
+                ax.plot(
+                    val_epochs,
+                    val_vals,
+                    color="#ff7f0e",
+                    linewidth=1.8,
+                    label="Val",
+                    marker="o",
+                    markersize=3,
+                )
+            ax.set_ylabel("Loss", fontsize=10)
+            ax.set_title("Total Loss (Weighted Sum)", fontsize=11, fontweight="bold")
+            ax.legend(fontsize=7, loc="upper right", framealpha=0.9)
             ax.grid(True, alpha=0.25)
-    
+
             # ---- Top-Right: Policy Loss ----
             ax = axes[0, 1]
-            ax.plot(epochs, train_policy_losses, color='#2ca02c', alpha=0.35, linewidth=0.7,
-                    label='Train (raw)')
-            ax.plot(epochs, _ema_smooth(train_policy_losses, 0.92), color='#2ca02c', linewidth=1.6,
-                    label='Train (smoothed)')
-            val_pol = [v for v, m in zip(val_policy_losses, val_mask) if m]
+            ax.plot(
+                epochs,
+                train_policy_losses,
+                color="#2ca02c",
+                alpha=0.35,
+                linewidth=0.7,
+                label="Train (raw)",
+            )
+            ax.plot(
+                epochs,
+                _ema_smooth(train_policy_losses, 0.92),
+                color="#2ca02c",
+                linewidth=1.6,
+                label="Train (smoothed)",
+            )
+            val_pol = [v for v, m in zip(val_policy_losses, val_mask, strict=False) if m]
             if val_pol:
-                ax.plot(val_epochs, val_pol, color='#d62728', linewidth=1.8,
-                        label='Val', marker='o', markersize=3)
-            ax.set_ylabel('Cross-Entropy', fontsize=10)
-            ax.set_title('Policy Loss (4672-way)', fontsize=11, fontweight='bold')
-            ax.legend(fontsize=7, loc='upper right', framealpha=0.9)
+                ax.plot(
+                    val_epochs,
+                    val_pol,
+                    color="#d62728",
+                    linewidth=1.8,
+                    label="Val",
+                    marker="o",
+                    markersize=3,
+                )
+            ax.set_ylabel("Cross-Entropy", fontsize=10)
+            ax.set_title("Policy Loss (4672-way)", fontsize=11, fontweight="bold")
+            ax.legend(fontsize=7, loc="upper right", framealpha=0.9)
             ax.grid(True, alpha=0.25)
-    
+
             # ---- Bottom-Left: Value Loss ----
             ax = axes[1, 0]
-            ax.plot(epochs, train_value_losses, color='#9467bd', alpha=0.35, linewidth=0.7,
-                    label='Train (raw)')
-            ax.plot(epochs, _ema_smooth(train_value_losses, 0.92), color='#9467bd', linewidth=1.6,
-                    label='Train (smoothed)')
-            val_val = [v for v, m in zip(val_value_losses, val_mask) if m]
+            ax.plot(
+                epochs,
+                train_value_losses,
+                color="#9467bd",
+                alpha=0.35,
+                linewidth=0.7,
+                label="Train (raw)",
+            )
+            ax.plot(
+                epochs,
+                _ema_smooth(train_value_losses, 0.92),
+                color="#9467bd",
+                linewidth=1.6,
+                label="Train (smoothed)",
+            )
+            val_val = [v for v, m in zip(val_value_losses, val_mask, strict=False) if m]
             if val_val:
-                ax.plot(val_epochs, val_val, color='#d62728', linewidth=1.8,
-                        label='Val', marker='o', markersize=3)
-            ax.set_ylabel('Cross-Entropy', fontsize=10)
-            ax.set_xlabel('Epoch', fontsize=10)
-            ax.set_title('Value Loss (WDL 3-way)', fontsize=11, fontweight='bold')
-            ax.legend(fontsize=7, loc='upper right', framealpha=0.9)
+                ax.plot(
+                    val_epochs,
+                    val_val,
+                    color="#d62728",
+                    linewidth=1.8,
+                    label="Val",
+                    marker="o",
+                    markersize=3,
+                )
+            ax.set_ylabel("Cross-Entropy", fontsize=10)
+            ax.set_xlabel("Epoch", fontsize=10)
+            ax.set_title("Value Loss (WDL 3-way)", fontsize=11, fontweight="bold")
+            ax.legend(fontsize=7, loc="upper right", framealpha=0.9)
             ax.grid(True, alpha=0.25)
-    
+
             # ---- Bottom-Right: Moves-Left Loss ----
             ax = axes[1, 1]
-            ax.plot(epochs, train_moves_left_losses, color='#8c564b', alpha=0.35, linewidth=0.7,
-                    label='Train (raw)')
-            ax.plot(epochs, _ema_smooth(train_moves_left_losses, 0.92), color='#8c564b', linewidth=1.6,
-                    label='Train (smoothed)')
-            val_ml = [v for v, m in zip(val_moves_left_losses, val_mask) if m]
+            ax.plot(
+                epochs,
+                train_moves_left_losses,
+                color="#8c564b",
+                alpha=0.35,
+                linewidth=0.7,
+                label="Train (raw)",
+            )
+            ax.plot(
+                epochs,
+                _ema_smooth(train_moves_left_losses, 0.92),
+                color="#8c564b",
+                linewidth=1.6,
+                label="Train (smoothed)",
+            )
+            val_ml = [v for v, m in zip(val_moves_left_losses, val_mask, strict=False) if m]
             if val_ml:
-                ax.plot(val_epochs, val_ml, color='#d62728', linewidth=1.8,
-                        label='Val', marker='o', markersize=3)
-            ax.set_ylabel('Smooth L1', fontsize=10)
-            ax.set_xlabel('Epoch', fontsize=10)
-            ax.set_title('Moves-Left Loss', fontsize=11, fontweight='bold')
-            ax.legend(fontsize=7, loc='upper right', framealpha=0.9)
+                ax.plot(
+                    val_epochs,
+                    val_ml,
+                    color="#d62728",
+                    linewidth=1.8,
+                    label="Val",
+                    marker="o",
+                    markersize=3,
+                )
+            ax.set_ylabel("Smooth L1", fontsize=10)
+            ax.set_xlabel("Epoch", fontsize=10)
+            ax.set_title("Moves-Left Loss", fontsize=11, fontweight="bold")
+            ax.legend(fontsize=7, loc="upper right", framealpha=0.9)
             ax.grid(True, alpha=0.25)
-    
+
             plt.tight_layout()
             plt.savefig(
                 f"loss_vs_epoch_iter{iteration}.png",
-                dpi=150, bbox_inches='tight',
-                facecolor='white', edgecolor='none'
+                dpi=150,
+                bbox_inches="tight",
+                facecolor="white",
+                edgecolor="none",
             )
             plt.close(fig)
-    
+
         _delete_crash_checkpoint(iteration)
-    
+
         if saved_best:
             load_model_checkpoint(net, best_checkpoint_path, strict=True)
             _cleanup_old_checkpoints()
+            if writer is not None:
+                writer.close()
             return best_checkpoint_path
+        if writer is not None:
+            writer.close()
         return None
     except MemoryError as e:
+        try:
+            if writer is not None:
+                writer.close()
+        except Exception:
+            pass
         print(f"[FATAL] MemoryError during training at epoch {epoch if 'epoch' in dir() else '?'}: {e}")
         _log_memory_light("MemoryError crash")
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         try:
-            _save_crash_checkpoint(net, optimizer, scheduler, 
-                epoch if 'epoch' in dir() else start_epoch, 
-                best_val_loss, counter, ema_val, train_losses, val_losses,
-                saved_best, scaler, iteration,
-                train_policy_losses, train_value_losses, train_moves_left_losses,
-                val_policy_losses, val_value_losses, val_moves_left_losses)
+            _save_crash_checkpoint(
+                net,
+                optimizer,
+                scheduler,
+                epoch if "epoch" in dir() else start_epoch,
+                best_val_loss,
+                counter,
+                ema_val,
+                train_losses,
+                val_losses,
+                saved_best,
+                scaler,
+                iteration,
+                train_policy_losses,
+                train_value_losses,
+                train_moves_left_losses,
+                val_policy_losses,
+                val_value_losses,
+                val_moves_left_losses,
+            )
         except Exception as save_err:
             print(f"[FATAL] Could not save crash checkpoint: {save_err}")
         raise
     except Exception as e:
+        try:
+            if writer is not None:
+                writer.close()
+        except Exception:
+            pass
         print(f"[FATAL] Training crashed at epoch {epoch if 'epoch' in dir() else '?'}: {type(e).__name__}: {e}")
         import traceback
+
         traceback.print_exc()
         _log_memory_light("Training crash")
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         try:
-            _save_crash_checkpoint(net, optimizer, scheduler, 
-                epoch if 'epoch' in dir() else start_epoch,
-                best_val_loss, counter, ema_val, train_losses, val_losses,
-                saved_best, scaler, iteration,
-                train_policy_losses, train_value_losses, train_moves_left_losses,
-                val_policy_losses, val_value_losses, val_moves_left_losses)
+            _save_crash_checkpoint(
+                net,
+                optimizer,
+                scheduler,
+                epoch if "epoch" in dir() else start_epoch,
+                best_val_loss,
+                counter,
+                ema_val,
+                train_losses,
+                val_losses,
+                saved_best,
+                scaler,
+                iteration,
+                train_policy_losses,
+                train_value_losses,
+                train_moves_left_losses,
+                val_policy_losses,
+                val_value_losses,
+                val_moves_left_losses,
+            )
         except Exception:
             pass
         raise
@@ -2055,6 +2294,7 @@ def train(net, dataset, iteration=0):
 
 def _cleanup_old_checkpoints(keep_last=3):
     import glob
+
     pattern = f"model_data/{CHECKPOINT_PREFIX}_iter*.pth.tar"
     files = sorted(glob.glob(pattern))
     if len(files) <= keep_last:
@@ -2078,7 +2318,6 @@ def create_beta_net(iteration=0):
     )
     save_model_checkpoint(net, save_path)
     print(
-        f"Initial network created with {NUM_RESIDUAL_BLOCKS} residual blocks, "
-        f"{CONV_CHANNELS} channels, WDL value head"
+        f"Initial network created with {NUM_RESIDUAL_BLOCKS} residual blocks, {CONV_CHANNELS} channels, WDL value head"
     )
     return net

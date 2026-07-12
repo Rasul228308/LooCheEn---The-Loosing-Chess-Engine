@@ -16,7 +16,7 @@ import encoding
 
 def parse_fen_file(path, max_plies):
     positions = []
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
+    with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             fen = line.strip()
             if not fen or fen.startswith("#"):
@@ -34,6 +34,7 @@ def parse_fen_file(path, max_plies):
 def _open_pgn_text(path):
     if path.endswith(".zst"):
         import zstandard as zstd
+
         with open(path, "rb") as raw:
             reader = zstd.ZstdDecompressor().stream_reader(raw)
             with io.TextIOWrapper(reader, encoding="utf-8", errors="replace") as text:
@@ -43,7 +44,7 @@ def _open_pgn_text(path):
         with gzip.open(path, "rt", encoding="utf-8", errors="replace") as text:
             yield text
         return
-    with open(path, "r", encoding="utf-8", errors="replace") as text:
+    with open(path, encoding="utf-8", errors="replace") as text:
         yield text
 
 
@@ -73,9 +74,7 @@ def write_npz_shard(positions, output_dir, shard_index):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Convert FEN lists or PGN games into book-start NPZ shards."
-    )
+    parser = argparse.ArgumentParser(description="Convert FEN lists or PGN games into book-start NPZ shards.")
     parser.add_argument("input", nargs="+", help="Input .fen, .pgn, .pgn.gz, or .pgn.zst files.")
     parser.add_argument("--output-dir", default="datasets/book_starts")
     parser.add_argument("--shard-size", type=int, default=10000)
@@ -96,8 +95,8 @@ def main(argv=None):
     print(f"Total positions: {len(positions)}")
     shard_index = 0
     while positions:
-        chunk = positions[:args.shard_size]
-        positions = positions[args.shard_size:]
+        chunk = positions[: args.shard_size]
+        positions = positions[args.shard_size :]
         written = write_npz_shard(chunk, args.output_dir, shard_index)
         print(f"Wrote {len(chunk)} positions to {written}")
         shard_index += 1

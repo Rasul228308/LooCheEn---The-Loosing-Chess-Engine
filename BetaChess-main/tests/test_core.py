@@ -1,6 +1,6 @@
-import random
 import os
 import pickle
+import random
 import tempfile
 import unittest
 
@@ -10,12 +10,12 @@ import chess.variant
 import numpy as np
 import torch
 
-import encoding
-import MCTS
+import benchmark
 import beta_chess
+import encoding
 import evaluation
 import human_import
-import benchmark
+import MCTS
 
 
 class UniformNet(torch.nn.Module):
@@ -73,15 +73,11 @@ class MCTSTests(unittest.TestCase):
         self.assertEqual(MCTS.terminal_value(white_to_move_win), 1.0)
         self.assertEqual(MCTS.white_result_value(white_to_move_win), 1.0)
 
-        black_to_move_win = chess.variant.AntichessBoard(
-            "8/8/8/8/8/8/P7/8 b - - 0 1"
-        )
+        black_to_move_win = chess.variant.AntichessBoard("8/8/8/8/8/8/P7/8 b - - 0 1")
         self.assertEqual(MCTS.terminal_value(black_to_move_win), 1.0)
         self.assertEqual(MCTS.white_result_value(black_to_move_win), -1.0)
 
-        stalemate_draw = chess.variant.AntichessBoard(
-            "8/8/8/8/8/8/8/K7 w - - 0 1"
-        )
+        stalemate_draw = chess.variant.AntichessBoard("8/8/8/8/8/8/8/K7 w - - 0 1")
         self.assertEqual(MCTS.terminal_value(stalemate_draw), 0.0)
         self.assertEqual(MCTS.white_result_value(stalemate_draw), 0.0)
 
@@ -177,9 +173,7 @@ class EvaluationTests(unittest.TestCase):
 class BenchmarkTests(unittest.TestCase):
     def test_compile_helper_noop_when_disabled(self):
         net = UniformNet()
-        returned, compiled = benchmark.maybe_compile_model(
-            net, enabled=False, mode="reduce-overhead"
-        )
+        returned, compiled = benchmark.maybe_compile_model(net, enabled=False, mode="reduce-overhead")
 
         self.assertIs(returned, net)
         self.assertFalse(compiled)
@@ -281,12 +275,8 @@ class TrainingDataTests(unittest.TestCase):
         self.assertAlmostEqual(rows[0][4], 0.15)
         self.assertAlmostEqual(rows[0][5], 0.0)
 
-        selfplay_rows = [
-            [state, move_index, 0.0, "selfplay", 1.0] for _ in range(10)
-        ]
-        lichess_rows = [
-            [state, move_index, 0.0, "lichess", 0.15, 0.0] for _ in range(100)
-        ]
+        selfplay_rows = [[state, move_index, 0.0, "selfplay", 1.0] for _ in range(10)]
+        lichess_rows = [[state, move_index, 0.0, "lichess", 0.15, 0.0] for _ in range(100)]
         combined = beta_chess._coerce_dataset_rows(selfplay_rows + lichess_rows)
         limited = beta_chess.apply_source_fraction_limits(combined)
         lichess_count = sum(1 for row in limited if row[5] == "lichess")
@@ -333,7 +323,6 @@ class TrainingDataTests(unittest.TestCase):
         self.assertEqual(rows[0]["source"], "lichess")
         self.assertEqual(rows[0]["value_weight"], 0.0)
         self.assertEqual(rows[0]["state"].shape, (8, 8, encoding.INPUT_CHANNELS))
-
 
     def test_flip_board_lr_roundtrip(self):
         board = chess.variant.AntichessBoard()
@@ -385,9 +374,11 @@ class TrainingDataTests(unittest.TestCase):
         # appears in the flipped policy, and vice versa.
         mirrored_indices = {encoding.mirror_action_index(a) for a in legal_indices}
         flipped_nonzero = set(np.where(flipped > 0)[0].tolist())
-        self.assertEqual(mirrored_indices, flipped_nonzero,
-                         "Every mirrored legal action must map 1:1 to a non-zero flipped entry")
-
+        self.assertEqual(
+            mirrored_indices,
+            flipped_nonzero,
+            "Every mirrored legal action must map 1:1 to a non-zero flipped entry",
+        )
 
     def test_source_quota_sampler_respects_quotas(self):
         beta_chess.load_settings()
@@ -408,8 +399,7 @@ class TrainingDataTests(unittest.TestCase):
         dataset = np.array(rows, dtype=object)
         board_data = beta_chess.BoardData(dataset)
         sampler = beta_chess.SourceQuotaBatchSampler(
-            board_data, batch_size=16,
-            source_quotas={"selfplay": 0.7, "lichess": 0.2, "book": 0.1}
+            board_data, batch_size=16, source_quotas={"selfplay": 0.7, "lichess": 0.2, "book": 0.1}
         )
 
         first_batch = next(iter(sampler))
@@ -434,8 +424,7 @@ class TrainingDataTests(unittest.TestCase):
         dataset = np.array(rows, dtype=object)
         board_data = beta_chess.BoardData(dataset)
         sampler = beta_chess.SourceQuotaBatchSampler(
-            board_data, batch_size=8,
-            source_quotas={"lichess": 0.5, "selfplay": 0.5}
+            board_data, batch_size=8, source_quotas={"lichess": 0.5, "selfplay": 0.5}
         )
 
         all_indices = []

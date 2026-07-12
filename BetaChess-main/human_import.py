@@ -74,10 +74,7 @@ def game_is_acceptable(game, args):
                 return False
 
             estimated_seconds = estimated_game_seconds(headers.get("TimeControl"))
-            if (
-                estimated_seconds is not None
-                and estimated_seconds < args.min_estimated_game_seconds
-            ):
+            if estimated_seconds is not None and estimated_seconds < args.min_estimated_game_seconds:
                 return False
     else:
         white_elo = parse_int(headers.get("WhiteElo"), 0)
@@ -86,16 +83,10 @@ def game_is_acceptable(game, args):
             return False
 
         estimated_seconds = estimated_game_seconds(headers.get("TimeControl"))
-        if (
-            estimated_seconds is not None
-            and estimated_seconds < args.min_estimated_game_seconds
-        ):
+        if estimated_seconds is not None and estimated_seconds < args.min_estimated_game_seconds:
             return False
 
-    if sum(1 for _ in game.mainline_moves()) < args.min_plies:
-        return False
-
-    return True
+    return not sum(1 for _ in game.mainline_moves()) < args.min_plies
 
 
 def game_to_rows(game, policy_weight, value_weight):
@@ -167,7 +158,7 @@ def open_pgn_text(path):
             yield text
         return
 
-    with open(path, "r", encoding="utf-8", errors="replace") as text:
+    with open(path, encoding="utf-8", errors="replace") as text:
         yield text
 
 
@@ -198,18 +189,12 @@ def import_pgn_files(args):
 
                 while len(shard_rows) >= args.shard_size:
                     to_write = shard_rows[: args.shard_size]
-                    written_paths.append(
-                        write_npz_shard(to_write, args.output_dir, shard_index)
-                    )
+                    written_paths.append(write_npz_shard(to_write, args.output_dir, shard_index))
                     shard_index += 1
                     shard_rows = shard_rows[args.shard_size :]
 
-                if args.max_positions and (
-                    shard_index * args.shard_size + len(shard_rows)
-                ) >= args.max_positions:
-                    shard_rows = shard_rows[
-                        : args.max_positions - shard_index * args.shard_size
-                    ]
+                if args.max_positions and (shard_index * args.shard_size + len(shard_rows)) >= args.max_positions:
+                    shard_rows = shard_rows[: args.max_positions - shard_index * args.shard_size]
                     break
 
                 if args.max_games and accepted_games >= args.max_games:
@@ -217,9 +202,7 @@ def import_pgn_files(args):
 
         if args.max_games and accepted_games >= args.max_games:
             break
-        if args.max_positions and (
-            shard_index * args.shard_size + len(shard_rows)
-        ) >= args.max_positions:
+        if args.max_positions and (shard_index * args.shard_size + len(shard_rows)) >= args.max_positions:
             break
 
     if shard_rows:
@@ -235,9 +218,7 @@ def import_pgn_files(args):
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Convert filtered Lichess Antichess PGNs into training shards."
-    )
+    parser = argparse.ArgumentParser(description="Convert filtered Lichess Antichess PGNs into training shards.")
     parser.add_argument("pgn", nargs="+", help="Input .pgn, .pgn.gz, or .pgn.zst files.")
     parser.add_argument("--output-dir", default="datasets/human_antichess")
     parser.add_argument("--shard-size", type=int, default=10000)
@@ -245,8 +226,12 @@ def parse_args(argv=None):
     parser.add_argument("--max-positions", type=int, default=0)
     parser.add_argument("--min-rating", type=int, default=2000)
     parser.add_argument("--min-plies", type=int, default=8)
-    parser.add_argument("--player-whitelist", type=str, default="",
-                        help="Comma-separated player names whose games are always included (bypasses rating/time filters)")
+    parser.add_argument(
+        "--player-whitelist",
+        type=str,
+        default="",
+        help="Comma-separated player names whose games are always included (bypasses rating/time filters)",
+    )
     parser.add_argument("--min-estimated-game-seconds", type=int, default=180)
     parser.add_argument("--policy-weight", type=float, default=0.15)
     parser.add_argument("--value-weight", type=float, default=0.0)

@@ -1,11 +1,9 @@
 import os
 
-import torch
-
+import book_starts
 from beta_chess import ChessNet, get_device, load_model_checkpoint
 from evaluation import play_eval_game
 from MCTS import load_settings
-import book_starts
 
 DEVICE = get_device()
 
@@ -39,16 +37,14 @@ def _default_model_stats(model_name):
 def discover_model_files():
     if not os.path.exists("model_data"):
         return []
-    return sorted(
-        file for file in os.listdir("model_data") if file.endswith(".pth.tar")
-    )
+    return sorted(file for file in os.listdir("model_data") if file.endswith(".pth.tar"))
 
 
 def init_model_stats():
     model_stats = {}
 
     if os.path.exists("model_stats.txt"):
-        with open("model_stats.txt", "r") as f:
+        with open("model_stats.txt") as f:
             for line in f.readlines():
                 line = line.split("|")
                 model_name = line[0].split(":")[1].strip()
@@ -103,9 +99,7 @@ def update_model_stats(model_stats, model_white, model_black, result):
     expected_black = 1 / (1 + 10 ** ((elo_white - elo_black) / 400))
 
     model_stats[model_white]["elo"] = elo_white + 32 * (score_white - expected_white)
-    model_stats[model_black]["elo"] = elo_black + 32 * (
-        (1.0 - score_white) - expected_black
-    )
+    model_stats[model_black]["elo"] = elo_black + 32 * ((1.0 - score_white) - expected_black)
 
     save_model_stats(model_stats)
     return model_stats
@@ -143,9 +137,7 @@ def arena():
 
             result = compete(model_white, model_black, iteration=game_counter)
             game_counter += 1
-            model_stats = update_model_stats(
-                model_stats, white_model_name, black_model_name, result
-            )
+            model_stats = update_model_stats(model_stats, white_model_name, black_model_name, result)
 
 
 if __name__ == "__main__":

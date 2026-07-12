@@ -1,6 +1,6 @@
 # BetaChess
 
-**A resource-efficient, low-compute AlphaZero-style Antichess engine.**  
+**A resource-efficient, low-compute AlphaZero-style Antichess engine.**
 GPU-accelerated when available, gracefully falls back to CPU. Designed to converge to big-network quality values with minimal hardware — slower per iteration but dramatically cheaper to train.
 
 ### Efficiency-first Design

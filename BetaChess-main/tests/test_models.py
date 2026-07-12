@@ -1,25 +1,25 @@
-import sys
 import os
+import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import unittest
 import json
 import math
-import time
-import subprocess
 import random
+import subprocess
+import time
+import unittest
 
+import chess
+import chess.pgn
+import chess.variant
 import numpy as np
 import torch
-import chess
-import chess.variant
-import chess.pgn
 
+import beta_chess
 import encoding
 import MCTS
-import beta_chess
 
 beta_chess.load_settings()
 MCTS.load_settings()
@@ -91,12 +91,10 @@ class CheckpointIntegrity(unittest.TestCase):
 
         for iteration in range(4):
             path = CHECKPOINT_PATHS[iteration]
-            self.assertTrue(os.path.exists(path),
-                            f"Checkpoint missing: {path}")
+            self.assertTrue(os.path.exists(path), f"Checkpoint missing: {path}")
 
             checkpoint = torch.load(path, map_location="cpu")
-            self.assertIn("model_state_dict", checkpoint,
-                          f"iter{iteration}: missing model_state_dict key")
+            self.assertIn("model_state_dict", checkpoint, f"iter{iteration}: missing model_state_dict key")
 
             net = beta_chess.ChessNet()
             fresh_state = net.state_dict()
@@ -107,21 +105,15 @@ class CheckpointIntegrity(unittest.TestCase):
 
             missing = fresh_keys - loaded_keys
             extra = loaded_keys - fresh_keys
-            self.assertEqual(len(missing), 0,
-                             f"iter{iteration}: missing keys: {missing}")
-            self.assertEqual(len(extra), 0,
-                             f"iter{iteration}: extra keys: {extra}")
+            self.assertEqual(len(missing), 0, f"iter{iteration}: missing keys: {missing}")
+            self.assertEqual(len(extra), 0, f"iter{iteration}: extra keys: {extra}")
 
             shape_mismatches = []
             for key in fresh_keys:
                 if fresh_state[key].shape != loaded_state[key].shape:
-                    shape_mismatches.append(
-                        f"{key}: fresh={fresh_state[key].shape} "
-                        f"loaded={loaded_state[key].shape}"
-                    )
+                    shape_mismatches.append(f"{key}: fresh={fresh_state[key].shape} loaded={loaded_state[key].shape}")
 
-            self.assertEqual(len(shape_mismatches), 0,
-                             f"iter{iteration}: shape mismatches: {shape_mismatches}")
+            self.assertEqual(len(shape_mismatches), 0, f"iter{iteration}: shape mismatches: {shape_mismatches}")
 
             n_params = sum(p.numel() for p in net.parameters())
             param_counts[iteration] = n_params
@@ -140,8 +132,7 @@ class CheckpointIntegrity(unittest.TestCase):
             with open(out_path, "w") as f:
                 json.dump(result, f, indent=2)
 
-        self.assertEqual(len(set(param_counts.values())), 1,
-                         f"Parameter counts differ: {param_counts}")
+        self.assertEqual(len(set(param_counts.values())), 1, f"Parameter counts differ: {param_counts}")
 
         with open(os.path.join(RESULT_DIR, "checkpoint_integrity_master.json"), "w") as f:
             json.dump(results, f, indent=2)
@@ -173,38 +164,45 @@ class ForwardPassSanity(unittest.TestCase):
         value_np = value.cpu().numpy()
         moves_left_np = moves_left.cpu().numpy()
 
-        self.assertEqual(policy_np.shape, (32, 4672),
-                         f"iter{iteration}: policy shape {policy_np.shape}")
-        self.assertEqual(value_np.shape, (32, 3),
-                         f"iter{iteration}: value shape {value_np.shape}")
-        self.assertEqual(moves_left_np.shape, (32, 1),
-                         f"iter{iteration}: moves_left shape {moves_left_np.shape}")
+        self.assertEqual(policy_np.shape, (32, 4672), f"iter{iteration}: policy shape {policy_np.shape}")
+        self.assertEqual(value_np.shape, (32, 3), f"iter{iteration}: value shape {value_np.shape}")
+        self.assertEqual(moves_left_np.shape, (32, 1), f"iter{iteration}: moves_left shape {moves_left_np.shape}")
 
         policy_sums = policy_np.sum(axis=1)
-        self.assertTrue(np.allclose(policy_sums, 1.0, atol=1e-5),
-                        f"iter{iteration}: policy rows not summing to 1 "
-                        f"(min={policy_sums.min():.6f}, max={policy_sums.max():.6f})")
-        self.assertFalse(bool(np.any(np.isnan(policy_np)) or np.any(np.isinf(policy_np))),
-                         f"iter{iteration}: NaN/Inf in policy")
+        self.assertTrue(
+            np.allclose(policy_sums, 1.0, atol=1e-5),
+            f"iter{iteration}: policy rows not summing to 1 (min={policy_sums.min():.6f}, max={policy_sums.max():.6f})",
+        )
+        self.assertFalse(
+            bool(np.any(np.isnan(policy_np)) or np.any(np.isinf(policy_np))),
+            f"iter{iteration}: NaN/Inf in policy",
+        )
 
         value_sums = value_np.sum(axis=1)
-        self.assertTrue(np.allclose(value_sums, 1.0, atol=1e-5),
-                        f"iter{iteration}: value rows not summing to 1")
-        self.assertFalse(bool(np.any(np.isnan(value_np)) or np.any(np.isinf(value_np))),
-                         f"iter{iteration}: NaN/Inf in value")
+        self.assertTrue(np.allclose(value_sums, 1.0, atol=1e-5), f"iter{iteration}: value rows not summing to 1")
+        self.assertFalse(
+            bool(np.any(np.isnan(value_np)) or np.any(np.isinf(value_np))),
+            f"iter{iteration}: NaN/Inf in value",
+        )
 
         moves_min = float(moves_left_np.min())
         moves_max = float(moves_left_np.max())
-        self.assertTrue(moves_min >= 0.0 and moves_max <= 1.0,
-                        f"iter{iteration}: moves_left range [{moves_min:.6f}, {moves_max:.6f}]")
-        self.assertFalse(bool(np.any(np.isnan(moves_left_np)) or np.any(np.isinf(moves_left_np))),
-                         f"iter{iteration}: NaN/Inf in moves_left")
+        self.assertTrue(
+            moves_min >= 0.0 and moves_max <= 1.0,
+            f"iter{iteration}: moves_left range [{moves_min:.6f}, {moves_max:.6f}]",
+        )
+        self.assertFalse(
+            bool(np.any(np.isnan(moves_left_np)) or np.any(np.isinf(moves_left_np))),
+            f"iter{iteration}: NaN/Inf in moves_left",
+        )
 
         q_values = value_np[:, 0] - value_np[:, 2]
         q_min = float(q_values.min())
         q_max = float(q_values.max())
-        self.assertTrue(q_min >= -1.0 and q_max <= 1.0,
-                        f"iter{iteration}: Q values outside [-1,1]: [{q_min:.4f}, {q_max:.4f}]")
+        self.assertTrue(
+            q_min >= -1.0 and q_max <= 1.0,
+            f"iter{iteration}: Q values outside [-1,1]: [{q_min:.4f}, {q_max:.4f}]",
+        )
 
         return {
             "iteration": iteration,
@@ -265,8 +263,7 @@ class PolicyAnalysis(unittest.TestCase):
             cls.boards.append(_make_random_antichess_position(rng))
 
     def _analyze_iteration(self, net, iteration):
-        batch_np = np.stack([encoding.encode_board(b).transpose(2, 0, 1)
-                             for b in self.boards])
+        batch_np = np.stack([encoding.encode_board(b).transpose(2, 0, 1) for b in self.boards])
         batch_tensor = torch.from_numpy(batch_np).float().to(DEVICE)
 
         with torch.inference_mode():
@@ -289,10 +286,7 @@ class PolicyAnalysis(unittest.TestCase):
 
             legal_probs = policy[legal_idxs]
             legal_sum = float(legal_probs.sum())
-            if legal_sum > 0:
-                legal_probs = legal_probs / legal_sum
-            else:
-                legal_probs = np.ones(len(legal_idxs)) / len(legal_idxs)
+            legal_probs = legal_probs / legal_sum if legal_sum > 0 else np.ones(len(legal_idxs)) / len(legal_idxs)
             metrics["legal_entropy"].append(_entropy(legal_probs))
 
             coverage = np.sum(policy[legal_idxs] > 1e-5) / max(1, len(legal_idxs))
@@ -300,7 +294,7 @@ class PolicyAnalysis(unittest.TestCase):
 
             if len(legal_idxs) > 0:
                 metrics["top1_prob"].append(float(np.max(policy[legal_idxs])))
-                top3 = np.sort(policy[legal_idxs])[-min(3, len(legal_idxs)):]
+                top3 = np.sort(policy[legal_idxs])[-min(3, len(legal_idxs)) :]
                 metrics["top3_prob"].append(float(top3.sum()))
             else:
                 metrics["top1_prob"].append(0.0)
@@ -338,8 +332,7 @@ class PolicyAnalysis(unittest.TestCase):
         with open(os.path.join(RESULT_DIR, "policy_analysis.json"), "w") as f:
             json.dump(all_results, f, indent=2)
 
-        print(f"\n[PolicyAnalysis] iter0 legal entropy={iter0_le:.4f}, "
-              f"iter3 legal entropy={iter3_le:.4f}")
+        print(f"\n[PolicyAnalysis] iter0 legal entropy={iter0_le:.4f}, iter3 legal entropy={iter3_le:.4f}")
         print(f"[PolicyAnalysis] iter3 lower entropy than iter0: {hypothesis}")
 
 
@@ -357,8 +350,7 @@ class CrossIterationDivergence(unittest.TestCase):
 
         for iteration in range(4):
             net = load_model(iteration)
-            batch_np = np.stack([encoding.encode_board(b).transpose(2, 0, 1)
-                                 for b in cls.boards])
+            batch_np = np.stack([encoding.encode_board(b).transpose(2, 0, 1) for b in cls.boards])
             batch_tensor = torch.from_numpy(batch_np).float().to(DEVICE)
             with torch.inference_mode():
                 policy_batch, _, _ = net(batch_tensor)
@@ -400,8 +392,7 @@ class CrossIterationDivergence(unittest.TestCase):
         with open(os.path.join(RESULT_DIR, "cross_iteration_divergence.json"), "w") as f:
             json.dump(results, f, indent=2)
 
-        print(f"\n[CrossIterationDivergence] KL(0vs1)={div_0v1:.6f}, "
-              f"KL(0vs3)={div_0v3:.6f}")
+        print(f"\n[CrossIterationDivergence] KL(0vs1)={div_0v1:.6f}, KL(0vs3)={div_0v3:.6f}")
         print(f"[CrossIterationDivergence] Divergence increases with gap: {hypothesis}")
 
 
@@ -435,29 +426,21 @@ class ValueCalibration(unittest.TestCase):
         start_pos = chess.variant.AntichessBoard()
         calib_positions.append(("standard_start", start_pos))
 
-        w_k_wp_vs_b_k = chess.variant.AntichessBoard(
-            "8/8/8/4k3/8/8/5P2/4K3 w - - 0 1"
-        )
+        w_k_wp_vs_b_k = chess.variant.AntichessBoard("8/8/8/4k3/8/8/5P2/4K3 w - - 0 1")
         calib_positions.append(("endgame_wK_wP_vs_bK", w_k_wp_vs_b_k))
 
-        b_rn_vs_none = chess.variant.AntichessBoard(
-            "8/8/8/8/8/8/8/rn6 w - - 0 1"
-        )
+        b_rn_vs_none = chess.variant.AntichessBoard("8/8/8/8/8/8/8/rn6 w - - 0 1")
         calib_positions.append(("black_rn_vs_nothing", b_rn_vs_none))
 
-        w_r_vs_king = chess.variant.AntichessBoard(
-            "8/8/8/8/8/5k2/8/R3K3 w - - 0 1"
-        )
+        w_r_vs_king = chess.variant.AntichessBoard("8/8/8/8/8/5k2/8/R3K3 w - - 0 1")
         calib_positions.append(("white_rook_vs_king", w_r_vs_king))
 
         for i in range(45):
-            board = _make_random_antichess_position(
-                random.Random(200 + i), min_moves=2, max_moves=15
-            )
+            board = _make_random_antichess_position(random.Random(200 + i), min_moves=2, max_moves=15)
             calib_positions.append((f"random_{i}", board))
 
         true_values = []
-        for name, board in calib_positions:
+        for _name, board in calib_positions:
             try:
                 outcome = board.outcome(claim_draw=True)
             except Exception:
@@ -476,8 +459,7 @@ class ValueCalibration(unittest.TestCase):
 
         for iteration in range(4):
             net = load_model(iteration)
-            batch_np = np.stack([encoding.encode_board(b).transpose(2, 0, 1)
-                                 for _, b in calib_positions])
+            batch_np = np.stack([encoding.encode_board(b).transpose(2, 0, 1) for _, b in calib_positions])
             batch_tensor = torch.from_numpy(batch_np).float().to(DEVICE)
 
             with torch.inference_mode():
@@ -519,8 +501,7 @@ class ValueCalibration(unittest.TestCase):
         with open(os.path.join(RESULT_DIR, "value_calibration.json"), "w") as f:
             json.dump(all_results, f, indent=2)
 
-        print(f"\n[ValueCalibration] iter0 sign acc={iter0_sa:.4f}, "
-              f"iter3 sign acc={iter3_sa:.4f}")
+        print(f"\n[ValueCalibration] iter0 sign acc={iter0_sa:.4f}, iter3 sign acc={iter3_sa:.4f}")
         print(f"[ValueCalibration] iter3 better than iter0: {hypothesis}")
 
 
@@ -552,13 +533,9 @@ class MiniArena(unittest.TestCase):
             moves_played = []
             move_count = 0
 
-            while (MCTS.terminal_value(board) is None
-                   and move_count < 80
-                   and list(board.legal_moves)):
+            while MCTS.terminal_value(board) is None and move_count < 80 and list(board.legal_moves):
                 current_net = white_net if board.turn == chess.WHITE else black_net
-                best_move_idx, _ = MCTS.UCT_search(
-                    board, 64, current_net, search_mode="eval"
-                )
+                best_move_idx, _ = MCTS.UCT_search(board, 64, current_net, search_mode="eval")
                 decoded_move = encoding.decode_action(best_move_idx, board)
                 node = node.add_variation(decoded_move)
                 moves_played.append(decoded_move.uci())
@@ -580,15 +557,17 @@ class MiniArena(unittest.TestCase):
             with open(pgn_path, "w") as f:
                 print(game, file=f, end="\n\n")
 
-            all_games.append({
-                "game": game_idx,
-                "label": label,
-                "winner": winner,
-                "result": game.headers["Result"],
-                "move_count": move_count,
-                "final_fen": board.fen(),
-                "moves": moves_played,
-            })
+            all_games.append(
+                {
+                    "game": game_idx,
+                    "label": label,
+                    "winner": winner,
+                    "result": game.headers["Result"],
+                    "move_count": move_count,
+                    "final_fen": board.fen(),
+                    "moves": moves_played,
+                }
+            )
 
         iter3_score = 0.0
         for g in all_games:
@@ -619,8 +598,7 @@ class MiniArena(unittest.TestCase):
         with open(os.path.join(RESULT_DIR, "mini_arena.json"), "w") as f:
             json.dump(results, f, indent=2)
 
-        print(f"\n[MiniArena] iter3 score rate: {score_rate:.2f} "
-              f"({iter3_score}/4)")
+        print(f"\n[MiniArena] iter3 score rate: {score_rate:.2f} ({iter3_score}/4)")
         print(f"[MiniArena] Elo difference: {results['elo_difference']}")
 
 
@@ -655,21 +633,21 @@ class SearchBenefit(unittest.TestCase):
             raw_best_idx = legal_idxs[int(np.argmax(legal_policy))]
             raw_move = encoding.decode_action(raw_best_idx, board)
 
-            search_best_idx, _ = MCTS.UCT_search(
-                board, 64, net, search_mode="eval"
-            )
+            search_best_idx, _ = MCTS.UCT_search(board, 64, net, search_mode="eval")
             search_move = encoding.decode_action(search_best_idx, board)
 
             same = int(raw_best_idx == search_best_idx)
             raw_eq_search_count += same
 
-            results_per_pos.append({
-                "position_index": idx,
-                "fen": board.fen(),
-                "raw_move_uci": raw_move.uci(),
-                "search_move_uci": search_move.uci(),
-                "raw_eq_search": bool(same),
-            })
+            results_per_pos.append(
+                {
+                    "position_index": idx,
+                    "fen": board.fen(),
+                    "raw_move_uci": raw_move.uci(),
+                    "search_move_uci": search_move.uci(),
+                    "raw_eq_search": bool(same),
+                }
+            )
 
         n = len(results_per_pos)
         results = {
@@ -682,8 +660,7 @@ class SearchBenefit(unittest.TestCase):
         with open(os.path.join(RESULT_DIR, "search_benefit.json"), "w") as f:
             json.dump(results, f, indent=2)
 
-        print(f"\n[SearchBenefit] RAW == SEARCH on "
-              f"{raw_eq_search_count}/{n} positions")
+        print(f"\n[SearchBenefit] RAW == SEARCH on {raw_eq_search_count}/{n} positions")
 
 
 # ========================================================
@@ -693,9 +670,21 @@ class ExistingTestSuite(unittest.TestCase):
     def test_run_existing_tests(self):
         cwd = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         result = subprocess.run(
-            [sys.executable, "-m", "unittest", "discover", "-s", "tests",
-             "-v", "-p", "test_core.py"],
-            capture_output=True, text=True, cwd=cwd, timeout=120
+            [
+                sys.executable,
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "tests",
+                "-v",
+                "-p",
+                "test_core.py",
+            ],
+            capture_output=True,
+            text=True,
+            cwd=cwd,
+            timeout=120,
         )
 
         output = result.stdout + "\n" + result.stderr
@@ -705,21 +694,22 @@ class ExistingTestSuite(unittest.TestCase):
             f.write(output)
 
         import re
+
         total = 0
         passed = 0
         failed = 0
         errors = 0
 
-        m_ran = re.search(r'Ran\s+(\d+)\s+tests?', output)
+        m_ran = re.search(r"Ran\s+(\d+)\s+tests?", output)
         if m_ran:
             total = int(m_ran.group(1))
 
-        if re.search(r'\bOK\b', output) and total > 0:
+        if re.search(r"\bOK\b", output) and total > 0:
             passed = total
             failed = 0
         else:
-            m_fail = re.search(r'failures?=(\d+)', output)
-            m_err = re.search(r'errors?=(\d+)', output)
+            m_fail = re.search(r"failures?=(\d+)", output)
+            m_err = re.search(r"errors?=(\d+)", output)
             if m_fail:
                 failed += int(m_fail.group(1))
             if m_err:
@@ -737,10 +727,8 @@ class ExistingTestSuite(unittest.TestCase):
         with open(summary_path, "w") as f:
             json.dump(summary, f, indent=2)
 
-        print(f"\n[ExistingTestSuite] Total: {total}, Passed: {passed}, "
-              f"Failed: {failed}, Errors: {errors}")
-        self.assertEqual(result.returncode, 0,
-                         f"Existing test suite failed with code {result.returncode}")
+        print(f"\n[ExistingTestSuite] Total: {total}, Passed: {passed}, Failed: {failed}, Errors: {errors}")
+        self.assertEqual(result.returncode, 0, f"Existing test suite failed with code {result.returncode}")
 
 
 # ========================================================
@@ -777,8 +765,7 @@ def generate_master_summary():
                     if isinstance(v, dict) and "held" in v:
                         master["hypotheses"][k.replace("hypothesis_", "")] = {
                             "held": v["held"],
-                            "details": {kk: vv for kk, vv in v.items()
-                                        if kk != "held"},
+                            "details": {kk: vv for kk, vv in v.items() if kk != "held"},
                         }
             except (json.JSONDecodeError, OSError):
                 pass

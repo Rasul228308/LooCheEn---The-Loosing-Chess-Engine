@@ -2,9 +2,11 @@
 
 import argparse
 import os
-import numpy as np
+
 import chess
 import chess.variant
+import numpy as np
+
 import encoding
 
 WIN, LOSS, DRAW, UNKNOWN = 1, -1, 0, None
@@ -363,15 +365,16 @@ def write_solved_shards_generic(table, output_dir, endgame_class, piece_type, wh
 def generate_all_val_data(output_dir="datasets/solved_val", shard_size=20000):
     """Generate solved endgame data for all 3-piece Antichess endgames. Called by pipeline."""
     import time
+
     os.makedirs(output_dir, exist_ok=True)
     total_positions = 0
     t0 = time.time()
 
     piece_configs = [
-        (chess.QUEEN,  "kqk",  "K+Q vs K"),
-        (chess.ROOK,   "krk",  "K+R vs K"),
-        (chess.KNIGHT, "knk",  "K+N vs K"),
-        (chess.BISHOP, "kbk",  "K+B vs K"),
+        (chess.QUEEN, "kqk", "K+Q vs K"),
+        (chess.ROOK, "krk", "K+R vs K"),
+        (chess.KNIGHT, "knk", "K+N vs K"),
+        (chess.BISHOP, "kbk", "K+B vs K"),
     ]
 
     for piece_type, name, desc in piece_configs:
@@ -380,7 +383,14 @@ def generate_all_val_data(output_dir="datasets/solved_val", shard_size=20000):
             class_name = f"{name}_{orientation}"
             print(f"Solving {desc} ({orientation})...")
             table = solve_endgame(piece_type, white_has_piece=white_first)
-            n_pos, n_shards = write_solved_shards_generic(table, output_dir, class_name, piece_type, white_has_piece=white_first, shard_size=shard_size)
+            n_pos, n_shards = write_solved_shards_generic(
+                table,
+                output_dir,
+                class_name,
+                piece_type,
+                white_has_piece=white_first,
+                shard_size=shard_size,
+            )
             total_positions += n_pos
             print(f"  {desc} ({orientation}): {n_pos} positions, {n_shards} shards")
 
