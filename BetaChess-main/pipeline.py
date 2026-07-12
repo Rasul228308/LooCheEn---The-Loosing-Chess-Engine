@@ -16,6 +16,7 @@ import torch
 import torch.multiprocessing as mp
 
 import beta_chess
+import beta_chess._legacy as _bc  # direct namespace writes during transition
 from beta_chess import (
     ChessNet,
     _iter_shard_files,
@@ -363,12 +364,12 @@ def _apply_iteration_phase_config(iteration):
         )
     bq = config.get("batch_quotas")
     if bq:
-        beta_chess.SOURCE_BATCH_QUOTAS = bq
+        _bc.SOURCE_BATCH_QUOTAS = bq
         cfg.data._phase_batch_quotas = bq
         print(f"[Phase {phase_range}] Batch quotas: {bq}")
     ls = config.get("lichess_shards")
     if ls is not None:
-        beta_chess.MAX_LICHESS_SHARDS_PER_ITER = int(ls)
+        _bc.MAX_LICHESS_SHARDS_PER_ITER = int(ls)
         cfg.data._phase_lichess_shards = int(ls)
         print(f"[Phase {phase_range}] Lichess shards/iter: {ls}")
 
@@ -971,20 +972,20 @@ Examples:
 
     if args.num_workers is not None:
         _FORCE_NUM_WORKERS = args.num_workers
-        beta_chess._FORCE_NUM_WORKERS = args.num_workers
+        _bc._FORCE_NUM_WORKERS = args.num_workers
         print(f"[CLI] Override: num_workers={args.num_workers}")
 
     if args.max_positions is not None:
-        beta_chess.MAX_TRAIN_POSITIONS = args.max_positions
-        beta_chess.MAX_TRAIN_POSITIONS_AUTO = False
+        _bc.MAX_TRAIN_POSITIONS = args.max_positions
+        _bc.MAX_TRAIN_POSITIONS_AUTO = False
         print(f"[CLI] Override: max_train_positions={args.max_positions}")
 
     if args.profile:
-        beta_chess.PROFILE_RESOURCES = True
+        _bc.PROFILE_RESOURCES = True
         print("[CLI] Profiling enabled")
 
     if args.no_symmetry:
-        beta_chess.AUGMENT_SYMMETRY = False
+        _bc.AUGMENT_SYMMETRY = False
         print("[CLI] Symmetry augmentation disabled")
 
     if args.start_iter is not None:
@@ -1012,9 +1013,9 @@ Examples:
 
         os.environ["FORCE_DEVICE"] = args.device
         if args.device == "cpu":
-            beta_chess._DEVICE = _torch.device("cpu")
+            _bc._DEVICE = _torch.device("cpu")
         else:
-            beta_chess._DEVICE = _torch.device(args.device)
+            _bc._DEVICE = _torch.device(args.device)
         print(f"[CLI] Override: device={args.device}")
 
     # Refresh cached device reference — may have changed via settings or CLI

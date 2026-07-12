@@ -12,7 +12,7 @@ GPU-accelerated when available, gracefully falls back to CPU. Designed to conver
 |----------|---------|
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Dev environment, tools, testing, pre-commit, CI/CD |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Encoding design, min-cut methodology, caching strategy, LC0 comparison |
-| [ROADMAP.md](ROADMAP.md) | Known bugs, implementation phases, prioritized next steps |
+| [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | Known bugs, implementation phases, prioritized next steps |
 
 ---
 

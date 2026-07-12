@@ -187,7 +187,7 @@ All extensions require their corresponding pip packages installed in the venv (`
 
 ### Known Exception
 
-mypy cannot process the project at the top level because the directory is named `BetaChess-main` (hyphens are invalid in Python package names). The advisory pre-commit hook silently passes. mypy will produce real output after the directory is renamed as part of package restructuring (see `ROADMAP.md`).
+mypy cannot process the project at the top level because the directory is named `BetaChess-main` (hyphens are invalid in Python package names). The advisory pre-commit hook silently passes. mypy will produce real output after the directory is renamed as part of package restructuring (see `DEVELOPMENT_PLAN.md`).
 
 ---
 
