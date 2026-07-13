@@ -38,13 +38,17 @@ from beta_chess._legacy import (  # noqa: F401  # noqa: F401
     detect_optimal_dataset_sizes,
     get_best_available_device,
     get_device,
-    get_model_config,
     load_external_training_rows,
-    load_model_checkpoint,
     load_settings,
     load_some_previous_games,
-    save_model_checkpoint,
     train,
+)
+
+# === Checkpoint I/O ===
+from beta_chess.checkpoint import (  # noqa: F401
+    get_model_config,
+    load_model_checkpoint,
+    save_model_checkpoint,
 )
 
 # === Curriculum scheduling ===

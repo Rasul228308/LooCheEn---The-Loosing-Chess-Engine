@@ -21,6 +21,14 @@ except ImportError:
     SummaryWriter = None  # type: ignore[assignment]
 
 import encoding
+from beta_chess.checkpoint import (
+    _cleanup_old_checkpoints,
+    _delete_crash_checkpoint,
+    _load_crash_checkpoint,
+    _save_crash_checkpoint,
+    load_model_checkpoint,
+    save_model_checkpoint,
+)
 from beta_chess.curriculum import get_curriculum_fraction_limits
 from beta_chess.loss import ChessLoss, get_q_loss_weight, wdl_to_q
 from beta_chess.model import ChessNet
@@ -289,21 +297,6 @@ def load_settings():
     if WATCHDOG_CPU_MAX_USAGE < 100:
         limits.append(f"CPU>{WATCHDOG_CPU_MAX_USAGE}%")
     print(f"WATCHDOG: {' '.join(limits)} after {WATCHDOG_CONSECUTIVE_CHECKS} consecutive checks")
-
-
-def get_model_config():
-    return {
-        "input_channels": INPUT_CHANNELS,
-        "move_representation_size": MOVE_REPRESENTATION_SIZE,
-        "num_residual_blocks": NUM_RESIDUAL_BLOCKS,
-        "conv_channels": CONV_CHANNELS,
-        "se_channels": SE_CHANNELS,
-        "policy_channels": POLICY_CHANNELS,
-        "value_fc_size": VALUE_FC_SIZE,
-        "moves_left_fc_size": MOVES_LEFT_FC_SIZE,
-        "value_head": "wdl",
-        "policy_head": "conv_8x8x73",
-    }
 
 
 _DEVICE = None
@@ -946,51 +939,6 @@ def load_some_previous_games(iteration):
     return np.array(loaded_rows, dtype=object)
 
 
-def save_model_checkpoint(net, path):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    torch.save(
-        {
-            "model_state_dict": net.state_dict(),
-            "model_config": get_model_config(),
-        },
-        path,
-    )
-
-
-def load_model_checkpoint(net, path, strict=True):
-    if not os.path.exists(path):
-        return False
-
-    checkpoint = torch.load(path, map_location=DEVICE)
-    state_dict = checkpoint.get("model_state_dict", checkpoint)
-    current_state = net.state_dict()
-    compatible = {}
-    skipped = []
-
-    for key, value in state_dict.items():
-        if key in current_state and current_state[key].shape == value.shape:
-            compatible[key] = value
-        else:
-            skipped.append(key)
-
-    missing = [key for key in current_state if key not in compatible]
-    if strict and (skipped or missing):
-        print(
-            f"Checkpoint {path} is not compatible with the current model "
-            f"({len(skipped)} mismatched, {len(missing)} missing tensors)."
-        )
-        return False
-
-    current_state.update(compatible)
-    net.load_state_dict(current_state)
-    if skipped or missing:
-        print(
-            f"Loaded compatible subset from {path}; skipped {len(skipped)} "
-            f"mismatched and {len(missing)} missing tensors."
-        )
-    return True
-
-
 try:
     import psutil
 
@@ -1176,112 +1124,6 @@ def detect_optimal_dataset_sizes():
         f"[AUTO] RAM={avail_mb:.0f}MB, safety={SAFETY_FACTOR} -> max_train={max_positions}, replay={replay}, ext={external}"
     )
     return max_positions, replay, external
-
-
-def _crash_path(iteration):
-    return f"model_data/crash_resume_iter{iteration + 1}.pth.tar"
-
-
-def _save_crash_checkpoint(
-    net,
-    optimizer,
-    scheduler,
-    epoch,
-    best_val_loss,
-    counter,
-    ema_val,
-    train_losses,
-    val_losses,
-    saved_best,
-    scaler,
-    iteration,
-    train_policy_losses=None,
-    train_value_losses=None,
-    train_moves_left_losses=None,
-    val_policy_losses=None,
-    val_value_losses=None,
-    val_moves_left_losses=None,
-):
-    path = _crash_path(iteration)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    state = {
-        "model_state_dict": net.state_dict(),
-        "model_config": get_model_config(),
-        "optimizer_state_dict": optimizer.state_dict(),
-        "scheduler_state_dict": scheduler.state_dict(),
-        "scaler_state_dict": scaler.state_dict(),
-        "epoch": int(epoch),
-        "best_val_loss": float(best_val_loss),
-        "counter": int(counter),
-        "ema_val": None if ema_val is None else float(ema_val),
-        "train_losses": [float(x) for x in train_losses],
-        "val_losses": [float(x) for x in val_losses],
-        "saved_best": bool(saved_best),
-    }
-    if train_policy_losses is not None:
-        state["train_policy_losses"] = [float(x) for x in train_policy_losses]
-        state["train_value_losses"] = [float(x) for x in train_value_losses]
-        state["train_moves_left_losses"] = [float(x) for x in train_moves_left_losses]
-        state["val_policy_losses"] = [float(x) for x in val_policy_losses]
-        state["val_value_losses"] = [float(x) for x in val_value_losses]
-        state["val_moves_left_losses"] = [float(x) for x in val_moves_left_losses]
-    torch.save(state, path)
-    print(f"[Crash] Checkpoint saved at epoch {epoch} → {path}")
-
-
-def _load_crash_checkpoint(net, optimizer, scheduler, scaler, iteration):
-    path = _crash_path(iteration)
-    if not os.path.exists(path):
-        return None
-    try:
-        state = torch.load(path, map_location=DEVICE)
-        saved_config = state.get("model_config")
-        if saved_config is not None:
-            current_config = get_model_config()
-            if saved_config != current_config:
-                print(
-                    f"[Crash] Skip stale resume checkpoint — model config changed:\n"
-                    f"  saved:   {saved_config}\n"
-                    f"  current: {current_config}"
-                )
-                os.remove(path)
-                return None
-        net.load_state_dict(state["model_state_dict"])
-        optimizer.load_state_dict(state["optimizer_state_dict"])
-        scheduler.load_state_dict(state["scheduler_state_dict"])
-        state_dict_scaler = state.get("scaler_state_dict", {})
-        if state_dict_scaler:
-            scaler.load_state_dict(state_dict_scaler)
-        result = {
-            "epoch": state["epoch"],
-            "best_val_loss": state["best_val_loss"],
-            "counter": state["counter"],
-            "ema_val": state.get("ema_val"),
-            "train_losses": state.get("train_losses", []),
-            "val_losses": state.get("val_losses", []),
-            "train_policy_losses": state.get("train_policy_losses", []),
-            "train_value_losses": state.get("train_value_losses", []),
-            "train_moves_left_losses": state.get("train_moves_left_losses", []),
-            "val_policy_losses": state.get("val_policy_losses", []),
-            "val_value_losses": state.get("val_value_losses", []),
-            "val_moves_left_losses": state.get("val_moves_left_losses", []),
-            "saved_best": state.get("saved_best", False),
-        }
-        print(f"[Crash] Resuming from epoch {result['epoch']} ({path})")
-        return result
-    except Exception as exc:
-        print(f"[Crash] Failed to load crash checkpoint {path}: {exc}")
-        return None
-
-
-def _delete_crash_checkpoint(iteration):
-    path = _crash_path(iteration)
-    if os.path.exists(path):
-        try:
-            os.remove(path)
-            print(f"[Crash] Deleted resume checkpoint {path}")
-        except OSError:
-            pass
 
 
 def _ema_smooth(data, alpha=0.9):
@@ -2017,21 +1859,6 @@ def train(net, dataset, iteration=0, cfg=None):
         except Exception:
             pass
         raise
-
-
-def _cleanup_old_checkpoints(keep_last=3):
-    import glob
-
-    pattern = f"model_data/{CHECKPOINT_PREFIX}_iter*.pth.tar"
-    files = sorted(glob.glob(pattern))
-    if len(files) <= keep_last:
-        return
-    for path in files[:-keep_last]:
-        try:
-            os.remove(path)
-            print(f"Cleaned up old checkpoint: {path}")
-        except OSError:
-            pass
 
 
 def create_beta_net(iteration=0):
