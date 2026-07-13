@@ -20,20 +20,11 @@ from beta_chess import _legacy as _legacy_module
 from beta_chess._legacy import (  # noqa: F401  # noqa: F401
     _DEVICE,
     _FORCE_NUM_WORKERS,
-    # === Data loading ===
     BoardData,
-    # === Loss functions ===
     ChessLoss,
-    # === Model architecture ===
-    ChessNet,
-    ConvBlock,
-    OutBlock,
-    ResBlock,
     SourceQuotaBatchSampler,
-    SqueezeExcitation,
     _apply_fallback_source,
     _cap_rows,
-    # === Diagnostics ===
     _check_watchdog,
     _coerce_dataset_rows,
     _coerce_policy,
@@ -47,9 +38,7 @@ from beta_chess._legacy import (  # noqa: F401  # noqa: F401
     describe_rows,
     detect_optimal_dataset_sizes,
     get_best_available_device,
-    # === Curriculum scheduling ===
     get_curriculum_fraction_limits,
-    # === Device management ===
     get_device,
     get_model_config,
     get_phase_batch_quotas,
@@ -60,15 +49,21 @@ from beta_chess._legacy import (  # noqa: F401  # noqa: F401
     get_q_loss_weight,
     load_external_training_rows,
     load_model_checkpoint,
-    # === Settings ===
     load_settings,
     load_some_previous_games,
-    # === Checkpoint I/O ===
     save_model_checkpoint,
     scalar_value_to_wdl,
-    # === Training ===
     train,
     wdl_to_q,
+)
+
+# === Model architecture (extracted to beta_chess/model.py) ===
+from beta_chess.model import (  # noqa: F401
+    ChessNet,
+    ConvBlock,
+    OutBlock,
+    ResBlock,
+    SqueezeExcitation,
 )
 
 # --- Copy all remaining non-dunder names from _legacy into this namespace ---
