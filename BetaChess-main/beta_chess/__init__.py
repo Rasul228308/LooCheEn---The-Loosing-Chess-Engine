@@ -24,18 +24,15 @@ from beta_chess._legacy import (  # noqa: F401  # noqa: F401
     SourceQuotaBatchSampler,
     _apply_fallback_source,
     _cap_rows,
-    _check_watchdog,
     _coerce_dataset_rows,
     _coerce_policy,
     _iter_shard_files,
     _load_training_shard,
-    _safe_num_workers,
     _source_weights,
     apply_source_fraction_limits,
     compile_model,
     create_beta_net,
     describe_rows,
-    detect_optimal_dataset_sizes,
     get_best_available_device,
     get_device,
     load_external_training_rows,
@@ -59,6 +56,13 @@ from beta_chess.curriculum import (  # noqa: F401
     get_phase_lichess_shards,
     get_phase_sf_config,
     get_phase_source_weights,
+)
+
+# === Diagnostics ===
+from beta_chess.diagnostics import (  # noqa: F401
+    _check_watchdog,
+    _safe_num_workers,
+    detect_optimal_dataset_sizes,
 )
 
 # === Loss functions ===

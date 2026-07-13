@@ -52,6 +52,6 @@ test_source_quota_sampler_empty_source (test_core.TrainingDataTests.test_source_
 test_source_quota_sampler_respects_quotas (test_core.TrainingDataTests.test_source_quota_sampler_respects_quotas) ... ok
 
 ----------------------------------------------------------------------
-Ran 22 tests in 0.229s
+Ran 22 tests in 0.233s
 
 OK
