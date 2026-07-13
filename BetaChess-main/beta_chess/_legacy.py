@@ -21,6 +21,7 @@ except ImportError:
     SummaryWriter = None  # type: ignore[assignment]
 
 import encoding
+from beta_chess.curriculum import get_curriculum_fraction_limits
 from beta_chess.loss import ChessLoss, get_q_loss_weight, wdl_to_q
 from beta_chess.model import ChessNet
 
@@ -900,114 +901,6 @@ def _cap_rows(rows, limit):
     if limit <= 0 or len(rows) <= limit:
         return rows
     return random.sample(rows, limit)
-
-
-def get_curriculum_fraction_limits(iteration, lichess_exhausted=False):
-    if not CURRICULUM_ENABLED or not CURRICULUM_PHASES:
-        return SOURCE_FRACTION_LIMITS
-
-    iteration = int(iteration)
-    for phase in CURRICULUM_PHASES:
-        start = int(phase.get("start_iter", 0))
-        end = int(phase.get("end_iter", 999999))
-        if start <= iteration < end:
-            limits = {
-                "lichess": float(phase.get("max_lichess", SOURCE_FRACTION_LIMITS.get("lichess", 0.2))),
-                "book": float(phase.get("max_book", SOURCE_FRACTION_LIMITS.get("book", 0.1))),
-                "solved": float(phase.get("max_solved", SOURCE_FRACTION_LIMITS.get("solved", 0.1))),
-                "stockfish": float(phase.get("max_stockfish", SOURCE_FRACTION_LIMITS.get("stockfish", 0.5))),
-                "legacy": float(phase.get("max_legacy", SOURCE_FRACTION_LIMITS.get("legacy", 0.3))),
-                "opening_book": float(phase.get("max_opening_book", SOURCE_FRACTION_LIMITS.get("opening_book", 0.05))),
-            }
-            if "lichess_decay_per_iter" in phase:
-                decay = float(phase["lichess_decay_per_iter"])
-                limits["lichess"] = max(0.0, limits["lichess"] - decay * (iteration - start))
-            if "stockfish_decay_per_iter" in phase:
-                decay = float(phase["stockfish_decay_per_iter"])
-                limits["stockfish"] = max(0.0, limits["stockfish"] - decay * (iteration - start))
-            if lichess_exhausted and limits["lichess"] > LICHESS_EXHAUSTED_FLOOR:
-                limits["lichess"] = LICHESS_EXHAUSTED_FLOOR
-                print(f"[Curriculum] iter {iteration}: lichess exhausted, floor={LICHESS_EXHAUSTED_FLOOR}")
-            print(f"[Curriculum] iter {iteration} phase {start}-{end}: limits={limits}")
-            return limits
-
-    return SOURCE_FRACTION_LIMITS
-
-
-def _find_curriculum_phase(iteration):
-    if not CURRICULUM_ENABLED or not CURRICULUM_PHASES:
-        return None
-    iteration = int(iteration)
-    for phase in CURRICULUM_PHASES:
-        start = int(phase.get("start_iter", 0))
-        end = int(phase.get("end_iter", 999999))
-        if start <= iteration < end:
-            return phase
-    return None
-
-
-def get_phase_source_weights(iteration):
-    phase = _find_curriculum_phase(iteration)
-    if phase is None:
-        return None
-    override = phase.get("source_weights")
-    if not override:
-        return None
-    result = {}
-    for src, vals in override.items():
-        if isinstance(vals, (list, tuple)) and len(vals) >= 3:
-            result[src] = (float(vals[0]), float(vals[1]), float(vals[2]))
-        elif isinstance(vals, dict):
-            result[src] = (
-                float(vals.get("policy", 1.0)),
-                float(vals.get("value", 1.0)),
-                float(vals.get("moves_left", 0.0)),
-            )
-    return result if result else None
-
-
-def get_phase_batch_quotas(iteration):
-    phase = _find_curriculum_phase(iteration)
-    if phase is None:
-        return None
-    return phase.get("batch_quotas")
-
-
-def get_phase_sf_config(iteration):
-    phase = _find_curriculum_phase(iteration)
-    if phase is None:
-        return {}
-    cfg = {}
-    cfg["_phase_start"] = int(phase.get("start_iter", 0))
-    if "stockfish_initial_games" in phase:
-        cfg["initial_games"] = int(phase["stockfish_initial_games"])
-    if "stockfish_decay_rate" in phase:
-        cfg["decay_rate"] = float(phase["stockfish_decay_rate"])
-    if "lichess_equiv" in phase:
-        cfg["lichess_equiv"] = int(phase["lichess_equiv"])
-    return cfg
-
-
-def get_phase_lichess_shards(iteration):
-    phase = _find_curriculum_phase(iteration)
-    if phase is None:
-        return None
-    return phase.get("lichess_shards_per_iter")
-
-
-def get_phase_config(iteration):
-    config = {
-        "fraction_limits": get_curriculum_fraction_limits(iteration),
-        "source_weights": get_phase_source_weights(iteration),
-        "batch_quotas": get_phase_batch_quotas(iteration),
-        "sf_config": get_phase_sf_config(iteration),
-        "lichess_shards": get_phase_lichess_shards(iteration),
-    }
-    phase = _find_curriculum_phase(iteration)
-    if phase:
-        config["phase_start"] = int(phase.get("start_iter", 0))
-        config["phase_end"] = int(phase.get("end_iter", 999999))
-    return config
 
 
 def load_some_previous_games(iteration):

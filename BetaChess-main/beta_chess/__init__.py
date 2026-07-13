@@ -37,20 +37,24 @@ from beta_chess._legacy import (  # noqa: F401  # noqa: F401
     describe_rows,
     detect_optimal_dataset_sizes,
     get_best_available_device,
-    get_curriculum_fraction_limits,
     get_device,
     get_model_config,
-    get_phase_batch_quotas,
-    get_phase_config,
-    get_phase_lichess_shards,
-    get_phase_sf_config,
-    get_phase_source_weights,
     load_external_training_rows,
     load_model_checkpoint,
     load_settings,
     load_some_previous_games,
     save_model_checkpoint,
     train,
+)
+
+# === Curriculum scheduling ===
+from beta_chess.curriculum import (  # noqa: F401
+    get_curriculum_fraction_limits,
+    get_phase_batch_quotas,
+    get_phase_config,
+    get_phase_lichess_shards,
+    get_phase_sf_config,
+    get_phase_source_weights,
 )
 
 # === Loss functions ===
