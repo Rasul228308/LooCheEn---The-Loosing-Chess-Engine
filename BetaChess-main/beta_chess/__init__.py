@@ -20,24 +20,11 @@ from beta_chess import _legacy as _legacy_module
 from beta_chess._legacy import (  # noqa: F401  # noqa: F401
     _DEVICE,
     _FORCE_NUM_WORKERS,
-    BoardData,
-    SourceQuotaBatchSampler,
-    _apply_fallback_source,
-    _cap_rows,
-    _coerce_dataset_rows,
-    _coerce_policy,
-    _iter_shard_files,
-    _load_training_shard,
-    _source_weights,
-    apply_source_fraction_limits,
     compile_model,
     create_beta_net,
-    describe_rows,
     get_best_available_device,
     get_device,
-    load_external_training_rows,
     load_settings,
-    load_some_previous_games,
     train,
 )
 
@@ -56,6 +43,23 @@ from beta_chess.curriculum import (  # noqa: F401
     get_phase_lichess_shards,
     get_phase_sf_config,
     get_phase_source_weights,
+)
+
+# === Data loading ===
+from beta_chess.data_loader import (  # noqa: F401
+    BoardData,
+    SourceQuotaBatchSampler,
+    _apply_fallback_source,
+    _cap_rows,
+    _coerce_dataset_rows,
+    _coerce_policy,
+    _iter_shard_files,
+    _load_training_shard,
+    _source_weights,
+    apply_source_fraction_limits,
+    describe_rows,
+    load_external_training_rows,
+    load_some_previous_games,
 )
 
 # === Diagnostics ===
