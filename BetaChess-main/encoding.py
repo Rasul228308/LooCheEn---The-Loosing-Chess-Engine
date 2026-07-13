@@ -30,9 +30,12 @@ KNIGHT_MOVEMENT_IDX_TO_DXDY = [
 ]
 
 
-def encode_board(board):
+def encode_board(board, out=None):
     """
     Encode a board to an 8x8x16 tensor.
+
+    If `out` is provided, it must be a (8, 8, 16) float32 array that
+    will be filled in-place.  Otherwise a new array is allocated.
 
     Channels:
     0-11: piece positions (6 piece types x 2 colors)
@@ -41,7 +44,11 @@ def encode_board(board):
     14: halfmove clock normalized to 0-1
     15: en-passant target square
     """
-    encoded = np.zeros([8, 8, INPUT_CHANNELS], dtype=np.float32)
+    if out is None:
+        encoded = np.zeros([8, 8, INPUT_CHANNELS], dtype=np.float32)
+    else:
+        out.fill(0)
+        encoded = out
     encoder_dict = {
         "R": 0,
         "N": 1,
