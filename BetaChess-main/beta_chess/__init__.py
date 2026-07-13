@@ -21,7 +21,6 @@ from beta_chess._legacy import (  # noqa: F401  # noqa: F401
     _DEVICE,
     _FORCE_NUM_WORKERS,
     BoardData,
-    ChessLoss,
     SourceQuotaBatchSampler,
     _apply_fallback_source,
     _cap_rows,
@@ -46,18 +45,23 @@ from beta_chess._legacy import (  # noqa: F401  # noqa: F401
     get_phase_lichess_shards,
     get_phase_sf_config,
     get_phase_source_weights,
-    get_q_loss_weight,
     load_external_training_rows,
     load_model_checkpoint,
     load_settings,
     load_some_previous_games,
     save_model_checkpoint,
-    scalar_value_to_wdl,
     train,
+)
+
+# === Loss functions ===
+from beta_chess.loss import (  # noqa: F401
+    ChessLoss,
+    get_q_loss_weight,
+    scalar_value_to_wdl,
     wdl_to_q,
 )
 
-# === Model architecture (extracted to beta_chess/model.py) ===
+# === Model architecture ===
 from beta_chess.model import (  # noqa: F401
     ChessNet,
     ConvBlock,
