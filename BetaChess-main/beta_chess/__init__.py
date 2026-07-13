@@ -20,7 +20,6 @@ from beta_chess import _legacy as _legacy_module
 from beta_chess._legacy import (  # noqa: F401  # noqa: F401
     _DEVICE,
     _FORCE_NUM_WORKERS,
-    compile_model,
     create_beta_net,
     get_best_available_device,
     get_device,
@@ -84,6 +83,11 @@ from beta_chess.model import (  # noqa: F401
     OutBlock,
     ResBlock,
     SqueezeExcitation,
+)
+
+# === Trainer ===
+from beta_chess.trainer import (  # noqa: F401
+    compile_model,
 )
 
 # --- Copy all remaining non-dunder names from _legacy into this namespace ---
