@@ -1,15 +1,3 @@
 __pycache__/
 *.py[cod]
-
-datasets/
-training_checkpoint.json
-loss_vs_epoch_iter*.png
-model_stats.txt
-promotion_history.jsonl
-
-model_data/*.pth.tar
-eval_pgns/
-audit_info.txt
-
-runs/
 *.log

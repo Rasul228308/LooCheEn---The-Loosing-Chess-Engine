@@ -1,0 +1,248 @@
+{
+  "total_files": 30,
+  "total_size_mb": 2282.02,
+  "total_games_all": 11006437,
+  "total_antichess_games": 11006437,
+  "files": [
+    {
+      "filename": "lichess_db_antichess_rated_2023-03.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2023-03.pgn.zst",
+      "size_mb": 93.28,
+      "total_games": 451274,
+      "antichess_games": 451274,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2023-04.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2023-04.pgn.zst",
+      "size_mb": 87.1,
+      "total_games": 422828,
+      "antichess_games": 422828,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2023-05.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2023-05.pgn.zst",
+      "size_mb": 92.33,
+      "total_games": 445779,
+      "antichess_games": 445779,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2023-06.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2023-06.pgn.zst",
+      "size_mb": 82.53,
+      "total_games": 402383,
+      "antichess_games": 402383,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2023-07.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2023-07.pgn.zst",
+      "size_mb": 74.17,
+      "total_games": 358525,
+      "antichess_games": 358525,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2023-08.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2023-08.pgn.zst",
+      "size_mb": 70.03,
+      "total_games": 337159,
+      "antichess_games": 337159,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2023-09.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2023-09.pgn.zst",
+      "size_mb": 67.43,
+      "total_games": 324512,
+      "antichess_games": 324512,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2023-10.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2023-10.pgn.zst",
+      "size_mb": 68.98,
+      "total_games": 330835,
+      "antichess_games": 330835,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2023-11.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2023-11.pgn.zst",
+      "size_mb": 69.82,
+      "total_games": 337334,
+      "antichess_games": 337334,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2023-12.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2023-12.pgn.zst",
+      "size_mb": 73.31,
+      "total_games": 353156,
+      "antichess_games": 353156,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2024-01.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2024-01.pgn.zst",
+      "size_mb": 72.77,
+      "total_games": 349712,
+      "antichess_games": 349712,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2024-02.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2024-02.pgn.zst",
+      "size_mb": 72.14,
+      "total_games": 347047,
+      "antichess_games": 347047,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2024-03.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2024-03.pgn.zst",
+      "size_mb": 81.57,
+      "total_games": 391404,
+      "antichess_games": 391404,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2024-04.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2024-04.pgn.zst",
+      "size_mb": 73.84,
+      "total_games": 355925,
+      "antichess_games": 355925,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2024-05.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2024-05.pgn.zst",
+      "size_mb": 77.12,
+      "total_games": 369901,
+      "antichess_games": 369901,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2024-06.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2024-06.pgn.zst",
+      "size_mb": 66.82,
+      "total_games": 320654,
+      "antichess_games": 320654,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2024-07.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2024-07.pgn.zst",
+      "size_mb": 67.68,
+      "total_games": 324600,
+      "antichess_games": 324600,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2024-08.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2024-08.pgn.zst",
+      "size_mb": 71.43,
+      "total_games": 339764,
+      "antichess_games": 339764,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2025-01.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2025-01.pgn.zst",
+      "size_mb": 85.81,
+      "total_games": 413407,
+      "antichess_games": 413407,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2025-02.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2025-02.pgn.zst",
+      "size_mb": 79.9,
+      "total_games": 383387,
+      "antichess_games": 383387,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2025-05.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2025-05.pgn.zst",
+      "size_mb": 84.81,
+      "total_games": 404971,
+      "antichess_games": 404971,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2025-06.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2025-06.pgn.zst",
+      "size_mb": 71.66,
+      "total_games": 345885,
+      "antichess_games": 345885,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2025-07.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2025-07.pgn.zst",
+      "size_mb": 70.71,
+      "total_games": 341106,
+      "antichess_games": 341106,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2025-08.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2025-08.pgn.zst",
+      "size_mb": 73.07,
+      "total_games": 351230,
+      "antichess_games": 351230,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2025-09.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2025-09.pgn.zst",
+      "size_mb": 67.86,
+      "total_games": 328414,
+      "antichess_games": 328414,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2025-10.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2025-10.pgn.zst",
+      "size_mb": 70.0,
+      "total_games": 335184,
+      "antichess_games": 335184,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2025-11.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2025-11.pgn.zst",
+      "size_mb": 68.75,
+      "total_games": 334904,
+      "antichess_games": 334904,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2025-12.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2025-12.pgn.zst",
+      "size_mb": 75.72,
+      "total_games": 373810,
+      "antichess_games": 373810,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2026-04.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2026-04.pgn.zst",
+      "size_mb": 80.96,
+      "total_games": 394603,
+      "antichess_games": 394603,
+      "antichess_pct": 100.0
+    },
+    {
+      "filename": "lichess_db_antichess_rated_2026-05.pgn.zst",
+      "path": "datasets\\lichess_db_antichess_rated_2026-05.pgn.zst",
+      "size_mb": 90.39,
+      "total_games": 436744,
+      "antichess_games": 436744,
+      "antichess_pct": 100.0
+    }
+  ]
+}

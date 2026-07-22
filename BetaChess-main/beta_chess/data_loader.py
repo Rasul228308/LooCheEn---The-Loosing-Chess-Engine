@@ -36,8 +36,6 @@ def _source_weights(source, cfg=None):
         "solved": (d.solved_policy_weight, d.solved_value_weight, 0.0),
         "book": (d.book_policy_weight, d.book_value_weight, 0.0),
         "lichess": (d.lichess_policy_weight, d.lichess_value_weight, 0.0),
-        "stockfish": (d.stockfish_policy_weight, d.stockfish_value_weight, 0.0),
-        "legacy": (d.legacy_policy_weight, d.legacy_value_weight, d.legacy_moves_left_weight),
         "opening_book": (d.opening_book_policy_weight, d.opening_book_value_weight, 0.0),
         "unknown": (d.unknown_policy_weight, d.unknown_value_weight, 0.0),
     }
@@ -363,7 +361,6 @@ def load_external_training_rows(cfg=None):
     if cfg is not None:
         d = cfg.data
         _human = d.human_data_dir
-        _stockfish = d.stockfish_data_dir
         _book = d.book_data_dir
         _solved = d.solved_data_dir
         _legacy = d.legacy_data_dir
@@ -373,7 +370,6 @@ def load_external_training_rows(cfg=None):
     else:
         d = _get_data_defaults()
         _human = d.human_data_dir
-        _stockfish = d.stockfish_data_dir
         _book = d.book_data_dir
         _solved = d.solved_data_dir
         _legacy = d.legacy_data_dir
@@ -383,7 +379,6 @@ def load_external_training_rows(cfg=None):
 
     source_dirs = [
         ("lichess", _human),
-        ("stockfish", _stockfish),
         ("book", _book),
         ("solved", _solved),
         ("legacy", _legacy),
@@ -461,7 +456,6 @@ def apply_source_fraction_limits(rows, fraction_limits=None):
             "lichess": d.max_lichess_fraction,
             "book": d.max_book_fraction,
             "solved": d.max_solved_fraction,
-            "stockfish": d.max_stockfish_fraction,
             "legacy": d.max_legacy_fraction,
             "opening_book": d.max_opening_book_fraction,
         }

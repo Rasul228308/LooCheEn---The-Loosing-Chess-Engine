@@ -40,7 +40,6 @@ from beta_chess.curriculum import (  # noqa: F401
     get_phase_batch_quotas,
     get_phase_config,
     get_phase_lichess_shards,
-    get_phase_sf_config,
     get_phase_source_weights,
 )
 
@@ -61,13 +60,6 @@ from beta_chess.data_loader import (  # noqa: F401
     load_some_previous_games,
 )
 
-# === Diagnostics ===
-from beta_chess.diagnostics import (  # noqa: F401
-    _check_watchdog,
-    _safe_num_workers,
-    detect_optimal_dataset_sizes,
-)
-
 # === Loss functions ===
 from beta_chess.loss import (  # noqa: F401
     ChessLoss,
@@ -83,11 +75,6 @@ from beta_chess.model import (  # noqa: F401
     OutBlock,
     ResBlock,
     SqueezeExcitation,
-)
-
-# === Trainer ===
-from beta_chess.trainer import (  # noqa: F401
-    compile_model,
 )
 
 # --- Copy all remaining non-dunder names from _legacy into this namespace ---

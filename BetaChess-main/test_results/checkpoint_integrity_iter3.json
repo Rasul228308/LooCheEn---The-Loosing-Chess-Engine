@@ -1,8 +1,0 @@
-{
-  "iteration": 3,
-  "checkpoint_path": "model_data/current_net_trained8_iter3.pth.tar",
-  "num_keys": 166,
-  "num_params": 2743821,
-  "keys_match": true,
-  "shapes_match": true
-}

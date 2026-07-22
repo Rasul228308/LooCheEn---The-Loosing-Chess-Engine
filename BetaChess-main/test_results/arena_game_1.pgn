@@ -1,9 +1,0 @@
-[Event "MiniArena"]
-[Site "test_models.py"]
-[Date "????.??.??"]
-[Round "2"]
-[White "iter0_white"]
-[Black "iter3_black"]
-[Result "1-0"]
-
-1. Nh3 e6 2. Ng5 Qxg5 3. Nc3 Qxg2 4. Bxg2 Ne7 5. Bxb7 Bxb7 6. Nd5 Bxd5 7. Rg1 Bxa2 8. Rxg7 Bxg7 9. Rxa2 Bxb2 10. Rxa7 Rxa7 11. Bxb2 Ra3 12. Bxh8 Ng6 13. Bg7 f6 14. Bxf6 Kf7 15. Bh8 Nxh8 16. Qb1 Na6 17. Qb8 Nxb8 18. h3 Rxh3 19. f3 Rxf3 20. exf3 c6 21. Kf2 Ke7 22. Kg3 Nf7 23. Kh4 h5 24. Kxh5 Ng5 25. Kxg5 e5 26. Kf6+ Kxf6 27. d4 exd4 28. c4 dxc3 29. f4 c5 30. f5 Kxf5 1-0

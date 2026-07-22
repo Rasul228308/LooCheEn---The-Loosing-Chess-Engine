@@ -1,0 +1,9 @@
+{
+  "worker_id": 3,
+  "game_num": 11,
+  "shard_idx": 2,
+  "total_positions": 0,
+  "white_wins": 4,
+  "black_wins": 3,
+  "draws": 4
+}

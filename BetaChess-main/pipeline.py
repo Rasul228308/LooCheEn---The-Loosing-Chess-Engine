@@ -10,6 +10,35 @@ import signal
 import sys
 import time
 import traceback
+from datetime import datetime
+
+_FALLBACK_LOG = "pipeline_fallbacks.log"
+_LOG_LEVEL = 0  # 0=standard, -1=quiet, 1=debug
+_resolution_context = None  # (iteration, phase) set at loop start
+
+
+def _log_fallback(severity, message):
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{timestamp}] [{severity}] {message}"
+    if severity == "error":
+        if _LOG_LEVEL >= 0:
+            print(line, file=sys.stderr)
+    elif severity == "warn":
+        if _LOG_LEVEL >= 0:
+            print(line, file=sys.stderr)
+    elif severity == "info":
+        if _LOG_LEVEL >= 1:
+            print(line, file=sys.stderr)
+    try:
+        with open(_FALLBACK_LOG, "a", encoding="utf-8") as lf:
+            lf.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _log_print(*args, level=0, **kwargs):
+    if _LOG_LEVEL >= level:
+        print(*args, **kwargs)
 
 import numpy as np
 import torch
@@ -33,8 +62,6 @@ from evaluation import (
     evaluate_candidate_checkpoints,
     evaluate_candidate_sprt_checkpoints,
 )
-from generate_legacy_games import get_legacy_model_info, run_legacy_generation
-from generate_stockfish_data import worker_generate as _sf_worker_generate
 from MCTS import MCTS_self_play
 
 NUM_PROCESSES_MCTS = 4
@@ -60,25 +87,6 @@ _settings_loaded = False
 
 _FORCE_NUM_WORKERS = None
 _NO_TRAIN = False
-
-SF_ENABLED = False
-SF_ENGINE_PATH = "engines/fairy-stockfish.exe"
-SF_DEPTH = 8
-SF_NUM_WORKERS = 4
-SF_OUTPUT_DIR = "datasets/stockfish"
-SF_POSITIONS_PER_SHARD = 1000
-SF_GAME_LIMIT = 160
-SF_TOTAL_TARGET = 8000
-SF_LICHESS_EQUIV = 200
-SF_INITIAL = 4000
-SF_DECAY = 0.88
-SF_MIN = 50
-SF_MAX_DEPTH = 18
-SF_DEPTH_STEP = 3
-SF_DEPTH_PENALTY = 0.85
-
-SF_ENGINE_THREADS = 2
-SF_ENGINE_HASH_MB = 64
 
 ENDGAME_VALIDATION_ENABLED = False
 SOLVED_VAL_DIR = "datasets/solved_val"
@@ -142,49 +150,6 @@ def load_settings():
         print(
             f"Endgame validation: enabled, dir={SOLVED_VAL_DIR}, sample={ENDGAME_VAL_SAMPLE_SIZE}, regression_threshold={ENDGAME_REGRESSION_THRESHOLD}"
         )
-
-    load_stockfish_settings()
-
-
-def load_stockfish_settings():
-    global SF_ENABLED, SF_ENGINE_PATH, SF_DEPTH, SF_NUM_WORKERS
-    global SF_OUTPUT_DIR, SF_POSITIONS_PER_SHARD, SF_GAME_LIMIT
-    global SF_TOTAL_TARGET, SF_LICHESS_EQUIV, SF_INITIAL, SF_DECAY, SF_MIN
-    global SF_MAX_DEPTH, SF_DEPTH_STEP, SF_DEPTH_PENALTY
-    global SF_ENGINE_THREADS, SF_ENGINE_HASH_MB
-
-    from config import load_config
-
-    sf = load_config().stockfish_generation
-
-    SF_ENABLED = bool(sf.enabled)
-    SF_ENGINE_PATH = str(sf.engine_path)
-    SF_DEPTH = int(sf.depth)
-    SF_NUM_WORKERS = int(sf.num_workers)
-    SF_OUTPUT_DIR = str(sf.output_dir)
-    SF_POSITIONS_PER_SHARD = int(sf.positions_per_shard)
-    SF_GAME_LIMIT = int(sf.game_limit)
-    SF_TOTAL_TARGET = int(sf.total_games_target)
-    SF_LICHESS_EQUIV = int(sf.lichess_equiv_per_iter)
-    SF_INITIAL = int(sf.initial_games)
-    SF_DECAY = float(sf.decay_per_iteration)
-    SF_MIN = int(sf.min_games)
-    SF_MAX_DEPTH = int(sf.max_depth)
-    SF_DEPTH_STEP = int(sf.depth_ramp_step)
-    SF_DEPTH_PENALTY = float(sf.depth_penalty_factor)
-    SF_ENGINE_THREADS = int(sf.engine_threads)
-    SF_ENGINE_HASH_MB = int(sf.engine_hash_mb)
-
-    if SF_ENABLED:
-        print(
-            f"Stockfish generation: enabled, engine={SF_ENGINE_PATH}, depth={SF_DEPTH}->{SF_MAX_DEPTH} (step={SF_DEPTH_STEP}, penalty={SF_DEPTH_PENALTY:.2f})"
-        )
-        print(f"  Games: initial={SF_INITIAL}, decay={SF_DECAY:.3f}/iter, min={SF_MIN}")
-        print(f"  Target total/iter: {SF_TOTAL_TARGET} (SF + lichess_equiv={SF_LICHESS_EQUIV} + MCTS)")
-        print(f"  Engine: threads={SF_ENGINE_THREADS}, hash={SF_ENGINE_HASH_MB}MB")
-    else:
-        print("Stockfish generation: disabled")
-
 
 DEVICE = get_device()
 
@@ -268,9 +233,9 @@ def run_MCTS(iteration, override_games=None):
     if all(os.path.exists(sf) for sf in sentinel_files):
         npz_files = _iter_shard_files(data_dir)
         if len(npz_files) >= NUM_PROCESSES_MCTS:
-            print(
+            _log_print(
                 f"All {NUM_PROCESSES_MCTS} MCTS workers already completed for iteration {iteration}; "
-                f"reusing {len(npz_files)} existing dataset files"
+                f"reusing {len(npz_files)} existing dataset files", level=0
             )
             return
         else:
@@ -315,39 +280,6 @@ def run_MCTS(iteration, override_games=None):
     print(f"MCTS iteration {iteration} completed")
 
 
-def _compute_stockfish_depth(iteration):
-    if not SF_ENABLED:
-        return SF_DEPTH
-    return min(SF_MAX_DEPTH, SF_DEPTH + max(0, iteration // SF_DEPTH_STEP))
-
-
-def _compute_stockfish_games(iteration):
-    if not SF_ENABLED:
-        return 0
-    phase_cfg = beta_chess.get_phase_sf_config(iteration)
-    has_override = "initial_games" in phase_cfg or "decay_rate" in phase_cfg
-    if has_override:
-        initial = phase_cfg.get("initial_games", SF_INITIAL)
-        decay = phase_cfg.get("decay_rate", SF_DECAY)
-        phase_start = phase_cfg.get("_phase_start", 0)
-        relative_iter = max(0, iteration - phase_start)
-        sf_games = max(SF_MIN, int(initial * (decay**relative_iter)))
-    else:
-        sf_games = max(SF_MIN, int(SF_INITIAL * (SF_DECAY**iteration)))
-    depth = _compute_stockfish_depth(iteration)
-    depth_levels = depth - SF_DEPTH
-    if depth_levels > 0:
-        sf_games = max(SF_MIN, int(sf_games * (SF_DEPTH_PENALTY**depth_levels)))
-    return sf_games
-
-
-def _compute_mcts_games(iteration, sf_games):
-    phase_cfg = beta_chess.get_phase_sf_config(iteration)
-    lichess_equiv = phase_cfg.get("lichess_equiv", SF_LICHESS_EQUIV)
-    mcts = SF_TOTAL_TARGET - sf_games - lichess_equiv
-    return max(100, int(mcts))
-
-
 def _apply_iteration_phase_config(iteration):
     config = beta_chess.get_phase_config(iteration)
     from config import load_config
@@ -360,7 +292,7 @@ def _apply_iteration_phase_config(iteration):
             cfg.data._phase_source_weights[src] = (float(vals[0]), float(vals[1]), float(vals[2]))
         phase_range = f"{config.get('phase_start', '?')}-{config.get('phase_end', '?')}"
         print(
-            f"[Phase {phase_range}] Source weights: { {k: v for k, v in beta_chess.SOURCE_WEIGHTS.items() if k in ('selfplay', 'lichess', 'stockfish')} }"
+            f"[Phase {phase_range}] Source weights: { {k: v for k, v in beta_chess.SOURCE_WEIGHTS.items() if k in ('selfplay', 'lichess')} }"
         )
     bq = config.get("batch_quotas")
     if bq:
@@ -382,14 +314,8 @@ def ensure_solved_val_data():
         print(f"Found {len(shards)} existing solved validation shards in {SOLVED_VAL_DIR}")
         return
     print(f"No solved validation data found in {SOLVED_VAL_DIR}; auto-generating...")
-    try:
-        from create_solved_shards import generate_all_val_data
-
-        generate_all_val_data(output_dir=SOLVED_VAL_DIR)
-    except Exception as e:
-        print(f"WARNING: Failed to auto-generate solved validation data: {e}")
-        print("Endgame validation will be skipped. Generate manually with:")
-        print(f"  python create_solved_shards.py --output-dir {SOLVED_VAL_DIR}")
+    _log_fallback("warn", "No solved validation data found — generate manually with: python -c \"import sys; sys.path.insert(0,'_project_support/extensions/data'); from game_generation import generate_all_val_data; generate_all_val_data('" + SOLVED_VAL_DIR + "')\"")
+    print("Endgame validation will be skipped. Generate manually with the command above.")
 
 
 def _sample_rows_from_solved_npz(shard_path, num_samples):
@@ -503,114 +429,6 @@ def evaluate_endgame_accuracy(model_path, solved_val_dir, sample_size):
     return accuracy, len(sampled_rows)
 
 
-def run_stockfish_generation(iteration, total_games):
-    depth = _compute_stockfish_depth(iteration)
-    mp.set_start_method("spawn", force=True)
-    os.makedirs(SF_OUTPUT_DIR, exist_ok=True)
-
-    sentinel_files = [
-        os.path.join(SF_OUTPUT_DIR, f"_sf_worker_{w}_iter{iteration}_done") for w in range(SF_NUM_WORKERS)
-    ]
-
-    all_done = all(os.path.exists(sf) for sf in sentinel_files)
-    if all_done:
-        existing_shards = _iter_shard_files(SF_OUTPUT_DIR)
-        sf_shards = [s for s in existing_shards if f"iter{iteration}" in s or "depth" in s]
-        print(
-            f"All {SF_NUM_WORKERS} Stockfish workers already completed for iteration {iteration}; "
-            f"reusing {len(sf_shards)} existing shard files"
-        )
-        return
-
-    if not os.path.exists(SF_ENGINE_PATH):
-        raise RuntimeError(
-            f"Stockfish engine not found: {SF_ENGINE_PATH}\n"
-            "Download Fairy-Stockfish from https://github.com/ianfab/Fairy-Stockfish/releases"
-        )
-
-    games_per_worker = total_games // SF_NUM_WORKERS
-    remainder = total_games % SF_NUM_WORKERS
-    shards_per_worker = (games_per_worker * SF_GAME_LIMIT // SF_POSITIONS_PER_SHARD) + 2
-
-    worker_args_list = []
-    shard_offset = 0
-    for w in range(SF_NUM_WORKERS):
-        if os.path.exists(sentinel_files[w]):
-            print(f"Stockfish worker {w} already done for iter {iteration}, skipping")
-            shard_offset += shards_per_worker
-            continue
-
-        ckpt_path = os.path.join(SF_OUTPUT_DIR, f"_sf_worker_{w}_iter{iteration}_ckpt.json")
-        resume_from = 0
-        resume_shard_idx = shard_offset
-        if os.path.exists(ckpt_path):
-            try:
-                with open(ckpt_path) as f:
-                    ckpt = json.load(f)
-                resume_from = int(ckpt.get("game_num", 0))
-                resume_shard_idx = int(ckpt.get("shard_idx", shard_offset))
-                print(f"Stockfish worker {w} resuming from game {resume_from} (shard {resume_shard_idx})")
-            except Exception as ex:
-                print(f"Stockfish worker {w} corrupt checkpoint, restarting: {ex}")
-
-        g = games_per_worker + (1 if w < remainder else 0)
-        if g == 0:
-            continue
-        worker_args_list.append(
-            {
-                "worker_id": w,
-                "engine_path": SF_ENGINE_PATH,
-                "depth": depth,
-                "num_games": g,
-                "game_limit": SF_GAME_LIMIT,
-                "output_dir": SF_OUTPUT_DIR,
-                "positions_per_shard": SF_POSITIONS_PER_SHARD,
-                "start_shard_idx": resume_shard_idx,
-                "iteration": iteration,
-                "engine_threads": SF_ENGINE_THREADS,
-                "engine_hash_mb": SF_ENGINE_HASH_MB,
-                "resume_from": resume_from,
-            }
-        )
-        shard_offset += shards_per_worker
-
-    if not worker_args_list:
-        print(f"All Stockfish workers already completed for iter {iteration}")
-        return
-
-    print("#############################")
-    print(
-        f"# Stockfish gen iter {iteration}: {total_games} games "
-        f"({len(worker_args_list)} workers, depth={depth}, threads={SF_ENGINE_THREADS}, hash={SF_ENGINE_HASH_MB}MB) #"
-    )
-    print("#############################")
-
-    _prev_cuda_visible = os.environ.get("CUDA_VISIBLE_DEVICES", "__not_set__")
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""
-    try:
-        processes = []
-        for args in worker_args_list:
-            p = mp.Process(target=_sf_worker_generate, args=(args,))
-            p.start()
-            processes.append(p)
-
-        for p in processes:
-            p.join()
-            if p.exitcode != 0:
-                raise RuntimeError(f"Stockfish worker exited with code {p.exitcode}")
-    finally:
-        if _prev_cuda_visible == "__not_set__":
-            del os.environ["CUDA_VISIBLE_DEVICES"]
-        else:
-            os.environ["CUDA_VISIBLE_DEVICES"] = _prev_cuda_visible
-
-    _gc_module.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-
-    print(f"Stockfish generation iteration {iteration} completed")
-
-
 def run_net_training(iteration, cfg=None):
     if cfg is None:
         from config import load_config
@@ -646,7 +464,8 @@ def run_net_training(iteration, cfg=None):
     print(f"Loaded {len(datasets)} positions in {load_sec:.2f}s ({len(datasets) / max(1e-6, load_sec):.0f} pos/s)")
 
     if len(datasets) == 0:
-        print(f"No self-play data found for iteration {iteration} -- relying on external data only")
+        _log_print(f"No self-play data found for iteration {iteration} -- relying on external data only", level=0)
+        _log_fallback("warn", f"No self-play data found for iteration {iteration} — relying on external data only")
 
     mp.set_start_method("spawn", force=True)
     net = ChessNet()
@@ -828,20 +647,6 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
     print(f"  Checkpoint dir:  model_data/{beta_chess.CHECKPOINT_PREFIX}_*")
     print(f"  Device:          {_gpu_info()}")
 
-    if SF_ENABLED:
-        sf0 = max(SF_MIN, int(SF_INITIAL * (SF_DECAY**start_iteration)))
-        mcts0 = _compute_mcts_games(start_iteration, sf0)
-        print("\n  Stockfish pipeline:  enabled")
-        print(
-            f"    Engine:          {SF_ENGINE_PATH}  depth={SF_DEPTH}->{SF_MAX_DEPTH}  threads={SF_ENGINE_THREADS}  hash={SF_ENGINE_HASH_MB}MB"
-        )
-        print(
-            f"    Games/iter:      {SF_TOTAL_TARGET} total = SF({sf0}) + lichess_equiv({SF_LICHESS_EQUIV}) + MCTS({mcts0})"
-        )
-        print(f"    Decay:           {SF_INITIAL} * {SF_DECAY:.3f}^iter, floor={SF_MIN}")
-    else:
-        print("\n  Stockfish pipeline:  disabled")
-
     if legacy_info and legacy_info.get("exists") and not skip_legacy:
         li = legacy_info
         print("\n  Legacy self-play model (iter0 only):")
@@ -857,19 +662,92 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
         print("\n  Iteration 0 data plan:")
         print("    o 70% legacy self-play (generated by iter3 small model above)")
         print("    o 30% lichess human games (curriculum controlled)")
-        print(f"    o Stockfish games: {_compute_stockfish_games(0)} (if enabled)")
         print(f"    o MCTS self-play starts at iteration {SKIP_MCTS_UNTIL}")
     elif start_iteration == 0:
-        print(f"\n  Iteration 0:  MCTS self-play + lichess (curriculum decay) + SF({_compute_stockfish_games(0)})")
+        print(f"\n  Iteration 0:  MCTS self-play + lichess (curriculum decay)")
     else:
-        sf_n = _compute_stockfish_games(start_iteration)
-        mcts_n = _compute_mcts_games(start_iteration, sf_n)
         print(f"\n  Iteration {start_iteration} data plan:")
-        print(f"    o Stockfish: {sf_n} games  |  MCTS: {mcts_n} games  |  Lichess equiv: {SF_LICHESS_EQUIV}")
-        print(f"    o Total target: {SF_TOTAL_TARGET} games/iter")
+        print(f"    o MCTS self-play + lichess (curriculum controlled)")
 
     print("=" * 70)
     print()
+
+
+def get_legacy_model_info(checkpoint_path=None):
+    if checkpoint_path is None:
+        from config import load_config
+        cfg = load_config().legacy_generation
+        checkpoint_path = cfg.checkpoint_path
+    info = {
+        "checkpoint_path": checkpoint_path, "exists": False, "blocks": "?",
+        "channels": "?", "params": "?", "iterations": "?", "status": "not found",
+    }
+    if not checkpoint_path or not os.path.exists(checkpoint_path):
+        return info
+    info["exists"] = True
+    try:
+        ckpt = torch.load(checkpoint_path, map_location="cpu")
+        config = ckpt.get("model_config", {})
+        sd = ckpt.get("model_state_dict", {})
+        info["blocks"] = config.get("num_residual_blocks", "?")
+        info["channels"] = config.get("conv_channels", "?")
+        info["params"] = f"{sum(v.numel() for v in sd.values()) / 1e6:.1f}M"
+        info["status"] = "loaded OK"
+    except Exception as e:
+        info["status"] = f"load error: {e}"
+    return info
+
+
+def run_legacy_generation(checkpoint_path=None, output_dir=None, num_iterations=1, num_workers=4):
+    if checkpoint_path is None:
+        from config import load_config
+        cfg = load_config().legacy_generation
+        checkpoint_path = cfg.checkpoint_path
+        output_dir = cfg.output_dir
+        num_iterations = int(cfg.num_iterations)
+        num_workers = int(cfg.num_workers)
+    if output_dir is None:
+        output_dir = "./datasets/legacy_selfplay/"
+    if not checkpoint_path or not os.path.exists(checkpoint_path):
+        print(f"Legacy checkpoint not found: {checkpoint_path}")
+        return False
+
+    from MCTS import load_settings as mcts_ls
+    mcts_ls()
+    ckpt = torch.load(checkpoint_path, map_location="cpu")
+    arch_config = ckpt.get("model_config", {})
+
+    net = ChessNet(
+        num_residual_blocks=int(arch_config.get("num_residual_blocks", 8)),
+        conv_channels=int(arch_config.get("conv_channels", 128)),
+        se_channels=int(arch_config.get("se_channels", 16)),
+        policy_channels=int(arch_config.get("policy_channels", 32)),
+        value_fc_size=int(arch_config.get("value_fc_size", 64)),
+        moves_left_fc_size=int(arch_config.get("moves_left_fc_size", 64)),
+    )
+    net.to(get_device())
+    ok = load_model_checkpoint(net, checkpoint_path, strict=True)
+    if not ok:
+        print(f"Failed to load legacy checkpoint: {checkpoint_path}")
+        return False
+    net.share_memory()
+    net.eval()
+
+    for iteration in range(num_iterations):
+        print(f"Generating legacy self-play games for iteration {iteration} -> {output_dir} ...")
+        processes = []
+        for worker_id in range(num_workers):
+            p = mp.Process(target=MCTS_self_play, args=(net, worker_id, iteration, output_dir))
+            p.start()
+            processes.append(p)
+        for p in processes:
+            p.join()
+            if p.exitcode != 0:
+                print(f"Legacy worker exited with code {p.exitcode}")
+                return False
+        print(f"Legacy iteration {iteration} complete")
+    print(f"Legacy self-play complete. Games saved to {output_dir}")
+    return True
 
 
 if __name__ == "__main__":
@@ -936,26 +814,31 @@ Examples:
         action="store_true",
         help="Skip legacy self-play generation even on fresh start",
     )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Minimal output: iteration number + score + time only",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Maximal output: all model loads, dataset loads, per-epoch loss, GPU memory",
+    )
     args = parser.parse_args()
+    if args.quiet and args.debug:
+        print("[PIPELINE] --quiet and --debug are mutually exclusive. Using --debug.")
+    if args.debug:
+        _LOG_LEVEL = 1
+    elif args.quiet:
+        _LOG_LEVEL = -1
     _compile_model = args.compile_model
     _compile_mode = args.compile_mode
     _no_legacy = args.no_legacy
 
     if args.dry_run:
-        print("[PIPELINE] --dry-run: running pre-flight audit only")
-        try:
-            from audit import run_audit
-
-            exit_code = run_audit(full=False)
-        except ImportError as e:
-            print(f"[ERROR] Cannot import audit module: {e}")
-            print("[ERROR] Ensure audit.py exists in the same directory")
-            sys.exit(1)
-        except Exception as e:
-            print(f"[ERROR] Audit crashed: {type(e).__name__}: {e}")
-            traceback.print_exc()
-            sys.exit(1)
-        sys.exit(exit_code)
+        print("[PIPELINE] --dry-run: audit module moved to _project_support/extensions/eval/")
+        print("[PIPELINE] Run manually: python _project_support/extensions/eval/analysis_tools.py")
+        sys.exit(0)
 
     signal.signal(signal.SIGINT, _handle_interrupt)
     signal.signal(signal.SIGTERM, _handle_interrupt)
@@ -1071,30 +954,19 @@ Examples:
 
     try:
         for iteration in range(start_iteration, NUM_ITERATIONS):
-            print(f"\n{'=' * 70}")
-            print(f"ITERATION {iteration + 1}/{NUM_ITERATIONS} (index {iteration})")
-            print(f"{'=' * 70}\n")
+            if os.path.exists(_FALLBACK_LOG):
+                os.remove(_FALLBACK_LOG)
+            _log_print(f"\n{'=' * 70}", level=0)
+            _log_print(f"ITERATION {iteration + 1}/{NUM_ITERATIONS} (index {iteration})", level=0)
+            _log_print(f"{'=' * 70}\n", level=0)
 
             try:
                 _apply_iteration_phase_config(iteration)
 
-                sf_games = _compute_stockfish_games(iteration)
-                if sf_games > 0:
-                    print(
-                        f"Stockfish plan: {sf_games} games at depth={_compute_stockfish_depth(iteration)} (of {SF_TOTAL_TARGET} target)"
-                    )
-                    run_stockfish_generation(iteration, sf_games)
-                else:
-                    print(f"Stockfish: skipped (sf_games={sf_games})")
-
                 if iteration < SKIP_MCTS_UNTIL:
                     print(f"Skipping self-play MCTS (iteration {iteration} < SKIP_MCTS_UNTIL={SKIP_MCTS_UNTIL})")
                 else:
-                    mcts_games = _compute_mcts_games(iteration, sf_games)
-                    print(
-                        f"MCTS plan: {mcts_games} games (target {SF_TOTAL_TARGET} - {sf_games} sf - {SF_LICHESS_EQUIV} lichess_equiv)"
-                    )
-                    run_MCTS(iteration, override_games=mcts_games)
+                    run_MCTS(iteration)
                 if not _NO_TRAIN:
                     run_net_training(iteration)
                 else:

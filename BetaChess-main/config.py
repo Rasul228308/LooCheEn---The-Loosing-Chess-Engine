@@ -108,8 +108,6 @@ class DataSettings:
     lichess_value_weight: float = 0.5
     opening_book_policy_weight: float = 0.0
     opening_book_value_weight: float = 0.8
-    stockfish_policy_weight: float = 1.0
-    stockfish_value_weight: float = 1.0
     legacy_policy_weight: float = 0.5
     legacy_value_weight: float = 0.3
     legacy_moves_left_weight: float = 0.3
@@ -118,20 +116,18 @@ class DataSettings:
     human_data_dir: str = "datasets/human_antichess_strict"
     book_data_dir: str = "datasets/book"
     solved_data_dir: str = "datasets/solved"
-    stockfish_data_dir: str = "datasets/stockfish"
     legacy_data_dir: str = "datasets/legacy_model"
     opening_book_data_dir: str = "datasets/opening_book"
     max_external_positions: int = 500000
     max_lichess_fraction: float = 0.5
     max_book_fraction: float = 0.1
     max_solved_fraction: float = 0.1
-    max_stockfish_fraction: float = 0.5
     max_legacy_fraction: float = 0.3
     max_opening_book_fraction: float = 0.05
     augment_symmetry: bool = True
     per_batch_source_quotas: bool = True
     source_batch_quotas: dict[str, float] = field(
-        default_factory=lambda: {"selfplay": 0.15, "lichess": 0.35, "stockfish": 0.50}
+        default_factory=lambda: {"selfplay": 0.15, "lichess": 0.35}
     )
     curriculum_enabled: bool = True
     lichess_exhausted_floor: float = 0.02
@@ -184,27 +180,6 @@ class LegacyGenerationSettings:
 
 
 @dataclass
-class StockfishGenerationSettings:
-    enabled: bool = True
-    engine_path: str = "engines/fairy-stockfish.exe"
-    depth: int = 12
-    max_depth: int = 18
-    depth_ramp_step: int = 3
-    depth_penalty_factor: float = 0.85
-    engine_threads: int = 2
-    engine_hash_mb: int = 64
-    num_workers: int = 4
-    output_dir: str = "datasets/stockfish"
-    positions_per_shard: int = 1000
-    game_limit: int = 160
-    total_games_target: int = 8000
-    lichess_equiv_per_iter: int = 2000
-    initial_games: int = 4000
-    decay_per_iteration: float = 0.95
-    min_games: int = 50
-
-
-@dataclass
 class DiagnosticsSettings:
     log_memory_every_iteration: bool = True
     log_timing_every_iteration: bool = True
@@ -236,7 +211,6 @@ class Config:
     evaluation: EvaluationSettings = field(default_factory=EvaluationSettings)
     book_starts: BookStartsSettings = field(default_factory=BookStartsSettings)
     legacy_generation: LegacyGenerationSettings = field(default_factory=LegacyGenerationSettings)
-    stockfish_generation: StockfishGenerationSettings = field(default_factory=StockfishGenerationSettings)
     diagnostics: DiagnosticsSettings = field(default_factory=DiagnosticsSettings)
     watchdog: WatchdogSettings = field(default_factory=WatchdogSettings)
 
@@ -277,62 +251,7 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
         legacy_generation=LegacyGenerationSettings(
             **_filter_for_dataclass(LegacyGenerationSettings, raw.get("legacy_generation", {}))
         ),
-        stockfish_generation=StockfishGenerationSettings(
-            **_filter_for_dataclass(StockfishGenerationSettings, raw.get("stockfish_generation", {}))
-        ),
         diagnostics=DiagnosticsSettings(**_filter_for_dataclass(DiagnosticsSettings, raw.get("diagnostics", {}))),
         watchdog=WatchdogSettings(**_filter_for_dataclass(WatchdogSettings, raw.get("watchdog", {}))),
     )
     return _config
-
-
-def reload_config(path: Path = SETTINGS_PATH) -> Config:
-    """Force re-read settings.json (clears cache). Use after modifying settings at runtime."""
-    global _config
-    _config = None
-    return load_config(path)
-
-
-def validate_config(cfg: Config) -> list[str]:
-    """Return a list of validation errors (empty = valid)."""
-    errors: list[str] = []
-
-    if cfg.training.num_residual_blocks < 1:
-        errors.append("training.num_residual_blocks must be >= 1")
-    if cfg.training.conv_channels < 1:
-        errors.append("training.conv_channels must be >= 1")
-    if cfg.training.learning_rate <= 0:
-        errors.append("training.learning_rate must be positive")
-    if cfg.training.batch_size < 1:
-        errors.append("training.batch_size must be >= 1")
-    if cfg.training.patience < 0:
-        errors.append("training.patience must be >= 0")
-
-    if cfg.mcts.num_games < 1:
-        errors.append("mcts.num_games must be >= 1")
-    if cfg.mcts.num_reads < 1:
-        errors.append("mcts.num_reads must be >= 1")
-    if cfg.mcts.c_puct <= 0:
-        errors.append("mcts.c_puct must be > 0")
-    if cfg.mcts.dirichlet_alpha < 0:
-        errors.append("mcts.dirichlet_alpha must be >= 0")
-    if cfg.mcts.inference_batch_size < 1:
-        errors.append("mcts.inference_batch_size must be >= 1")
-
-    if cfg.general.num_iterations < 1:
-        errors.append("general.num_iterations must be >= 1")
-    if cfg.general.num_processes < 1:
-        errors.append("general.num_processes must be >= 1")
-
-    if cfg.evaluation.num_games < 1:
-        errors.append("evaluation.num_games must be >= 1")
-    if not (0 < cfg.evaluation.promotion_score <= 1):
-        errors.append("evaluation.promotion_score must be in (0, 1]")
-
-    if cfg.watchdog.enabled:
-        if cfg.watchdog.gpu_max_temp_c < 0:
-            errors.append("watchdog.gpu_max_temp_c must be >= 0")
-        if cfg.watchdog.ram_max_mb < 0:
-            errors.append("watchdog.ram_max_mb must be >= 0")
-
-    return errors

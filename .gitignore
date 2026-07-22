@@ -8,28 +8,8 @@ dist/
 build/
 .eggs/
 
-# Rust build artifacts
-generate_sf_data_rs/target/
-
-# Binaries
-*.exe
-*.dll
-*.so
-*.dylib
-*.bin
-
-# Model checkpoints (large binary files)
-model_data/*.pth.tar
-
-# Generated outputs
-datasets/
-training_checkpoint.json
-loss_vs_epoch_iter*.png
-model_stats.txt
-promotion_history.jsonl
-eval_pgns/
-audit_info.txt
-test_results/
+# Project support files (extensions, docs, configs, old artifacts)
+_project_support/
 
 # TensorBoard logs
 runs/
@@ -45,12 +25,3 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
-
-# Environment
-.env
-.venv/
-venv/
-env/
-
-# Logs
-*.log

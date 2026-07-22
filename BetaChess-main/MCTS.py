@@ -113,19 +113,8 @@ def load_settings():
 
     global ONNX_SESSION
     if INFERENCE_BACKEND == "onnx":
-        onnx_path = s.onnx_path
-        if os.path.exists(onnx_path):
-            try:
-                from onnx_export import load_onnx_session
-
-                ONNX_SESSION = load_onnx_session(onnx_path)
-                print(f"Loaded ONNX session from {onnx_path}")
-            except Exception as exc:
-                print(f"Could not load ONNX session: {exc}")
-                ONNX_SESSION = None
-        else:
-            print(f"ONNX model not found at {onnx_path}; falling back to PyTorch")
-            ONNX_SESSION = None
+        print("ONNX backend not available — onnx_export moved to _project_support/extensions/tools/")
+        ONNX_SESSION = None
 
 
 DEVICE = get_device()
