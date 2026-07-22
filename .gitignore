@@ -11,6 +11,9 @@ build/
 # Project support files (extensions, docs, configs, old artifacts)
 _project_support/
 
+# Rust build artifacts
+generate_sf_data_rs/target/
+
 # TensorBoard logs
 runs/
 logs/
