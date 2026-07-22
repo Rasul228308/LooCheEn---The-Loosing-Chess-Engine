@@ -4,7 +4,6 @@ import gc
 import os
 import time
 
-import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
@@ -277,7 +276,6 @@ def load_settings():
     print(f"MAX_EXTERNAL_POSITIONS: {MAX_EXTERNAL_POSITIONS}")
     print(
         f"EXTERNAL_DATA_DIRS: lichess={HUMAN_DATA_DIR}, "
-        f"stockfish={STOCKFISH_DATA_DIR}, "
         f"book={BOOK_DATA_DIR}, solved={SOLVED_DATA_DIR}"
     )
     print(f"SOURCE_FRACTION_LIMITS: {SOURCE_FRACTION_LIMITS}")

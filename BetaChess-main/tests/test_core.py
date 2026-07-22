@@ -10,11 +10,9 @@ import chess.variant
 import numpy as np
 import torch
 
-import benchmark
 import beta_chess
 import encoding
 import evaluation
-import human_import
 import MCTS
 
 
@@ -170,15 +168,6 @@ class EvaluationTests(unittest.TestCase):
         )
 
 
-class BenchmarkTests(unittest.TestCase):
-    def test_compile_helper_noop_when_disabled(self):
-        net = UniformNet()
-        returned, compiled = benchmark.maybe_compile_model(net, enabled=False, mode="reduce-overhead")
-
-        self.assertIs(returned, net)
-        self.assertFalse(compiled)
-
-
 class TrainingDataTests(unittest.TestCase):
     def test_dict_row_can_use_move_index_and_source_weights(self):
         beta_chess.load_settings()
@@ -254,19 +243,15 @@ class TrainingDataTests(unittest.TestCase):
         move_index = encoding.legal_action_indices(board)[0]
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            shard_path = human_import.write_npz_shard(
-                [
-                    {
-                        "state": state,
-                        "move_index": move_index,
-                        "value": 0.0,
-                        "source": "lichess",
-                        "policy_weight": 0.15,
-                        "value_weight": 0.0,
-                    }
-                ],
-                tmpdir,
-                0,
+            shard_path = os.path.join(tmpdir, "lichess_shard_000000.npz")
+            np.savez_compressed(
+                shard_path,
+                states=np.asarray([state], dtype=np.float32),
+                moves=np.asarray([move_index], dtype=np.int32),
+                values=np.asarray([0.0], dtype=np.float32),
+                sources=np.full(1, "lichess"),
+                policy_weights=np.asarray([0.15], dtype=np.float32),
+                value_weights=np.asarray([0.0], dtype=np.float32),
             )
             rows = beta_chess._load_training_shard(shard_path, "lichess")
 
@@ -297,32 +282,6 @@ class TrainingDataTests(unittest.TestCase):
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0][6], "lichess")
-
-    def test_human_import_filters_and_encodes_antichess_game(self):
-        game = chess.pgn.Game()
-        game.headers["Event"] = "Rated Antichess game"
-        game.headers["Variant"] = "Antichess"
-        game.headers["WhiteElo"] = "2100"
-        game.headers["BlackElo"] = "2200"
-        game.headers["TimeControl"] = "180+0"
-        game.headers["Termination"] = "Normal"
-        game.headers["Result"] = "1-0"
-
-        board = chess.variant.AntichessBoard()
-        node = game
-        for _ in range(8):
-            move = list(board.legal_moves)[0]
-            node = node.add_variation(move)
-            board.push(move)
-
-        args = human_import.parse_args(["dummy.pgn"])
-        self.assertTrue(human_import.game_is_acceptable(game, args))
-
-        rows = human_import.game_to_rows(game, policy_weight=0.15, value_weight=0.0)
-        self.assertEqual(len(rows), 8)
-        self.assertEqual(rows[0]["source"], "lichess")
-        self.assertEqual(rows[0]["value_weight"], 0.0)
-        self.assertEqual(rows[0]["state"].shape, (8, 8, encoding.INPUT_CHANNELS))
 
     def test_flip_board_lr_roundtrip(self):
         board = chess.variant.AntichessBoard()

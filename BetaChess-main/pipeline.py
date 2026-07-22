@@ -12,40 +12,12 @@ import time
 import traceback
 from datetime import datetime
 
-_FALLBACK_LOG = "pipeline_fallbacks.log"
-_LOG_LEVEL = 0  # 0=standard, -1=quiet, 1=debug
-_resolution_context = None  # (iteration, phase) set at loop start
-
-
-def _log_fallback(severity, message):
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    line = f"[{timestamp}] [{severity}] {message}"
-    if severity == "error":
-        if _LOG_LEVEL >= 0:
-            print(line, file=sys.stderr)
-    elif severity == "warn":
-        if _LOG_LEVEL >= 0:
-            print(line, file=sys.stderr)
-    elif severity == "info":
-        if _LOG_LEVEL >= 1:
-            print(line, file=sys.stderr)
-    try:
-        with open(_FALLBACK_LOG, "a", encoding="utf-8") as lf:
-            lf.write(line + "\n")
-    except OSError:
-        pass
-
-
-def _log_print(*args, level=0, **kwargs):
-    if _LOG_LEVEL >= level:
-        print(*args, **kwargs)
-
 import numpy as np
 import torch
 import torch.multiprocessing as mp
 
 import beta_chess
-import beta_chess._legacy as _bc  # direct namespace writes during transition
+import beta_chess._legacy as _bc
 from beta_chess import (
     ChessNet,
     _iter_shard_files,
@@ -63,6 +35,27 @@ from evaluation import (
     evaluate_candidate_sprt_checkpoints,
 )
 from MCTS import MCTS_self_play
+
+_FALLBACK_LOG = "pipeline_fallbacks.log"
+_LOG_LEVEL = 0
+_resolution_context = None
+
+
+def _log_fallback(severity, message):
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{timestamp}] [{severity}] {message}"
+    if severity in ("error", "warn") and _LOG_LEVEL >= 0 or severity == "info" and _LOG_LEVEL >= 1:
+        print(line, file=sys.stderr)
+    try:
+        with open(_FALLBACK_LOG, "a", encoding="utf-8") as lf:
+            lf.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _log_print(*args, level=0, **kwargs):
+    if level <= _LOG_LEVEL:
+        print(*args, **kwargs)
 
 NUM_PROCESSES_MCTS = 4
 NUM_ITERATIONS = 20
@@ -664,10 +657,10 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
         print("    o 30% lichess human games (curriculum controlled)")
         print(f"    o MCTS self-play starts at iteration {SKIP_MCTS_UNTIL}")
     elif start_iteration == 0:
-        print(f"\n  Iteration 0:  MCTS self-play + lichess (curriculum decay)")
+        print("\n  Iteration 0:  MCTS self-play + lichess (curriculum decay)")
     else:
         print(f"\n  Iteration {start_iteration} data plan:")
-        print(f"    o MCTS self-play + lichess (curriculum controlled)")
+        print("    o MCTS self-play + lichess (curriculum controlled)")
 
     print("=" * 70)
     print()
