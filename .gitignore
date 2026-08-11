@@ -8,15 +8,20 @@ dist/
 build/
 .eggs/
 
-# Project support files (extensions, docs, configs, old artifacts)
+# Project support files (agent + docs kept on disk, not versioned)
 _project_support/
 
-# Rust build artifacts
-generate_sf_data_rs/target/
+# Rust tool (removed pipeline; ignore if ever re-added)
+generate_sf_data_rs/
 
 # TensorBoard logs
 runs/
 logs/
+
+# Tool caches
+.ruff_cache/
+.pytest_cache/
+.trunk/
 
 # IDE
 .vscode/

@@ -263,9 +263,18 @@ class TrainingDataTests(unittest.TestCase):
         selfplay_rows = [[state, move_index, 0.0, "selfplay", 1.0] for _ in range(10)]
         lichess_rows = [[state, move_index, 0.0, "lichess", 0.15, 0.0] for _ in range(100)]
         combined = beta_chess._coerce_dataset_rows(selfplay_rows + lichess_rows)
-        limited = beta_chess.apply_source_fraction_limits(combined)
-        lichess_count = sum(1 for row in limited if row[5] == "lichess")
-        self.assertLessEqual(lichess_count / len(limited), 0.2)
+        fraction_limits = {"lichess": 0.2}
+        limited = beta_chess.apply_source_fraction_limits(combined, fraction_limits=fraction_limits)
+        lichess_count = sum(1 for row in limited if row[6] == "lichess")
+        self.assertLessEqual(lichess_count, int(0.2 * len(combined)))
+        self.assertEqual(len(limited) - lichess_count, 10)
+
+        only_lichess = beta_chess._coerce_dataset_rows(
+            [[state, move_index, 0.0, "lichess", 0.15, 0.0] for _ in range(100)]
+        )
+        limited_single = beta_chess.apply_source_fraction_limits(only_lichess, fraction_limits=fraction_limits)
+        self.assertGreater(len(limited_single), 0)
+        self.assertLessEqual(len(limited_single), int(0.2 * len(only_lichess)))
 
     def test_external_pickle_rows_use_directory_fallback_source(self):
         beta_chess.load_settings()

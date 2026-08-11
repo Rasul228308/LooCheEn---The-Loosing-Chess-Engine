@@ -74,6 +74,7 @@ class TrainingSettings:
     grad_clip_norm: float = 1.0
     batch_size: int = 256
     patience: int = 32
+    overfit_val_rise_streak: int = 0
     print_interval: int = 16
     checkpoint_interval_epochs: int = 8
     num_residual_blocks: int = 12
@@ -134,7 +135,9 @@ class DataSettings:
     max_lichess_shards_per_iter: int = 80
     lichess_window_ram_aware: bool = True
     curriculum_phases: list[dict[str, Any]] = field(default_factory=list)
-    _phase_source_weights: dict[str, tuple[float, float, float]] = field(default_factory=dict)
+    _phase_source_weights: dict[str, tuple[float, float, float]] = field(
+        default_factory=dict
+    )
     _phase_batch_quotas: dict[str, float] = field(default_factory=dict)
     _phase_lichess_shards: int | None = None
 
@@ -158,6 +161,10 @@ class EvaluationSettings:
     solved_val_dir: str = "datasets/solved_val"
     endgame_regression_threshold: float = 0.05
     endgame_val_sample_size: int = 10000
+    stop_after_consecutive_rejections: int = 0
+    endgame_stop_regression_pct: float = 0.05
+    endgame_floor: float = 0.0
+    endgame_floor_from_iter: int = 2
 
 
 @dataclass
@@ -210,7 +217,9 @@ class Config:
     data: DataSettings = field(default_factory=DataSettings)
     evaluation: EvaluationSettings = field(default_factory=EvaluationSettings)
     book_starts: BookStartsSettings = field(default_factory=BookStartsSettings)
-    legacy_generation: LegacyGenerationSettings = field(default_factory=LegacyGenerationSettings)
+    legacy_generation: LegacyGenerationSettings = field(
+        default_factory=LegacyGenerationSettings
+    )
     diagnostics: DiagnosticsSettings = field(default_factory=DiagnosticsSettings)
     watchdog: WatchdogSettings = field(default_factory=WatchdogSettings)
 
@@ -242,16 +251,30 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
         raw = json.load(f)
 
     _config = Config(
-        general=GeneralSettings(**_filter_for_dataclass(GeneralSettings, raw.get("general", {}))),
-        mcts=MCTSSettings(**_filter_for_dataclass(MCTSSettings, raw.get("mcts", {}))),
-        training=TrainingSettings(**_filter_for_dataclass(TrainingSettings, raw.get("training", {}))),
-        data=DataSettings(**_filter_for_dataclass(DataSettings, raw.get("data", {}))),
-        evaluation=EvaluationSettings(**_filter_for_dataclass(EvaluationSettings, raw.get("evaluation", {}))),
-        book_starts=BookStartsSettings(**_filter_for_dataclass(BookStartsSettings, raw.get("book_starts", {}))),
-        legacy_generation=LegacyGenerationSettings(
-            **_filter_for_dataclass(LegacyGenerationSettings, raw.get("legacy_generation", {}))
+        general=GeneralSettings(
+            **_filter_for_dataclass(GeneralSettings, raw.get("general", {}))
         ),
-        diagnostics=DiagnosticsSettings(**_filter_for_dataclass(DiagnosticsSettings, raw.get("diagnostics", {}))),
-        watchdog=WatchdogSettings(**_filter_for_dataclass(WatchdogSettings, raw.get("watchdog", {}))),
+        mcts=MCTSSettings(**_filter_for_dataclass(MCTSSettings, raw.get("mcts", {}))),
+        training=TrainingSettings(
+            **_filter_for_dataclass(TrainingSettings, raw.get("training", {}))
+        ),
+        data=DataSettings(**_filter_for_dataclass(DataSettings, raw.get("data", {}))),
+        evaluation=EvaluationSettings(
+            **_filter_for_dataclass(EvaluationSettings, raw.get("evaluation", {}))
+        ),
+        book_starts=BookStartsSettings(
+            **_filter_for_dataclass(BookStartsSettings, raw.get("book_starts", {}))
+        ),
+        legacy_generation=LegacyGenerationSettings(
+            **_filter_for_dataclass(
+                LegacyGenerationSettings, raw.get("legacy_generation", {})
+            )
+        ),
+        diagnostics=DiagnosticsSettings(
+            **_filter_for_dataclass(DiagnosticsSettings, raw.get("diagnostics", {}))
+        ),
+        watchdog=WatchdogSettings(
+            **_filter_for_dataclass(WatchdogSettings, raw.get("watchdog", {}))
+        ),
     )
     return _config

@@ -1,3 +1,10 @@
 __pycache__/
 *.py[cod]
 *.log
+
+# Generated data, weights, and runtime state (kept local, not versioned)
+datasets/
+model_data/
+test_results/
+runs/
+training_checkpoint*.json

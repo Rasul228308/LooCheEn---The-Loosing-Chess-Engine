@@ -85,6 +85,12 @@ ENDGAME_VALIDATION_ENABLED = False
 SOLVED_VAL_DIR = "datasets/solved_val"
 ENDGAME_REGRESSION_THRESHOLD = 0.05
 ENDGAME_VAL_SAMPLE_SIZE = 10000
+STOP_AFTER_CONSECUTIVE_REJECTIONS = 0
+ENDGAME_STOP_REGRESSION_PCT = 0.05
+ENDGAME_FLOOR = 0.0
+ENDGAME_FLOOR_FROM_ITER = 2
+_POC_REJECTIONS = 0
+_POC_BEST_ENDGAME = None
 
 
 def load_settings():
@@ -94,6 +100,7 @@ def load_settings():
     global EVALUATION_MAX_FULLMOVES, PROMOTION_SCORE, PROMOTION_LOG
     global SPRT_ENABLED, SPRT_MIN_GAMES, SPRT_ALPHA, SPRT_BETA, SPRT_ELO1
     global ENDGAME_VALIDATION_ENABLED, SOLVED_VAL_DIR, ENDGAME_REGRESSION_THRESHOLD, ENDGAME_VAL_SAMPLE_SIZE
+    global STOP_AFTER_CONSECUTIVE_REJECTIONS, ENDGAME_STOP_REGRESSION_PCT, ENDGAME_FLOOR, ENDGAME_FLOOR_FROM_ITER
     global _settings_loaded
 
     if _settings_loaded:
@@ -125,6 +132,10 @@ def load_settings():
     SOLVED_VAL_DIR = str(e.solved_val_dir)
     ENDGAME_REGRESSION_THRESHOLD = float(e.endgame_regression_threshold)
     ENDGAME_VAL_SAMPLE_SIZE = int(e.endgame_val_sample_size)
+    STOP_AFTER_CONSECUTIVE_REJECTIONS = int(e.stop_after_consecutive_rejections)
+    ENDGAME_STOP_REGRESSION_PCT = float(e.endgame_stop_regression_pct)
+    ENDGAME_FLOOR = float(e.endgame_floor)
+    ENDGAME_FLOOR_FROM_ITER = int(e.endgame_floor_from_iter)
 
     print("Loaded pipeline settings")
     print(f"NUM_PROCESSES_MCTS: {NUM_PROCESSES_MCTS}")
@@ -475,7 +486,7 @@ def run_net_training(iteration, cfg=None):
     if _compile_model:
         net = compile_model(net, _compile_mode)
 
-    best_checkpoint = train(net, datasets, iteration, cfg=cfg)
+    best_checkpoint, train_metrics = train(net, datasets, iteration, cfg=cfg)
     if best_checkpoint is None or os.path.abspath(best_checkpoint) != os.path.abspath(save_as):
         save_model_checkpoint(net, save_as)
 
@@ -485,13 +496,14 @@ def run_net_training(iteration, cfg=None):
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    apply_promotion_gate(iteration, net_to_train, save_as)
+    promo = apply_promotion_gate(iteration, net_to_train, save_as)
+    return promo, train_metrics
 
 
 def apply_promotion_gate(iteration, baseline_path, candidate_path):
     if not EVALUATION_ENABLED:
         print("Promotion gate disabled; accepting trained candidate")
-        return True
+        return None
 
     effective_promotion = PROMOTION_SCORE
 
@@ -523,7 +535,7 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
                     "endgame_delta": float(delta),
                 }
                 append_promotion_log(PROMOTION_LOG, results)
-                return False
+                return results
             elif delta < 0:
                 effective_promotion = PROMOTION_SCORE + 0.03
                 print(
@@ -549,7 +561,7 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
     if SPRT_ENABLED:
         if SPRT_MIN_GAMES <= 0:
             print("SPRT enabled but min_games <= 0; accepting trained candidate")
-            return True
+            return {"promoted": True, "games": 0, "candidate_score_rate": 1.0}
         results = evaluate_candidate_sprt_checkpoints(
             candidate_path,
             baseline_path,
@@ -568,7 +580,7 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
     else:
         if EVALUATION_NUM_GAMES <= 0:
             print("Promotion gate enabled but num_games <= 0; accepting trained candidate")
-            return True
+            return {"promoted": True, "games": 0, "candidate_score_rate": 1.0}
         results = evaluate_candidate_checkpoints(
             candidate_path,
             baseline_path,
@@ -599,11 +611,54 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
 
     if results["promoted"]:
         print("Candidate promoted")
-        return True
+        return results
 
     print("Candidate rejected; carrying forward baseline checkpoint")
     shutil.copy2(baseline_path, candidate_path)
-    return False
+    return results
+
+
+def _poc_stop_reason(iteration, promo, train_metrics):
+    if train_metrics.get("nan"):
+        return "stopped_nan"
+    if train_metrics.get("overfit"):
+        return "stopped_overfit_train"
+    if promo is None:
+        return None
+
+    global _POC_REJECTIONS, _POC_BEST_ENDGAME
+    if promo.get("promoted"):
+        _POC_REJECTIONS = 0
+    else:
+        _POC_REJECTIONS += 1
+    if STOP_AFTER_CONSECUTIVE_REJECTIONS > 0 and _POC_REJECTIONS >= STOP_AFTER_CONSECUTIVE_REJECTIONS:
+        return "stopped_gate_fail"
+
+    acc = promo.get("endgame_candidate_accuracy")
+    if acc is None:
+        return None
+    if ENDGAME_FLOOR > 0.0 and iteration >= ENDGAME_FLOOR_FROM_ITER and acc < ENDGAME_FLOOR:
+        return "stopped_no_learn"
+    if _POC_BEST_ENDGAME is not None and acc < _POC_BEST_ENDGAME - ENDGAME_STOP_REGRESSION_PCT:
+        return "stopped_overfit_endgame"
+    _POC_BEST_ENDGAME = acc if _POC_BEST_ENDGAME is None else max(_POC_BEST_ENDGAME, acc)
+    return None
+
+
+def _append_poc_metrics(iteration, promo, train_metrics, stop_reason):
+    row = {"iteration": iteration}
+    for key in ("final_train_loss", "best_val_loss", "epochs", "overfit", "nan"):
+        row[key] = train_metrics.get(key)
+    if promo:
+        row["promoted"] = promo.get("promoted")
+        row["candidate_score_rate"] = promo.get("candidate_score_rate")
+        row["games"] = promo.get("games", 0)
+        row["endgame_candidate_accuracy"] = promo.get("endgame_candidate_accuracy")
+        row["endgame_baseline_accuracy"] = promo.get("endgame_baseline_accuracy")
+    row["consecutive_rejections"] = _POC_REJECTIONS
+    row["stop_reason"] = stop_reason
+    with open("poc_metrics.jsonl", "a", encoding="utf-8") as out:
+        out.write(json.dumps(row, sort_keys=True) + "\n")
 
 
 def _handle_interrupt(signum, frame):
@@ -961,9 +1016,15 @@ Examples:
                 else:
                     run_MCTS(iteration)
                 if not _NO_TRAIN:
-                    run_net_training(iteration)
+                    promo, train_metrics = run_net_training(iteration)
                 else:
-                    print(f"Iteration {iteration}: Training skipped (--no-train)")
+                    promo, train_metrics = None, {}
+                stop_reason = _poc_stop_reason(iteration, promo, train_metrics)
+                _append_poc_metrics(iteration, promo, train_metrics, stop_reason)
+                if stop_reason is not None:
+                    print(f"\n[POC] Stop condition hit: {stop_reason}")
+                    save_checkpoint(iteration, status=stop_reason)
+                    break
                 save_checkpoint(iteration, status="completed")
 
             except KeyboardInterrupt:

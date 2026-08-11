@@ -8,11 +8,12 @@
   },
   "mcts": {
     "mode": "selfplay",
-    "num_games": 2048,
-    "num_reads": 400,
+    "num_games": 200,
+    "_comment_reads": "POC speed: num_reads 75 (prior 400), inference_batch_size 128 (prior 64)",
+    "num_reads": 75,
     "game_move_limit": 80,
     "probability_of_subtree_reuse": 0.25,
-    "inference_batch_size": 64,
+    "inference_batch_size": 128,
     "enable_inference_batching": true,
     "c_puct": 1.5,
     "fpu_reduction": 0.2,
@@ -20,7 +21,7 @@
     "dirichlet_alpha_decay": 0.95,
     "dirichlet_epsilon": 0.25,
     "_comment_selfplay_value_ramp": "Self-play value weight ramps from initial to max as the model improves, counteracting expert data decay. vw = min(max, initial + ramp * iteration)",
-    "selfplay_value_weight_initial": 0.30,
+    "selfplay_value_weight_initial": 0.3,
     "selfplay_value_weight_ramp_per_iter": 0.02,
     "selfplay_value_weight_max": 1.0,
     "add_root_noise": true,
@@ -42,26 +43,31 @@
     "weight_decay": 0.01,
     "grad_clip_norm": 1.0,
     "batch_size": 256,
-    "patience": 32,
+    "_comment_patience": "POC: patience 8 (prior 32) — tighter early stopping; num_epochs stays 256 as ceiling",
+    "patience": 8,
+    "_comment_overfit_streak": "POC auto-stop: train() flags overfit when val loss rises for this many consecutive val checks while train loss keeps improving (0 = off)",
+    "overfit_val_rise_streak": 2,
     "print_interval": 16,
     "checkpoint_interval_epochs": 8,
-    "num_residual_blocks": 12,
-    "conv_channels": 256,
-    "se_channels": 64,
-    "policy_channels": 64,
-    "value_fc_size": 80,
+    "_comment_arch": "SMALL POC/MVP arch (~2.5M params): 8 blocks x 128 ch, SE 16, policy 32, FC 64. Prior MEDIUM defaults (~16M params) preserved below: num_residual_blocks=12, conv_channels=256, se_channels=64, policy_channels=64, value_fc_size=80, moves_left_fc_size=80",
+    "num_residual_blocks": 8,
+    "conv_channels": 128,
+    "se_channels": 16,
+    "policy_channels": 32,
+    "value_fc_size": 64,
     "policy_loss_weight": 1.5,
     "value_loss_weight": 0.5,
     "q_loss_weight": 0.25,
     "moves_left_loss_weight": 0.2,
-    "moves_left_fc_size": 80,
+    "moves_left_fc_size": 64,
     "gradient_accumulation_steps": 1,
     "use_amsgrad": false,
     "save_loss_plot": true,
-    "max_train_positions_auto": true,
+    "max_train_positions_auto": false,
     "max_current_iteration_positions": 0,
     "max_replay_positions": 0,
-    "max_train_positions": 0
+    "_comment_train_cap": "POC bounded run: auto=false, max_train_positions=100000 (prior: auto=true, max_train_positions=0)",
+    "max_train_positions": 100000
   },
   "data": {
     "_comment_sources": "Per-source loss weights: (policy_weight, value_weight, moves_left_weight). Higher weights = that source's positions count more in the loss.",
@@ -85,7 +91,8 @@
     "solved_data_dir": "datasets/solved",
     "legacy_data_dir": "datasets/legacy_model",
     "opening_book_data_dir": "datasets/opening_book",
-    "max_external_positions": 500000,
+    "_comment_external_cap": "POC RAM cap: 150k external rows kept (~3.5GB peak) is enough to feed the 100k train cap after the 0.70 lichess fraction; prior 500k spiked to ~11.5GB in the loader",
+    "max_external_positions": 150000,
     "max_lichess_fraction": 0.5,
     "max_book_fraction": 0.1,
     "max_solved_fraction": 0.1,
@@ -98,7 +105,8 @@
       "lichess": 0.35
     },
     "curriculum_enabled": true,
-    "lichess_exhausted_floor": 0.02,
+    "_comment_lichess_floor": "POC human-only run: exhausted floor 0.5 (prior 0.02) so lichess is the primary source when self-play is disabled",
+    "lichess_exhausted_floor": 0.5,
     "max_lichess_shards_per_iter": 80,
     "lichess_window_ram_aware": true,
     "_comment_curriculum": "4-phase curriculum: Phase 0 (0-9) lichess hoarding 70% -> Phase 1 (10-14) transition, SF jumps to 4000 -> Phase 2 (15-34) self-play dominant -> Phase 3 (35-60) pure self-play with expert drip",
@@ -107,7 +115,7 @@
         "_comment": "Phase 0: LICHESS HOARDING (0-9) - deplete 120k lichess pool fast, minimal self-play",
         "start_iter": 0,
         "end_iter": 10,
-        "max_lichess": 0.70,
+        "max_lichess": 0.7,
         "lichess_decay_per_iter": 0.015,
         "max_legacy": 0.0,
         "max_book": 0.0,
@@ -117,7 +125,7 @@
           "lichess": [1.0, 1.0, 0.0]
         },
         "batch_quotas": {
-          "selfplay": 0.10,
+          "selfplay": 0.1,
           "lichess": 0.65
         },
         "lichess_shards_per_iter": 400
@@ -145,7 +153,7 @@
         "_comment": "Phase 2: SELF-PLAY DOMINANT (15-34) - model begins to stand on its own",
         "start_iter": 15,
         "end_iter": 35,
-        "max_lichess": 0.30,
+        "max_lichess": 0.3,
         "lichess_decay_per_iter": 0.011,
         "max_legacy": 0.0,
         "max_book": 0.0,
@@ -155,7 +163,7 @@
           "lichess": [0.3, 0.3, 0.0]
         },
         "batch_quotas": {
-          "selfplay": 0.50,
+          "selfplay": 0.5,
           "lichess": 0.15
         },
         "lichess_shards_per_iter": 80
@@ -174,8 +182,8 @@
           "lichess": [0.15, 0.15, 0.0]
         },
         "batch_quotas": {
-          "selfplay": 0.70,
-          "lichess": 0.10
+          "selfplay": 0.7,
+          "lichess": 0.1
         },
         "lichess_shards_per_iter": 80
       }
@@ -183,14 +191,15 @@
   },
   "evaluation": {
     "enabled": true,
-    "num_games": 200,
-    "num_reads": 400,
+    "num_games": 10,
+    "_comment_reads": "POC speed: eval num_reads 100 (prior 400)",
+    "num_reads": 100,
     "max_fullmoves": 120,
     "promotion_score": 0.55,
     "promotion_log": "promotion_history.jsonl",
     "save_pgns": true,
     "pgn_dir": "eval_pgns",
-    "use_sprt": true,
+    "use_sprt": false,
     "sprt_min_games": 50,
     "sprt_alpha": 0.05,
     "sprt_beta": 0.05,
@@ -198,7 +207,12 @@
     "endgame_validation_enabled": true,
     "solved_val_dir": "datasets/solved_val",
     "endgame_regression_threshold": 0.05,
-    "endgame_val_sample_size": 10000
+    "endgame_val_sample_size": 10000,
+    "_comment_autostop": "POC auto-stop: pipeline stops itself when (a) candidate rejected N consecutive iters, (b) endgame acc drops >= regression_pct below running best, or (c) endgame acc never exceeds floor by iter floor_from_iter (0 disables)",
+    "stop_after_consecutive_rejections": 3,
+    "endgame_stop_regression_pct": 0.05,
+    "endgame_floor": 0.45,
+    "endgame_floor_from_iter": 2
   },
   "book_starts": {
     "enabled": false,

@@ -461,6 +461,7 @@ def apply_source_fraction_limits(rows, fraction_limits=None):
         }
 
     kept = list(rows)
+    total = len(rows)
     for source, limit in fraction_limits.items():
         if limit >= 1.0:
             continue
@@ -468,13 +469,9 @@ def apply_source_fraction_limits(rows, fraction_limits=None):
             kept = [row for row in kept if str(row[6]) != source]
             continue
 
-        while kept:
-            total = len(kept)
-            source_indices = [i for i, row in enumerate(kept) if str(row[6]) == source]
-            max_source_rows = int(limit * total)
-            if len(source_indices) <= max_source_rows:
-                break
-
+        source_indices = [i for i, row in enumerate(kept) if str(row[6]) == source]
+        max_source_rows = int(limit * total)
+        if len(source_indices) > max_source_rows:
             keep_set = set(random.sample(source_indices, max_source_rows))
             kept = [row for i, row in enumerate(kept) if str(row[6]) != source or i in keep_set]
 
