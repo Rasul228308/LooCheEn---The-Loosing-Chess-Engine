@@ -10,8 +10,8 @@
   "mcts": {
     "mode": "selfplay",
     "num_games": 200,
-    "_comment_reads": "POC speed: num_reads 75 (prior 400), inference_batch_size 128 (prior 64)",
-    "num_reads": 75,
+    "_comment_reads": "Experiment A: self-play generation reads 200 (prior 75) to produce deeper q-targets for the weak value head; inference_batch_size 128 (prior 64)",
+    "num_reads": 200,
     "game_move_limit": 80,
     "probability_of_subtree_reuse": 0.25,
     "inference_batch_size": 128,
@@ -252,5 +252,12 @@
     "cpu_max_usage_pct": 95,
     "consecutive_checks": 2,
     "cooldown_minutes": 5
+  },
+  "_comment_benchmark": "Per-iteration arena benchmark: after each training iteration, candidate vs previous-best (candidate-perspective score rate logged to poc_metrics.jsonl). Benchmark cost ~5-15 min/iter at reads 50 on 4 workers.",
+  "benchmark": {
+    "enabled": true,
+    "games": 60,
+    "reads": 50,
+    "max_fullmoves": 120
   }
 }

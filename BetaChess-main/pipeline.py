@@ -16,6 +16,7 @@ import numpy as np
 import torch
 import torch.multiprocessing as mp
 
+import benchmark
 import beta_chess
 import beta_chess._legacy as _bc
 from beta_chess import (
@@ -89,6 +90,10 @@ STOP_AFTER_CONSECUTIVE_REJECTIONS = 0
 ENDGAME_STOP_REGRESSION_PCT = 0.05
 ENDGAME_FLOOR = 0.0
 ENDGAME_FLOOR_FROM_ITER = 2
+BENCHMARK_ENABLED = False
+BENCHMARK_GAMES = 60
+BENCHMARK_READS = 50
+BENCHMARK_MAX_FULLMOVES = 120
 _POC_REJECTIONS = 0
 _POC_BEST_ENDGAME = None
 
@@ -101,6 +106,7 @@ def load_settings():
     global SPRT_ENABLED, SPRT_MIN_GAMES, SPRT_ALPHA, SPRT_BETA, SPRT_ELO1
     global ENDGAME_VALIDATION_ENABLED, SOLVED_VAL_DIR, ENDGAME_REGRESSION_THRESHOLD, ENDGAME_VAL_SAMPLE_SIZE
     global STOP_AFTER_CONSECUTIVE_REJECTIONS, ENDGAME_STOP_REGRESSION_PCT, ENDGAME_FLOOR, ENDGAME_FLOOR_FROM_ITER
+    global BENCHMARK_ENABLED, BENCHMARK_GAMES, BENCHMARK_READS, BENCHMARK_MAX_FULLMOVES
     global _settings_loaded
 
     if _settings_loaded:
@@ -112,11 +118,16 @@ def load_settings():
     cfg = load_config()
     g = cfg.general
     e = cfg.evaluation
+    b = cfg.benchmark
 
     NUM_PROCESSES_MCTS = int(g.num_processes)
     NUM_ITERATIONS = int(g.num_iterations)
     SKIP_MCTS_UNTIL = int(g.skip_mcts_until_iter)
     MAX_CURRENT_ITERATION_POSITIONS = int(cfg.training.max_current_iteration_positions)
+    BENCHMARK_ENABLED = bool(b.enabled)
+    BENCHMARK_GAMES = int(b.games)
+    BENCHMARK_READS = int(b.reads)
+    BENCHMARK_MAX_FULLMOVES = int(b.max_fullmoves)
     EVALUATION_ENABLED = bool(e.enabled)
     EVALUATION_NUM_GAMES = int(e.num_games)
     EVALUATION_NUM_READS = int(e.num_reads)
@@ -650,7 +661,7 @@ def _poc_stop_reason(iteration, promo, train_metrics):
     return None
 
 
-def _append_poc_metrics(iteration, promo, train_metrics, stop_reason):
+def _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench=None):
     row = {"iteration": iteration}
     for key in ("final_train_loss", "best_val_loss", "epochs", "overfit", "nan"):
         row[key] = train_metrics.get(key)
@@ -660,6 +671,10 @@ def _append_poc_metrics(iteration, promo, train_metrics, stop_reason):
         row["games"] = promo.get("games", 0)
         row["endgame_candidate_accuracy"] = promo.get("endgame_candidate_accuracy")
         row["endgame_baseline_accuracy"] = promo.get("endgame_baseline_accuracy")
+    if bench:
+        row["bench_score"] = bench.get("score_rate")
+        row["bench_games"] = bench.get("games")
+        row["bench_opponent"] = bench.get("b")
     row["consecutive_rejections"] = _POC_REJECTIONS
     row["stop_reason"] = stop_reason
     with open("poc_metrics.jsonl", "a", encoding="utf-8") as out:
@@ -1022,10 +1037,29 @@ Examples:
                     run_MCTS(iteration)
                 if not _NO_TRAIN:
                     promo, train_metrics = run_net_training(iteration)
+                    bench = None
+                    if BENCHMARK_ENABLED:
+                        print(f"[BENCH] candidate iter{iteration + 1} vs baseline iter{iteration} ({BENCHMARK_GAMES} games, {BENCHMARK_READS} reads)")
+                        try:
+                            bench = benchmark.quick_benchmark(
+                                checkpoint_path(iteration + 1),
+                                checkpoint_path(iteration),
+                                BENCHMARK_GAMES,
+                                BENCHMARK_READS,
+                                BENCHMARK_MAX_FULLMOVES,
+                            )
+                            print(
+                                f"[BENCH] iter{iteration + 1} vs iter{iteration}: "
+                                f"score={bench['score_rate']:.3f} ({bench['a_wins']}/{bench['draws']}/{bench['b_wins']})"
+                            )
+                        except Exception as exc:
+                            print(f"[BENCH] failed: {exc}")
+                            bench = None
                 else:
                     promo, train_metrics = None, {}
+                    bench = None
                 stop_reason = _poc_stop_reason(iteration, promo, train_metrics)
-                _append_poc_metrics(iteration, promo, train_metrics, stop_reason)
+                _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench)
                 if stop_reason is not None:
                     print(f"\n[POC] Stop condition hit: {stop_reason}")
                     save_checkpoint(iteration, status=stop_reason)

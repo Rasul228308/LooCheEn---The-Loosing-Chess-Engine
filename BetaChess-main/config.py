@@ -209,6 +209,14 @@ class WatchdogSettings:
 
 
 @dataclass
+class BenchmarkSettings:
+    enabled: bool = False
+    games: int = 60
+    reads: int = 50
+    max_fullmoves: int = 120
+
+
+@dataclass
 class Config:
     """Complete typed configuration loaded from settings.json."""
 
@@ -223,6 +231,7 @@ class Config:
     )
     diagnostics: DiagnosticsSettings = field(default_factory=DiagnosticsSettings)
     watchdog: WatchdogSettings = field(default_factory=WatchdogSettings)
+    benchmark: BenchmarkSettings = field(default_factory=BenchmarkSettings)
 
 
 # ---------------------------------------------------------------------------
@@ -273,6 +282,9 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
         ),
         diagnostics=DiagnosticsSettings(
             **_filter_for_dataclass(DiagnosticsSettings, raw.get("diagnostics", {}))
+        ),
+        benchmark=BenchmarkSettings(
+            **_filter_for_dataclass(BenchmarkSettings, raw.get("benchmark", {}))
         ),
         watchdog=WatchdogSettings(
             **_filter_for_dataclass(WatchdogSettings, raw.get("watchdog", {}))
