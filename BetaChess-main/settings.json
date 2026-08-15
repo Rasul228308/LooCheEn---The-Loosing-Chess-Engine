@@ -4,7 +4,8 @@
     "num_iterations": 60,
     "device": "auto",
     "profile_resources": false,
-    "skip_mcts_until_iter": 1
+    "_comment_mcts_start": "POC drain run: self-play from iteration 0 (prior: skip until iter 1)",
+    "skip_mcts_until_iter": 0
   },
   "mcts": {
     "mode": "selfplay",
@@ -45,8 +46,8 @@
     "batch_size": 256,
     "_comment_patience": "POC: patience 8 (prior 32) — tighter early stopping; num_epochs stays 256 as ceiling",
     "patience": 8,
-    "_comment_overfit_streak": "POC auto-stop: train() flags overfit when val loss rises for this many consecutive val checks while train loss keeps improving (0 = off)",
-    "overfit_val_rise_streak": 2,
+    "_comment_overfit_streak": "POC auto-stop OFF for drain run: overfit flag disabled (0 = off) so all 10 iterations complete",
+    "overfit_val_rise_streak": 0,
     "print_interval": 16,
     "checkpoint_interval_epochs": 8,
     "_comment_arch": "SMALL POC/MVP arch (~2.5M params): 8 blocks x 128 ch, SE 16, policy 32, FC 64. Prior MEDIUM defaults (~16M params) preserved below: num_residual_blocks=12, conv_channels=256, se_channels=64, policy_channels=64, value_fc_size=80, moves_left_fc_size=80",
@@ -107,7 +108,8 @@
     "curriculum_enabled": true,
     "_comment_lichess_floor": "POC human-only run: exhausted floor 0.5 (prior 0.02) so lichess is the primary source when self-play is disabled",
     "lichess_exhausted_floor": 0.5,
-    "max_lichess_shards_per_iter": 80,
+    "_comment_lichess_shards": "POC drain run: 85 shards/iter x 10 iters = 850 >= 835 pool, drains all lichess (prior: 80)",
+    "max_lichess_shards_per_iter": 85,
     "lichess_window_ram_aware": true,
     "_comment_curriculum": "4-phase curriculum: Phase 0 (0-9) lichess hoarding 70% -> Phase 1 (10-14) transition, SF jumps to 4000 -> Phase 2 (15-34) self-play dominant -> Phase 3 (35-60) pure self-play with expert drip",
     "curriculum_phases": [
@@ -204,7 +206,8 @@
     "sprt_alpha": 0.05,
     "sprt_beta": 0.05,
     "sprt_elo1": 15,
-    "endgame_validation_enabled": true,
+    "_comment_endgame": "OFF for POC: solved_val shards have all-zero values (no WDL labels), so endgame accuracy is meaningless and would false-trigger stops. Regenerate with labeled data before re-enabling.",
+    "endgame_validation_enabled": false,
     "solved_val_dir": "datasets/solved_val",
     "endgame_regression_threshold": 0.05,
     "endgame_val_sample_size": 10000,
@@ -237,6 +240,8 @@
     "crash_checkpoint_interval_epochs": 4,
     "verbose_data_loading": false,
     "validate_shard_integrity": true,
+    "_comment_activations": "log_activations: sample per-layer activation stats (dead %, participation ratio) + weight/grad histograms to TensorBoard and runs/iter_N/activations.jsonl every val-check epoch (default off; ~1 extra batch fwd per 4 epochs)",
+    "log_activations": false,
     "max_data_loading_retries": 3
   },
   "watchdog": {

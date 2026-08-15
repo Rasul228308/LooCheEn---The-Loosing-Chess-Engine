@@ -130,7 +130,7 @@ def _save_crash_checkpoint(
         state["val_value_losses"] = [float(x) for x in val_value_losses]
         state["val_moves_left_losses"] = [float(x) for x in val_moves_left_losses]
     torch.save(state, path)
-    print(f"[Crash] Checkpoint saved at epoch {epoch} → {path}")
+    print(f"[Crash] Checkpoint saved at epoch {epoch} -> {path}")
 
 
 def _load_crash_checkpoint(net, optimizer, scheduler, scaler, iteration):

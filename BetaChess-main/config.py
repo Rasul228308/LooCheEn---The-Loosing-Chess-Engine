@@ -194,6 +194,7 @@ class DiagnosticsSettings:
     crash_checkpoint_interval_epochs: int = 4
     verbose_data_loading: bool = False
     validate_shard_integrity: bool = True
+    log_activations: bool = False
     max_data_loading_retries: int = 3
 
 

@@ -105,6 +105,7 @@ WATCHDOG_RAM_MAX_MB = 0
 WATCHDOG_CPU_MAX_USAGE = 95
 WATCHDOG_CONSECUTIVE_CHECKS = 2
 OVF_STREAK = 0
+LOG_ACTIVATIONS = False
 
 _settings_loaded = False
 
@@ -126,6 +127,7 @@ def load_settings():
     global WATCHDOG_ENABLED, WATCHDOG_GPU_MAX_TEMP, WATCHDOG_RAM_MAX_MB
     global WATCHDOG_CPU_MAX_USAGE, WATCHDOG_CONSECUTIVE_CHECKS
     global OVF_STREAK
+    global LOG_ACTIVATIONS
     global _settings_loaded
 
     if _settings_loaded:
@@ -139,11 +141,13 @@ def load_settings():
     d = cfg.data
     g = cfg.general
     wd = cfg.watchdog
+    dg = cfg.diagnostics
 
     DEVICE_SETTING = str(g.device)
     global _DEVICE
     _DEVICE = get_best_available_device(DEVICE_SETTING)
     PROFILE_RESOURCES = bool(g.profile_resources)
+    LOG_ACTIVATIONS = bool(dg.log_activations)
     INPUT_CHANNELS = int(t.input_channels)
     NUM_RESIDUAL_BLOCKS = int(t.num_residual_blocks)
     BATCH_SIZE = int(t.batch_size)
@@ -587,6 +591,7 @@ def train(net, dataset, iteration=0, cfg=None):
         _global_step = 0
 
         _val_curve = []  # (train_loss, val_loss) at val-check epochs, for overfit detection
+        state = None  # last training batch, reused by the activation sampler
 
         for epoch in range(start_epoch, NUM_EPOCHS):
             net.train()
@@ -785,6 +790,8 @@ def train(net, dataset, iteration=0, cfg=None):
 
             val_did_run = epoch % 4 == 3 or epoch == NUM_EPOCHS - 1
             if val_did_run:
+                if LOG_ACTIVATIONS:
+                    _sample_activations(net, state, iteration, epoch + 1, _global_step, writer)
                 if OVF_STREAK > 0:
                     _val_curve.append((avg_train_loss, avg_val_loss))
                 ema_val = (
@@ -1221,6 +1228,28 @@ def _ema_smooth(data, alpha=0.9):
         s = alpha * s + (1.0 - alpha) * x
         smoothed.append(s)
     return smoothed
+
+
+def _sample_activations(net, state, iteration, epoch, step, writer):
+    """Sample per-layer activation stats on the last training batch and log them.
+
+    Writes runs/iter_N/activations.jsonl plus TensorBoard dead% / participation
+    ratio scalars. Non-fatal: any failure is logged and skipped.
+    """
+    from beta_chess import diagnostics as _diag
+
+    if state is None:
+        return
+    act_log = f"runs/iter_{iteration}/activations.jsonl"
+    try:
+        stats = _diag.sample_layer_stats(net, state, DEVICE)
+        _diag.write_activation_jsonl(act_log, iteration, epoch, step, stats)
+        if writer is not None:
+            for name, st in stats.items():
+                writer.add_scalar(f"Act/dead_pct/{name}", st["dead_pct"], step)
+                writer.add_scalar(f"Act/participation/{name}", st["participation_ratio"], step)
+    except Exception as exc:
+        print(f"[DIAG] activation sampling failed at epoch {epoch}: {exc}")
 
 
 # --- inlined from diagnostics.py ---

@@ -167,6 +167,53 @@ class EvaluationTests(unittest.TestCase):
             )
         )
 
+    def test_endgame_wdl_class_mapping_matches_value_head(self):
+        import pipeline
+
+        from beta_chess.loss import scalar_value_to_wdl
+
+        values = np.array([-1.0, 0.0, 1.0])
+        true_classes = pipeline._wdl_true_classes(values)
+        np.testing.assert_array_equal(true_classes, np.array([2, 1, 0]))
+
+        t = torch.tensor([-1.0, 0.0, 1.0])
+        model_classes = torch.argmax(scalar_value_to_wdl(t), dim=1).numpy()
+        np.testing.assert_array_equal(true_classes, model_classes)
+
+    def test_loss_handles_mixed_moves_left_batch(self):
+        from beta_chess.loss import ChessLoss
+
+        criterion = ChessLoss()
+        batch = 8
+        value_target = torch.tensor([1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, -1.0])
+        value_pred = torch.rand(batch, 3).softmax(1)
+        policy_target = torch.zeros(batch, 4672)
+        policy_target[:, 0] = 1.0
+        policy_pred = torch.rand(batch, 4672).softmax(1)
+        moves_left_pred = torch.rand(batch, 1).sigmoid()
+
+        mixed = torch.full((batch,), float("nan"))
+        mixed[:3] = torch.tensor([0.5, 0.4, 0.3])
+        loss, *_ = criterion(
+            value_target, value_pred, policy_target, policy_pred,
+            target_moves_left=mixed, moves_left_pred=moves_left_pred, return_parts=True,
+        )
+        self.assertTrue(torch.isfinite(loss))
+
+        all_valid = torch.full((batch,), 0.5)
+        loss, *_ = criterion(
+            value_target, value_pred, policy_target, policy_pred,
+            target_moves_left=all_valid, moves_left_pred=moves_left_pred, return_parts=True,
+        )
+        self.assertTrue(torch.isfinite(loss))
+
+        all_invalid = torch.full((batch,), float("nan"))
+        loss, *_ = criterion(
+            value_target, value_pred, policy_target, policy_pred,
+            target_moves_left=all_invalid, moves_left_pred=moves_left_pred, return_parts=True,
+        )
+        self.assertTrue(torch.isfinite(loss))
+
 
 class TrainingDataTests(unittest.TestCase):
     def test_dict_row_can_use_move_index_and_source_weights(self):

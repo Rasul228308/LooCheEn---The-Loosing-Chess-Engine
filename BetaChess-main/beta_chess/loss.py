@@ -73,6 +73,7 @@ class ChessLoss(nn.Module):
         policy_component = POLICY_LOSS_WEIGHT * policy_weight * policy_error
         value_component = VALUE_LOSS_WEIGHT * value_weight * value_error
 
+        moves_left_component = torch.zeros_like(policy_error)
         if target_moves_left is not None and moves_left_pred is not None:
             valid = ~torch.isnan(target_moves_left)
             if valid.any():
@@ -81,15 +82,12 @@ class ChessLoss(nn.Module):
                     target_moves_left.view(-1)[valid],
                     reduction="none",
                 )
-                if moves_left_weight is None:
-                    moves_left_weight = torch.ones_like(ml_error)
-                else:
-                    moves_left_weight = moves_left_weight.float().view(-1)[valid]
-                moves_left_component = MOVES_LEFT_LOSS_WEIGHT * moves_left_weight * ml_error
-            else:
-                moves_left_component = torch.zeros(1, device=value_pred.device)
-        else:
-            moves_left_component = torch.zeros(1, device=value_pred.device)
+                w = (
+                    moves_left_weight.float().view(-1)
+                    if moves_left_weight is not None
+                    else torch.ones_like(policy_error)
+                )
+                moves_left_component[valid] = MOVES_LEFT_LOSS_WEIGHT * w[valid] * ml_error
 
         total_error = (policy_component + value_component + moves_left_component).mean()
         if return_parts:

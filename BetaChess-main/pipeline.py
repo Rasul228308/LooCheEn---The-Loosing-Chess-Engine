@@ -426,11 +426,16 @@ def evaluate_endgame_accuracy(model_path, solved_val_dir, sample_size):
 
             _, value_out, _ = net(states)
             pred_classes = torch.argmax(value_out, dim=1).cpu().numpy()
-            true_classes = np.where(values_true > 0.5, 2, np.where(values_true < -0.5, 0, 1))
+            true_classes = _wdl_true_classes(values_true)
             correct += (pred_classes == true_classes).sum()
 
     accuracy = correct / len(sampled_rows)
     return accuracy, len(sampled_rows)
+
+
+def _wdl_true_classes(values):
+    # Class encoding matches the value head: 0=win, 1=draw, 2=loss.
+    return np.where(values > 0.5, 0, np.where(values < -0.5, 2, 1))
 
 
 def run_net_training(iteration, cfg=None):

@@ -489,8 +489,9 @@ def load_some_previous_games(iteration):
         print("loaded 0 files")
         return np.array([], dtype=object)
 
-    d = _get_data_defaults()
-    _max_replay = d.max_replay_positions
+    from config import load_config
+
+    _max_replay = load_config().training.max_replay_positions
 
     loaded_rows = []
     total_loaded_files = 0
