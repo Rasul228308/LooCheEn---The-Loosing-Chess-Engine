@@ -4,17 +4,7 @@ All public API names are explicitly re-exported below. No namespace-copy
 or __getattr__ fallback: importing beta_chess has no hidden side effects.
 """
 
-# --- Trainer / device (from _legacy, to be renamed trainer.py in D2.5) ---
-from beta_chess._legacy import (  # noqa: F401
-    DEVICE,
-    compile_model,
-    create_beta_net,
-    get_best_available_device,
-    get_device,
-    set_device,
-    train,
-)
-
+# --- Trainer / device ---
 # === Checkpoint I/O ===
 from beta_chess.checkpoint import (  # noqa: F401
     get_model_config,
@@ -63,4 +53,13 @@ from beta_chess.model import (  # noqa: F401
     OutBlock,
     ResBlock,
     SqueezeExcitation,
+)
+from beta_chess.trainer import (  # noqa: F401
+    DEVICE,
+    compile_model,
+    create_beta_net,
+    get_best_available_device,
+    get_device,
+    set_device,
+    train,
 )

@@ -1,3 +1,8 @@
+"""BetaChess trainer — training loop, device management, diagnostics helpers.
+
+Config comes from config.load_config(); no module-level config globals.
+"""
+
 #!/usr/bin/env python
 
 import gc
