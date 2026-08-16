@@ -37,13 +37,11 @@ SELF_PLAY_TEMPERATURE = 1.0
 TEMPERATURE_MOVES = 12
 VIRTUAL_LOSS = 1.0
 EVAL_TEMPERATURE = 0.0
-INFERENCE_BACKEND = "pytorch"
 
 SP_VALUE_WEIGHT_INITIAL = 0.30
 SP_VALUE_WEIGHT_RAMP = 0.02
 SP_VALUE_WEIGHT_MAX = 1.00
 
-ONNX_SESSION = None
 _eval_cache = None
 
 PROFILE_RESOURCES = False
@@ -56,9 +54,9 @@ def load_settings():
     global BATCH_SIZE_INFERENCE, ENABLE_INFERENCE_BATCHING, C_PUCT, FPU_REDUCTION
     global DIRICHLET_ALPHA, DIRICHLET_EPSILON, DIRICHLET_ALPHA_DECAY, SELF_PLAY_TEMPERATURE
     global TEMPERATURE_MOVES, ADD_ROOT_NOISE, SEARCH_MODE
-    global VIRTUAL_LOSS, EVAL_TEMPERATURE, INFERENCE_BACKEND
+    global VIRTUAL_LOSS, EVAL_TEMPERATURE
     global SP_VALUE_WEIGHT_INITIAL, SP_VALUE_WEIGHT_RAMP, SP_VALUE_WEIGHT_MAX
-    global ONNX_SESSION, PROFILE_RESOURCES, _settings_loaded
+    global PROFILE_RESOURCES, _settings_loaded
 
     if _settings_loaded:
         return
@@ -88,7 +86,6 @@ def load_settings():
     TEMPERATURE_MOVES = int(s.temperature_moves)
     VIRTUAL_LOSS = float(s.virtual_loss)
     EVAL_TEMPERATURE = float(s.eval_temperature)
-    INFERENCE_BACKEND = str(s.inference_backend)
     SP_VALUE_WEIGHT_INITIAL = float(s.selfplay_value_weight_initial)
     SP_VALUE_WEIGHT_RAMP = float(s.selfplay_value_weight_ramp_per_iter)
     SP_VALUE_WEIGHT_MAX = float(s.selfplay_value_weight_max)
@@ -109,12 +106,6 @@ def load_settings():
     print(f"BATCH_SIZE_INFERENCE: {BATCH_SIZE_INFERENCE}")
     print(f"VIRTUAL_LOSS: {VIRTUAL_LOSS}")
     print(f"EVAL_TEMPERATURE: {EVAL_TEMPERATURE}")
-    print(f"INFERENCE_BACKEND: {INFERENCE_BACKEND}")
-
-    global ONNX_SESSION
-    if INFERENCE_BACKEND == "onnx":
-        print("ONNX backend not available — onnx_export moved to _project_support/extensions/tools/")
-        ONNX_SESSION = None
 
 
 DEVICE = get_device()
@@ -508,17 +499,12 @@ def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, tt=None, profiler=Non
             mem_before = torch.cuda.memory_allocated()
 
         with profile_section(profiler, "network_inference"):
-            if INFERENCE_BACKEND == "onnx" and ONNX_SESSION is not None:
-                policy_np, value_np, _ = ONNX_SESSION.run(None, {"input": batch_np})
-                child_priors_batch = policy_np
-                q_batch = network_value_to_q(np.asarray(value_np)).reshape(-1)
-            else:
-                with torch.inference_mode():
-                    outputs = net(batch_tensor)
-                    child_priors_batch, value_batch = outputs[0], outputs[1]
-                with profile_section(profiler, "network_output_to_numpy"):
-                    child_priors_batch = child_priors_batch.detach().cpu().numpy()
-                    q_batch = network_value_to_q(value_batch).detach().cpu().numpy().reshape(-1)
+            with torch.inference_mode():
+                outputs = net(batch_tensor)
+                child_priors_batch, value_batch = outputs[0], outputs[1]
+            with profile_section(profiler, "network_output_to_numpy"):
+                child_priors_batch = child_priors_batch.detach().cpu().numpy()
+                q_batch = network_value_to_q(value_batch).detach().cpu().numpy().reshape(-1)
 
         for idx, leaf_node in enumerate(need_inference):
             q_val = float(q_batch[idx])

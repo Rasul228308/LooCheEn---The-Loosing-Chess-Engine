@@ -29,9 +29,7 @@
     "self_play_temperature": 1.0,
     "temperature_moves": 12,
     "virtual_loss": 1.0,
-    "eval_temperature": 0.0,
-    "inference_backend": "pytorch",
-    "onnx_path": "model_data/chessnet.onnx"
+    "eval_temperature": 0.0
   },
   "training": {
     "input_channels": 16,
@@ -123,8 +121,16 @@
         "max_book": 0.0,
         "max_solved": 0.0,
         "source_weights": {
-          "selfplay": [0.2, 0.2, 1.0],
-          "lichess": [1.0, 1.0, 0.0]
+          "selfplay": [
+            0.2,
+            0.2,
+            1.0
+          ],
+          "lichess": [
+            1.0,
+            1.0,
+            0.0
+          ]
         },
         "batch_quotas": {
           "selfplay": 0.1,
@@ -142,8 +148,16 @@
         "max_book": 0.0,
         "max_solved": 0.0,
         "source_weights": {
-          "selfplay": [0.5, 0.5, 1.0],
-          "lichess": [0.5, 0.5, 0.0]
+          "selfplay": [
+            0.5,
+            0.5,
+            1.0
+          ],
+          "lichess": [
+            0.5,
+            0.5,
+            0.0
+          ]
         },
         "batch_quotas": {
           "selfplay": 0.25,
@@ -161,8 +175,16 @@
         "max_book": 0.0,
         "max_solved": 0.0,
         "source_weights": {
-          "selfplay": [1.0, 1.0, 1.0],
-          "lichess": [0.3, 0.3, 0.0]
+          "selfplay": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "lichess": [
+            0.3,
+            0.3,
+            0.0
+          ]
         },
         "batch_quotas": {
           "selfplay": 0.5,
@@ -180,8 +202,16 @@
         "max_book": 0.0,
         "max_solved": 0.0,
         "source_weights": {
-          "selfplay": [1.0, 1.0, 1.0],
-          "lichess": [0.15, 0.15, 0.0]
+          "selfplay": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "lichess": [
+            0.15,
+            0.15,
+            0.0
+          ]
         },
         "batch_quotas": {
           "selfplay": 0.7,
@@ -199,7 +229,6 @@
     "max_fullmoves": 120,
     "promotion_score": 0.55,
     "promotion_log": "promotion_history.jsonl",
-    "save_pgns": true,
     "pgn_dir": "eval_pgns",
     "use_sprt": false,
     "sprt_min_games": 50,
@@ -221,28 +250,19 @@
     "enabled": false,
     "start_probability": 0.25,
     "decay_per_iteration": 0.9,
-    "max_plies": 8,
     "data_dir": "datasets/book_starts"
   },
   "legacy_generation": {
     "checkpoint_path": "model_data/current_net_trained8_iter3.pth.tar",
     "output_dir": "datasets/legacy_selfplay",
     "num_iterations": 1,
-    "games_per_worker": 64,
     "num_workers": 4,
     "num_reads": 256
   },
   "diagnostics": {
-    "_comment": "Diagnostic and debugging flags — these do NOT affect training results, only logging granularity",
-    "log_memory_every_iteration": true,
-    "log_timing_every_iteration": true,
-    "save_crash_checkpoints": true,
-    "crash_checkpoint_interval_epochs": 4,
-    "verbose_data_loading": false,
-    "validate_shard_integrity": true,
+    "_comment": "Diagnostic and debugging flags - these do NOT affect training results, only logging granularity",
     "_comment_activations": "log_activations: sample per-layer activation stats (dead %, participation ratio) + weight/grad histograms to TensorBoard and runs/iter_N/activations.jsonl every val-check epoch (default off; ~1 extra batch fwd per 4 epochs)",
-    "log_activations": false,
-    "max_data_loading_retries": 3
+    "log_activations": false
   },
   "watchdog": {
     "_comment": "Resource guard — pauses training gracefully if hardware limits are breached",

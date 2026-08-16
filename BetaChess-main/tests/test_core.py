@@ -169,7 +169,6 @@ class EvaluationTests(unittest.TestCase):
 
     def test_endgame_wdl_class_mapping_matches_value_head(self):
         import pipeline
-
         from beta_chess.loss import scalar_value_to_wdl
 
         values = np.array([-1.0, 0.0, 1.0])
@@ -195,22 +194,37 @@ class EvaluationTests(unittest.TestCase):
         mixed = torch.full((batch,), float("nan"))
         mixed[:3] = torch.tensor([0.5, 0.4, 0.3])
         loss, *_ = criterion(
-            value_target, value_pred, policy_target, policy_pred,
-            target_moves_left=mixed, moves_left_pred=moves_left_pred, return_parts=True,
+            value_target,
+            value_pred,
+            policy_target,
+            policy_pred,
+            target_moves_left=mixed,
+            moves_left_pred=moves_left_pred,
+            return_parts=True,
         )
         self.assertTrue(torch.isfinite(loss))
 
         all_valid = torch.full((batch,), 0.5)
         loss, *_ = criterion(
-            value_target, value_pred, policy_target, policy_pred,
-            target_moves_left=all_valid, moves_left_pred=moves_left_pred, return_parts=True,
+            value_target,
+            value_pred,
+            policy_target,
+            policy_pred,
+            target_moves_left=all_valid,
+            moves_left_pred=moves_left_pred,
+            return_parts=True,
         )
         self.assertTrue(torch.isfinite(loss))
 
         all_invalid = torch.full((batch,), float("nan"))
         loss, *_ = criterion(
-            value_target, value_pred, policy_target, policy_pred,
-            target_moves_left=all_invalid, moves_left_pred=moves_left_pred, return_parts=True,
+            value_target,
+            value_pred,
+            policy_target,
+            policy_pred,
+            target_moves_left=all_invalid,
+            moves_left_pred=moves_left_pred,
+            return_parts=True,
         )
         self.assertTrue(torch.isfinite(loss))
 

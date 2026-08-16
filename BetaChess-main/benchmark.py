@@ -53,7 +53,7 @@ def load_side(desc):
     if desc == RANDOM:
         return RANDOM
     if desc.startswith("zeroed:"):
-        return _ZeroValueNet(load_net_from_checkpoint(desc[len("zeroed:"):]))
+        return _ZeroValueNet(load_net_from_checkpoint(desc[len("zeroed:") :]))
     return load_net_from_checkpoint(desc)
 
 

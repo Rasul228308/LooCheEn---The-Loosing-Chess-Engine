@@ -134,8 +134,14 @@ def main():
         entropy = -(policy * (policy + 1e-8).log()).sum(dim=1).cpu().numpy()
 
         per_ckpt[name] = {
-            "acts": acts, "stats": stats, "grads": grads, "weight_norms": wns,
-            "dead_filters": df, "q_pred": q_pred, "top1": top1, "entropy": entropy,
+            "acts": acts,
+            "stats": stats,
+            "grads": grads,
+            "weight_norms": wns,
+            "dead_filters": df,
+            "q_pred": q_pred,
+            "top1": top1,
+            "entropy": entropy,
         }
 
     first_name = os.path.splitext(os.path.basename(args.ckpts[0]))[0]

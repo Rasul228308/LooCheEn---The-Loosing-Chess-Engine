@@ -57,8 +57,6 @@ class MCTSSettings:
     temperature_moves: int = 12
     virtual_loss: float = 1.0
     eval_temperature: float = 0.0
-    inference_backend: str = "pytorch"
-    onnx_path: str = "model_data/chessnet.onnx"
 
 
 @dataclass
@@ -127,17 +125,13 @@ class DataSettings:
     max_opening_book_fraction: float = 0.05
     augment_symmetry: bool = True
     per_batch_source_quotas: bool = True
-    source_batch_quotas: dict[str, float] = field(
-        default_factory=lambda: {"selfplay": 0.15, "lichess": 0.35}
-    )
+    source_batch_quotas: dict[str, float] = field(default_factory=lambda: {"selfplay": 0.15, "lichess": 0.35})
     curriculum_enabled: bool = True
     lichess_exhausted_floor: float = 0.02
     max_lichess_shards_per_iter: int = 80
     lichess_window_ram_aware: bool = True
     curriculum_phases: list[dict[str, Any]] = field(default_factory=list)
-    _phase_source_weights: dict[str, tuple[float, float, float]] = field(
-        default_factory=dict
-    )
+    _phase_source_weights: dict[str, tuple[float, float, float]] = field(default_factory=dict)
     _phase_batch_quotas: dict[str, float] = field(default_factory=dict)
     _phase_lichess_shards: int | None = None
 
@@ -150,7 +144,6 @@ class EvaluationSettings:
     max_fullmoves: int = 120
     promotion_score: float = 0.55
     promotion_log: str = "promotion_history.jsonl"
-    save_pgns: bool = True
     pgn_dir: str = "eval_pgns"
     use_sprt: bool = True
     sprt_min_games: int = 50
@@ -172,7 +165,6 @@ class BookStartsSettings:
     enabled: bool = False
     start_probability: float = 0.25
     decay_per_iteration: float = 0.9
-    max_plies: int = 8
     data_dir: str = "datasets/book_starts"
 
 
@@ -181,21 +173,13 @@ class LegacyGenerationSettings:
     checkpoint_path: str = "model_data/current_net_trained8_iter3.pth.tar"
     output_dir: str = "datasets/legacy_selfplay"
     num_iterations: int = 1
-    games_per_worker: int = 64
     num_workers: int = 4
     num_reads: int = 256
 
 
 @dataclass
 class DiagnosticsSettings:
-    log_memory_every_iteration: bool = True
-    log_timing_every_iteration: bool = True
-    save_crash_checkpoints: bool = True
-    crash_checkpoint_interval_epochs: int = 4
-    verbose_data_loading: bool = False
-    validate_shard_integrity: bool = True
     log_activations: bool = False
-    max_data_loading_retries: int = 3
 
 
 @dataclass
@@ -218,6 +202,24 @@ class BenchmarkSettings:
 
 
 @dataclass
+class RuntimeOverrides:
+    """Mutable CLI overrides applied after settings.json is loaded.
+
+    Pipeline CLI flags write here instead of mutating module globals
+    (D2 cleanup). Readers resolve ``override if override is not None else setting``.
+    """
+
+    force_num_workers: int | None = None
+    max_train_positions: int | None = None
+    max_train_positions_auto: bool | None = None
+    profile_resources: bool | None = None
+    augment_symmetry: bool | None = None
+    device: str | None = None
+    source_batch_quotas: dict[str, float] | None = None
+    max_lichess_shards_per_iter: int | None = None
+
+
+@dataclass
 class Config:
     """Complete typed configuration loaded from settings.json."""
 
@@ -227,12 +229,11 @@ class Config:
     data: DataSettings = field(default_factory=DataSettings)
     evaluation: EvaluationSettings = field(default_factory=EvaluationSettings)
     book_starts: BookStartsSettings = field(default_factory=BookStartsSettings)
-    legacy_generation: LegacyGenerationSettings = field(
-        default_factory=LegacyGenerationSettings
-    )
+    legacy_generation: LegacyGenerationSettings = field(default_factory=LegacyGenerationSettings)
     diagnostics: DiagnosticsSettings = field(default_factory=DiagnosticsSettings)
     watchdog: WatchdogSettings = field(default_factory=WatchdogSettings)
     benchmark: BenchmarkSettings = field(default_factory=BenchmarkSettings)
+    runtime: RuntimeOverrides = field(default_factory=RuntimeOverrides)
 
 
 # ---------------------------------------------------------------------------
@@ -262,33 +263,17 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
         raw = json.load(f)
 
     _config = Config(
-        general=GeneralSettings(
-            **_filter_for_dataclass(GeneralSettings, raw.get("general", {}))
-        ),
+        general=GeneralSettings(**_filter_for_dataclass(GeneralSettings, raw.get("general", {}))),
         mcts=MCTSSettings(**_filter_for_dataclass(MCTSSettings, raw.get("mcts", {}))),
-        training=TrainingSettings(
-            **_filter_for_dataclass(TrainingSettings, raw.get("training", {}))
-        ),
+        training=TrainingSettings(**_filter_for_dataclass(TrainingSettings, raw.get("training", {}))),
         data=DataSettings(**_filter_for_dataclass(DataSettings, raw.get("data", {}))),
-        evaluation=EvaluationSettings(
-            **_filter_for_dataclass(EvaluationSettings, raw.get("evaluation", {}))
-        ),
-        book_starts=BookStartsSettings(
-            **_filter_for_dataclass(BookStartsSettings, raw.get("book_starts", {}))
-        ),
+        evaluation=EvaluationSettings(**_filter_for_dataclass(EvaluationSettings, raw.get("evaluation", {}))),
+        book_starts=BookStartsSettings(**_filter_for_dataclass(BookStartsSettings, raw.get("book_starts", {}))),
         legacy_generation=LegacyGenerationSettings(
-            **_filter_for_dataclass(
-                LegacyGenerationSettings, raw.get("legacy_generation", {})
-            )
+            **_filter_for_dataclass(LegacyGenerationSettings, raw.get("legacy_generation", {}))
         ),
-        diagnostics=DiagnosticsSettings(
-            **_filter_for_dataclass(DiagnosticsSettings, raw.get("diagnostics", {}))
-        ),
-        benchmark=BenchmarkSettings(
-            **_filter_for_dataclass(BenchmarkSettings, raw.get("benchmark", {}))
-        ),
-        watchdog=WatchdogSettings(
-            **_filter_for_dataclass(WatchdogSettings, raw.get("watchdog", {}))
-        ),
+        diagnostics=DiagnosticsSettings(**_filter_for_dataclass(DiagnosticsSettings, raw.get("diagnostics", {}))),
+        benchmark=BenchmarkSettings(**_filter_for_dataclass(BenchmarkSettings, raw.get("benchmark", {}))),
+        watchdog=WatchdogSettings(**_filter_for_dataclass(WatchdogSettings, raw.get("watchdog", {}))),
     )
     return _config

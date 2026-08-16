@@ -115,7 +115,13 @@ def load_settings():
     global LEARNING_RATE, LR_STEP_SIZE, LR_GAMMA, NUM_EPOCHS, CONV_CHANNELS
     global SE_CHANNELS, POLICY_CHANNELS, VALUE_FC_SIZE, POLICY_LOSS_WEIGHT
     global VALUE_LOSS_WEIGHT, Q_LOSS_WEIGHT, MAX_REPLAY_POSITIONS, MAX_TRAIN_POSITIONS
-    global MAX_EXTERNAL_POSITIONS, HUMAN_DATA_DIR, BOOK_DATA_DIR, SOLVED_DATA_DIR, LEGACY_DATA_DIR, OPENING_BOOK_DATA_DIR
+    global \
+        MAX_EXTERNAL_POSITIONS, \
+        HUMAN_DATA_DIR, \
+        BOOK_DATA_DIR, \
+        SOLVED_DATA_DIR, \
+        LEGACY_DATA_DIR, \
+        OPENING_BOOK_DATA_DIR
     global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS, AUGMENT_SYMMETRY
     global CURRICULUM_ENABLED, CURRICULUM_PHASES, CHECKPOINT_INTERVAL_EPOCHS
     global WEIGHT_DECAY, WARMUP_EPOCHS, GRAD_CLIP_NORM, MOVES_LEFT_LOSS_WEIGHT, MOVES_LEFT_FC_SIZE, LR_SCHEDULER
@@ -275,10 +281,7 @@ def load_settings():
     print(f"MAX_REPLAY_POSITIONS: {MAX_REPLAY_POSITIONS}")
     print(f"MAX_TRAIN_POSITIONS: {MAX_TRAIN_POSITIONS}")
     print(f"MAX_EXTERNAL_POSITIONS: {MAX_EXTERNAL_POSITIONS}")
-    print(
-        f"EXTERNAL_DATA_DIRS: lichess={HUMAN_DATA_DIR}, "
-        f"book={BOOK_DATA_DIR}, solved={SOLVED_DATA_DIR}"
-    )
+    print(f"EXTERNAL_DATA_DIRS: lichess={HUMAN_DATA_DIR}, book={BOOK_DATA_DIR}, solved={SOLVED_DATA_DIR}")
     print(f"SOURCE_FRACTION_LIMITS: {SOURCE_FRACTION_LIMITS}")
     print(f"SOURCE_WEIGHTS: {SOURCE_WEIGHTS}")
     if WATCHDOG_ENABLED:
@@ -289,9 +292,7 @@ def load_settings():
             limits.append(f"RAM>{WATCHDOG_RAM_MAX_MB}MB")
     if WATCHDOG_CPU_MAX_USAGE < 100:
         limits.append(f"CPU>{WATCHDOG_CPU_MAX_USAGE}%")
-    print(
-        f"WATCHDOG: {' '.join(limits)} after {WATCHDOG_CONSECUTIVE_CHECKS} consecutive checks"
-    )
+    print(f"WATCHDOG: {' '.join(limits)} after {WATCHDOG_CONSECUTIVE_CHECKS} consecutive checks")
 
 
 _DEVICE = None
@@ -305,9 +306,7 @@ def get_best_available_device(device_setting="auto"):
             print("CUDA requested but not available; falling back to CPU")
             return torch.device("cpu")
         if requested.type == "cuda":
-            vram = torch.cuda.get_device_properties(
-                requested.index or 0
-            ).total_memory / (1024**3)
+            vram = torch.cuda.get_device_properties(requested.index or 0).total_memory / (1024**3)
             print(f"Using {requested} ({vram:.1f}GB VRAM)")
         return requested
     if torch.cuda.is_available():
@@ -340,11 +339,18 @@ def train(net, dataset, iteration=0, cfg=None):
 
         cfg = load_config()
 
+    t = cfg.training
+    d = cfg.data
+    dg = cfg.diagnostics
+
+    # [D2.3] Remaining globals: CLI-overridable (PROFILE_RESOURCES, AUGMENT_SYMMETRY,
+    # _FORCE_NUM_WORKERS, SOURCE_BATCH_QUOTAS, MAX_TRAIN_POSITIONS*) or self-mutating
+    # (MAX_*_POSITIONS via detect_optimal_dataset_sizes, DEVICE via --device, CHECKPOINT_PREFIX).
+    # These migrate to cfg.runtime in D2.3.
+
     global MAX_TRAIN_POSITIONS, MAX_REPLAY_POSITIONS, MAX_EXTERNAL_POSITIONS
     if MAX_TRAIN_POSITIONS_AUTO:
-        MAX_TRAIN_POSITIONS, MAX_REPLAY_POSITIONS, MAX_EXTERNAL_POSITIONS = (
-            detect_optimal_dataset_sizes()
-        )
+        MAX_TRAIN_POSITIONS, MAX_REPLAY_POSITIONS, MAX_EXTERNAL_POSITIONS = detect_optimal_dataset_sizes()
 
     rows = _cap_rows(_coerce_dataset_rows(dataset), MAX_TRAIN_POSITIONS)
     _t0 = time.time()
@@ -352,9 +358,7 @@ def train(net, dataset, iteration=0, cfg=None):
     if len(previous_games) > 0:
         rows.extend(previous_games.tolist())
         rows = _cap_rows(rows, MAX_TRAIN_POSITIONS)
-    print(
-        f"[TIMING] load_some_previous_games = {time.time() - _t0:.1f}s, {len(previous_games)} rows"
-    )
+    print(f"[TIMING] load_some_previous_games = {time.time() - _t0:.1f}s, {len(previous_games)} rows")
 
     _t0 = time.time()
     external_rows, lichess_exhausted = load_external_training_rows()
@@ -365,7 +369,7 @@ def train(net, dataset, iteration=0, cfg=None):
         rows = _cap_rows(rows, MAX_TRAIN_POSITIONS)
     if lichess_exhausted:
         print(
-            f"[Data] iteration {iteration}: all lichess shards consumed, cycling with floor={LICHESS_EXHAUSTED_FLOOR}"
+            f"[Data] iteration {iteration}: all lichess shards consumed, cycling with floor={d.lichess_exhausted_floor}"
         )
     print(
         f"[TIMING] load_external_training_rows = {time.time() - _t0:.1f}s, {len(external_rows) if external_rows else 0} rows"
@@ -382,9 +386,7 @@ def train(net, dataset, iteration=0, cfg=None):
             seen.add(key)
             deduped.append(row)
     if len(deduped) < len(rows):
-        print(
-            f"Deduplication: {len(rows)} -> {len(deduped)} ({len(rows) - len(deduped)} duplicates removed)"
-        )
+        print(f"Deduplication: {len(rows)} -> {len(deduped)} ({len(rows) - len(deduped)} duplicates removed)")
         rows = deduped
 
     _log_memory_light("Post-dedup (before array conversion)")
@@ -402,9 +404,7 @@ def train(net, dataset, iteration=0, cfg=None):
     dataset = np.array(rows, dtype=object)
     _log_memory_light(f"After np.array(dtype=object): {len(dataset)} rows")
     est_bytes = _estimate_dataset_memory(rows)
-    print(
-        f"[Data] Estimated dataset memory: {est_bytes / 1024**2:.0f}MB ({len(dataset)} rows)"
-    )
+    print(f"[Data] Estimated dataset memory: {est_bytes / 1024**2:.0f}MB ({len(dataset)} rows)")
     np.random.shuffle(dataset)
 
     net.to(DEVICE)
@@ -414,26 +414,24 @@ def train(net, dataset, iteration=0, cfg=None):
     criterion = ChessLoss().to(DEVICE)
     optimizer = optim.AdamW(
         net.parameters(),
-        lr=LEARNING_RATE,
-        weight_decay=WEIGHT_DECAY,
-        amsgrad=USE_AMSGRAD,
+        lr=t.learning_rate,
+        weight_decay=t.weight_decay,
+        amsgrad=t.use_amsgrad,
     )
-    if LR_SCHEDULER == "cosine":
+    if t.lr_scheduler == "cosine":
         warmup_scheduler = optim.lr_scheduler.LinearLR(
-            optimizer, start_factor=0.001, total_iters=max(1, WARMUP_EPOCHS)
+            optimizer, start_factor=0.001, total_iters=max(1, t.warmup_epochs)
         )
         cosine_scheduler = optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=max(1, NUM_EPOCHS - WARMUP_EPOCHS), eta_min=1e-5
+            optimizer, T_max=max(1, t.num_epochs - t.warmup_epochs), eta_min=1e-5
         )
         scheduler = optim.lr_scheduler.SequentialLR(
             optimizer,
             [warmup_scheduler, cosine_scheduler],
-            milestones=[max(1, WARMUP_EPOCHS)],
+            milestones=[max(1, t.warmup_epochs)],
         )
     else:
-        scheduler = optim.lr_scheduler.StepLR(
-            optimizer, step_size=LR_STEP_SIZE, gamma=LR_GAMMA
-        )
+        scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=t.lr_step_size, gamma=t.lr_gamma)
     scaler = torch.amp.GradScaler("cuda", enabled=torch.cuda.is_available())
 
     split_idx = max(1, int(len(dataset) * 0.85))
@@ -475,9 +473,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 _ = next(iter(loader))
             return loader, nw
         except (MemoryError, RuntimeError) as e:
-            print(
-                f"[DataLoader] num_workers={nw} failed ({type(e).__name__}: {e}); falling back to num_workers=0"
-            )
+            print(f"[DataLoader] num_workers={nw} failed ({type(e).__name__}: {e}); falling back to num_workers=0")
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -492,17 +488,13 @@ def train(net, dataset, iteration=0, cfg=None):
                 0,
             )
 
-    if PER_BATCH_SOURCE_QUOTAS and SOURCE_BATCH_QUOTAS:
+    if d.per_batch_source_quotas and SOURCE_BATCH_QUOTAS:
         train_sources = set(train_set.sources)
         quota_sources_available = train_sources & set(SOURCE_BATCH_QUOTAS.keys())
         if not quota_sources_available:
-            train_loader, _ = _safe_create_loader(
-                train_set, True, BATCH_SIZE, nw, pin_memory
-            )
+            train_loader, _ = _safe_create_loader(train_set, True, t.batch_size, nw, pin_memory)
         else:
-            batch_sampler = SourceQuotaBatchSampler(
-                train_set, BATCH_SIZE, SOURCE_BATCH_QUOTAS
-            )
+            batch_sampler = SourceQuotaBatchSampler(train_set, t.batch_size, SOURCE_BATCH_QUOTAS)
             try:
                 train_loader = DataLoader(
                     train_set,
@@ -524,19 +516,15 @@ def train(net, dataset, iteration=0, cfg=None):
                     pin_memory=pin_memory,
                 )
     else:
-        train_loader, actual_nw = _safe_create_loader(
-            train_set, True, BATCH_SIZE, nw, pin_memory
-        )
+        train_loader, actual_nw = _safe_create_loader(train_set, True, t.batch_size, nw, pin_memory)
 
-    val_loader, _ = _safe_create_loader(val_set, False, BATCH_SIZE, nw, pin_memory)
+    val_loader, _ = _safe_create_loader(val_set, False, t.batch_size, nw, pin_memory)
 
     _log_memory_light("Post-DataLoader creation")
 
     try:
         best_val_loss = float("inf")
-        best_checkpoint_path = (
-            f"model_data/{CHECKPOINT_PREFIX}_iter{iteration + 1}.pth.tar"
-        )
+        best_checkpoint_path = f"model_data/{CHECKPOINT_PREFIX}_iter{iteration + 1}.pth.tar"
         saved_best = False
         counter = 0
         watchdog_violations = 0
@@ -552,9 +540,7 @@ def train(net, dataset, iteration=0, cfg=None):
         start_epoch = 0
 
         # Resume from crash checkpoint if it exists
-        resume_state = _load_crash_checkpoint(
-            net, optimizer, scheduler, scaler, iteration
-        )
+        resume_state = _load_crash_checkpoint(net, optimizer, scheduler, scaler, iteration)
         if resume_state is not None:
             start_epoch = resume_state["epoch"]
             best_val_loss = resume_state["best_val_loss"]
@@ -564,9 +550,7 @@ def train(net, dataset, iteration=0, cfg=None):
             val_losses = resume_state["val_losses"]
             train_policy_losses = resume_state.get("train_policy_losses", []) or []
             train_value_losses = resume_state.get("train_value_losses", []) or []
-            train_moves_left_losses = (
-                resume_state.get("train_moves_left_losses", []) or []
-            )
+            train_moves_left_losses = resume_state.get("train_moves_left_losses", []) or []
             val_policy_losses = resume_state.get("val_policy_losses", []) or []
             val_value_losses = resume_state.get("val_value_losses", []) or []
             val_moves_left_losses = resume_state.get("val_moves_left_losses", []) or []
@@ -583,17 +567,13 @@ def train(net, dataset, iteration=0, cfg=None):
 
         _log_memory_light("Training loop start")
 
-        writer = (
-            SummaryWriter(f"runs/iter_{iteration}")
-            if SummaryWriter is not None
-            else None
-        )
+        writer = SummaryWriter(f"runs/iter_{iteration}") if SummaryWriter is not None else None
         _global_step = 0
 
         _val_curve = []  # (train_loss, val_loss) at val-check epochs, for overfit detection
         state = None  # last training batch, reused by the activation sampler
 
-        for epoch in range(start_epoch, NUM_EPOCHS):
+        for epoch in range(start_epoch, t.num_epochs):
             net.train()
             total_train_loss = 0.0
             total_train_policy_loss = 0.0
@@ -647,9 +627,9 @@ def train(net, dataset, iteration=0, cfg=None):
                     t2 = time.perf_counter()
 
                 scaler.scale(loss).backward()
-                if (i + 1) % GRADIENT_ACCUMULATION_STEPS == 0:
+                if (i + 1) % t.gradient_accumulation_steps == 0:
                     scaler.unscale_(optimizer)
-                    torch.nn.utils.clip_grad_norm_(net.parameters(), GRAD_CLIP_NORM)
+                    torch.nn.utils.clip_grad_norm_(net.parameters(), t.grad_clip_norm)
                     scaler.step(optimizer)
                     scaler.update()
                     optimizer.zero_grad(set_to_none=True)
@@ -664,23 +644,21 @@ def train(net, dataset, iteration=0, cfg=None):
                     cum_fwd_ms += (t2 - t1) * 1000.0
                     cum_bwd_opt_ms += (t3 - t2) * 1000.0
 
-                if (i + 1) % PRINT_INTERVAL == 0:
+                if (i + 1) % t.print_interval == 0:
                     q_pred = wdl_to_q(value_pred[0]).item()
                     print(
                         f"Process ID: {os.getpid()} [Epoch: {epoch + 1}, "
-                        f"{(i + 1) * BATCH_SIZE}/{len(train_set)} points] "
+                        f"{(i + 1) * t.batch_size}/{len(train_set)} points] "
                         f"average loss per batch: {total_train_loss / (i + 1):.6f}"
                     )
                     print(
                         f"Loss parts: policy={total_train_policy_loss / (i + 1):.6f}, "
                         f"value={total_train_value_loss / (i + 1):.6f}"
                     )
-                    print(
-                        f"Policy: target={policy[0].argmax().item()}, pred={policy_pred[0].argmax().item()}"
-                    )
+                    print(f"Policy: target={policy[0].argmax().item()}, pred={policy_pred[0].argmax().item()}")
                     print(f"Value: target={value[0].item()}, pred_q={q_pred:.4f}")
 
-            if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1:
+            if epoch % 4 == 3 or epoch == t.num_epochs - 1:
                 net.eval()
                 total_val_loss = torch.tensor(0.0, device=DEVICE)
                 total_val_policy_loss = torch.tensor(0.0, device=DEVICE)
@@ -703,15 +681,9 @@ def train(net, dataset, iteration=0, cfg=None):
                         policy = policy.to(DEVICE, non_blocking=True).float()
                         z_value = z_value.to(DEVICE, non_blocking=True).float()
                         q_value = q_value.to(DEVICE, non_blocking=True).float()
-                        value = (
-                            1.0 - q_loss_weight
-                        ) * z_value + q_loss_weight * q_value
-                        policy_weight = policy_weight.to(
-                            DEVICE, non_blocking=True
-                        ).float()
-                        value_weight = value_weight.to(
-                            DEVICE, non_blocking=True
-                        ).float()
+                        value = (1.0 - q_loss_weight) * z_value + q_loss_weight * q_value
+                        policy_weight = policy_weight.to(DEVICE, non_blocking=True).float()
+                        value_weight = value_weight.to(DEVICE, non_blocking=True).float()
                         moves_left = moves_left.to(DEVICE, non_blocking=True).float()
 
                         policy_pred, value_pred, moves_left_pred = net(state)
@@ -732,15 +704,9 @@ def train(net, dataset, iteration=0, cfg=None):
                         total_val_moves_left_loss += moves_left_loss
 
                 avg_val_loss = total_val_loss.item() / max(1, len(val_loader))
-                avg_val_policy_loss = total_val_policy_loss.item() / max(
-                    1, len(val_loader)
-                )
-                avg_val_value_loss = total_val_value_loss.item() / max(
-                    1, len(val_loader)
-                )
-                avg_val_moves_left_loss = total_val_moves_left_loss.item() / max(
-                    1, len(val_loader)
-                )
+                avg_val_policy_loss = total_val_policy_loss.item() / max(1, len(val_loader))
+                avg_val_value_loss = total_val_value_loss.item() / max(1, len(val_loader))
+                avg_val_moves_left_loss = total_val_moves_left_loss.item() / max(1, len(val_loader))
             else:
                 avg_val_loss = best_val_loss
                 avg_val_policy_loss = 0.0
@@ -758,7 +724,7 @@ def train(net, dataset, iteration=0, cfg=None):
             train_policy_losses.append(avg_train_policy_loss)
             train_value_losses.append(avg_train_value_loss)
             train_moves_left_losses.append(avg_train_moves_left_loss)
-            if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1:
+            if epoch % 4 == 3 or epoch == t.num_epochs - 1:
                 val_policy_losses.append(avg_val_policy_loss)
                 val_value_losses.append(avg_val_value_loss)
                 val_moves_left_losses.append(avg_val_moves_left_loss)
@@ -774,7 +740,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     f", val_loss={avg_val_loss:.6f} "
                     f"(policy={avg_val_policy_loss:.6f}, value={avg_val_value_loss:.6f}, "
                     f"moves_left={avg_val_moves_left_loss:.6f})"
-                    if epoch % 4 == 3 or epoch == NUM_EPOCHS - 1
+                    if epoch % 4 == 3 or epoch == t.num_epochs - 1
                     else ""
                 )
             )
@@ -788,32 +754,26 @@ def train(net, dataset, iteration=0, cfg=None):
             if PROFILE_RESOURCES:
                 _log_memory(f"Epoch {epoch + 1} end")
 
-            val_did_run = epoch % 4 == 3 or epoch == NUM_EPOCHS - 1
+            val_did_run = epoch % 4 == 3 or epoch == t.num_epochs - 1
             if val_did_run:
-                if LOG_ACTIVATIONS:
+                if dg.log_activations:
                     _sample_activations(net, state, iteration, epoch + 1, _global_step, writer)
-                if OVF_STREAK > 0:
+                if t.overfit_val_rise_streak > 0:
                     _val_curve.append((avg_train_loss, avg_val_loss))
-                ema_val = (
-                    avg_val_loss
-                    if ema_val is None
-                    else 0.9 * ema_val + 0.1 * avg_val_loss
-                )
+                ema_val = avg_val_loss if ema_val is None else 0.9 * ema_val + 0.1 * avg_val_loss
                 if ema_val < best_val_loss - 1e-5:
                     best_val_loss = ema_val
                     counter = 0
                     print("Early stopping counter reset (EMA smoothed)")
-                    if epoch % 4 == 0 or epoch == NUM_EPOCHS - 1:
+                    if epoch % 4 == 0 or epoch == t.num_epochs - 1:
                         save_model_checkpoint(net, best_checkpoint_path)
                         saved_best = True
                 else:
                     counter += 1
-                    print(
-                        f"Early stopping counter: {counter} out of {PATIENCE} (EMA val: {ema_val:.6f})"
-                    )
+                    print(f"Early stopping counter: {counter} out of {t.patience} (EMA val: {ema_val:.6f})")
                     print(f"Best val loss: {best_val_loss}")
 
-            if counter >= PATIENCE:
+            if counter >= t.patience:
                 print("Early stopping")
                 break
 
@@ -822,32 +782,17 @@ def train(net, dataset, iteration=0, cfg=None):
             _global_step += 1
             if writer is not None:
                 writer.add_scalar("Loss/train_total", avg_train_loss, _global_step)
-                writer.add_scalar(
-                    "Loss/train_policy", avg_train_policy_loss, _global_step
-                )
-                writer.add_scalar(
-                    "Loss/train_value", avg_train_value_loss, _global_step
-                )
-                writer.add_scalar(
-                    "Loss/train_moves_left", avg_train_moves_left_loss, _global_step
-                )
+                writer.add_scalar("Loss/train_policy", avg_train_policy_loss, _global_step)
+                writer.add_scalar("Loss/train_value", avg_train_value_loss, _global_step)
+                writer.add_scalar("Loss/train_moves_left", avg_train_moves_left_loss, _global_step)
                 writer.add_scalar("LR", optimizer.param_groups[0]["lr"], _global_step)
                 if val_did_run:
                     writer.add_scalar("Loss/val_total", avg_val_loss, _global_step)
-                    writer.add_scalar(
-                        "Loss/val_policy", avg_val_policy_loss, _global_step
-                    )
-                    writer.add_scalar(
-                        "Loss/val_value", avg_val_value_loss, _global_step
-                    )
-                    writer.add_scalar(
-                        "Loss/val_moves_left", avg_val_moves_left_loss, _global_step
-                    )
+                    writer.add_scalar("Loss/val_policy", avg_val_policy_loss, _global_step)
+                    writer.add_scalar("Loss/val_value", avg_val_value_loss, _global_step)
+                    writer.add_scalar("Loss/val_moves_left", avg_val_moves_left_loss, _global_step)
 
-            if (
-                CHECKPOINT_INTERVAL_EPOCHS > 0
-                and (epoch + 1) % CHECKPOINT_INTERVAL_EPOCHS == 0
-            ):
+            if t.checkpoint_interval_epochs > 0 and (epoch + 1) % t.checkpoint_interval_epochs == 0:
                 _save_crash_checkpoint(
                     net,
                     optimizer,
@@ -892,21 +837,19 @@ def train(net, dataset, iteration=0, cfg=None):
                     val_value_losses,
                     val_moves_left_losses,
                 )
-                print(
-                    "[WATCHDOG] Checkpoint saved. Resume later with: python pipeline.py"
-                )
+                print("[WATCHDOG] Checkpoint saved. Resume later with: python pipeline.py")
                 raise SystemExit(0)
 
         if PROFILE_RESOURCES:
             _log_memory("Train complete")
 
-        if SAVE_LOSS_PLOT:
+        if t.save_loss_plot:
             plt.style.use("seaborn-v0_8-darkgrid")
             fig, axes = plt.subplots(2, 2, figsize=(14, 10))
             fig.suptitle(
                 f"Iteration {iteration} — Training Curves\n"
-                f"Model: {NUM_RESIDUAL_BLOCKS} blocks × {CONV_CHANNELS} ch | "
-                f"Device: {DEVICE} | Batch: {BATCH_SIZE}×{GRADIENT_ACCUMULATION_STEPS}",
+                f"Model: {t.num_residual_blocks} blocks × {t.conv_channels} ch | "
+                f"Device: {DEVICE} | Batch: {t.batch_size}×{t.gradient_accumulation_steps}",
                 fontsize=12,
                 fontweight="bold",
             )
@@ -974,9 +917,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 linewidth=1.6,
                 label="Train (smoothed)",
             )
-            val_pol = [
-                v for v, m in zip(val_policy_losses, val_mask, strict=False) if m
-            ]
+            val_pol = [v for v, m in zip(val_policy_losses, val_mask, strict=False) if m]
             if val_pol:
                 ax.plot(
                     val_epochs,
@@ -1043,9 +984,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 linewidth=1.6,
                 label="Train (smoothed)",
             )
-            val_ml = [
-                v for v, m in zip(val_moves_left_losses, val_mask, strict=False) if m
-            ]
+            val_ml = [v for v, m in zip(val_moves_left_losses, val_mask, strict=False) if m]
             if val_ml:
                 ax.plot(
                     val_epochs,
@@ -1075,13 +1014,13 @@ def train(net, dataset, iteration=0, cfg=None):
         _delete_crash_checkpoint(iteration)
 
         overfit = False
-        if OVF_STREAK > 0 and len(_val_curve) >= OVF_STREAK + 1:
+        if t.overfit_val_rise_streak > 0 and len(_val_curve) >= t.overfit_val_rise_streak + 1:
             streak = 0
             for i in range(1, len(_val_curve)):
                 train_improved = _val_curve[i][0] < _val_curve[i - 1][0]
                 val_rose = _val_curve[i][1] > _val_curve[i - 1][1]
                 streak = streak + 1 if train_improved and val_rose else 0
-                if streak >= OVF_STREAK:
+                if streak >= t.overfit_val_rise_streak:
                     overfit = True
                     break
         train_metrics = {
@@ -1107,9 +1046,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 writer.close()
         except Exception:
             pass
-        print(
-            f"[FATAL] MemoryError during training at epoch {epoch if 'epoch' in dir() else '?'}: {e}"
-        )
+        print(f"[FATAL] MemoryError during training at epoch {epoch if 'epoch' in dir() else '?'}: {e}")
         _log_memory_light("MemoryError crash")
         gc.collect()
         if torch.cuda.is_available():
@@ -1144,9 +1081,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 writer.close()
         except Exception:
             pass
-        print(
-            f"[FATAL] Training crashed at epoch {epoch if 'epoch' in dir() else '?'}: {type(e).__name__}: {e}"
-        )
+        print(f"[FATAL] Training crashed at epoch {epoch if 'epoch' in dir() else '?'}: {type(e).__name__}: {e}")
         import traceback
 
         traceback.print_exc()
@@ -1209,9 +1144,7 @@ def compile_model(net, mode="reduce-overhead"):
         return net
     try:
         with torch.inference_mode():
-            dummy = torch.randn(
-                1, INPUT_CHANNELS, 8, 8, device=next(net.parameters()).device
-            )
+            dummy = torch.randn(1, INPUT_CHANNELS, 8, 8, device=next(net.parameters()).device)
             compiled(dummy)
     except Exception as exc:
         print(f"compiled model failed warm-up; falling back to eager: {exc}")
@@ -1366,9 +1299,7 @@ def _check_watchdog(consecutive_violations, cfg=None):
     if violations > 0:
         consecutive_violations += 1
         if consecutive_violations >= _checks:
-            print(
-                f"{msg} -- TRIGGERED ({consecutive_violations}/{_checks} consecutive)"
-            )
+            print(f"{msg} -- TRIGGERED ({consecutive_violations}/{_checks} consecutive)")
             return False, consecutive_violations, msg
         else:
             print(f"{msg} -- warning ({consecutive_violations}/{_checks})")

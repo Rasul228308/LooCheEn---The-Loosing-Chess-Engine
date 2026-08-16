@@ -58,6 +58,7 @@ def _log_print(*args, level=0, **kwargs):
     if level <= _LOG_LEVEL:
         print(*args, **kwargs)
 
+
 NUM_PROCESSES_MCTS = 4
 NUM_ITERATIONS = 20
 MAX_CURRENT_ITERATION_POSITIONS = 100000
@@ -169,6 +170,7 @@ def load_settings():
             f"Endgame validation: enabled, dir={SOLVED_VAL_DIR}, sample={ENDGAME_VAL_SAMPLE_SIZE}, regression_threshold={ENDGAME_REGRESSION_THRESHOLD}"
         )
 
+
 DEVICE = get_device()
 
 
@@ -253,7 +255,8 @@ def run_MCTS(iteration, override_games=None):
         if len(npz_files) >= NUM_PROCESSES_MCTS:
             _log_print(
                 f"All {NUM_PROCESSES_MCTS} MCTS workers already completed for iteration {iteration}; "
-                f"reusing {len(npz_files)} existing dataset files", level=0
+                f"reusing {len(npz_files)} existing dataset files",
+                level=0,
             )
             return
         else:
@@ -332,7 +335,12 @@ def ensure_solved_val_data():
         print(f"Found {len(shards)} existing solved validation shards in {SOLVED_VAL_DIR}")
         return
     print(f"No solved validation data found in {SOLVED_VAL_DIR}; auto-generating...")
-    _log_fallback("warn", "No solved validation data found — generate manually with: python -c \"import sys; sys.path.insert(0,'_project_support/extensions/data'); from game_generation import generate_all_val_data; generate_all_val_data('" + SOLVED_VAL_DIR + "')\"")
+    _log_fallback(
+        "warn",
+        "No solved validation data found — generate manually with: python -c \"import sys; sys.path.insert(0,'_project_support/extensions/data'); from game_generation import generate_all_val_data; generate_all_val_data('"
+        + SOLVED_VAL_DIR
+        + "')\"",
+    )
     print("Endgame validation will be skipped. Generate manually with the command above.")
 
 
@@ -748,11 +756,17 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
 def get_legacy_model_info(checkpoint_path=None):
     if checkpoint_path is None:
         from config import load_config
+
         cfg = load_config().legacy_generation
         checkpoint_path = cfg.checkpoint_path
     info = {
-        "checkpoint_path": checkpoint_path, "exists": False, "blocks": "?",
-        "channels": "?", "params": "?", "iterations": "?", "status": "not found",
+        "checkpoint_path": checkpoint_path,
+        "exists": False,
+        "blocks": "?",
+        "channels": "?",
+        "params": "?",
+        "iterations": "?",
+        "status": "not found",
     }
     if not checkpoint_path or not os.path.exists(checkpoint_path):
         return info
@@ -773,6 +787,7 @@ def get_legacy_model_info(checkpoint_path=None):
 def run_legacy_generation(checkpoint_path=None, output_dir=None, num_iterations=1, num_workers=4):
     if checkpoint_path is None:
         from config import load_config
+
         cfg = load_config().legacy_generation
         checkpoint_path = cfg.checkpoint_path
         output_dir = cfg.output_dir
@@ -785,6 +800,7 @@ def run_legacy_generation(checkpoint_path=None, output_dir=None, num_iterations=
         return False
 
     from MCTS import load_settings as mcts_ls
+
     mcts_ls()
     ckpt = torch.load(checkpoint_path, map_location="cpu")
     arch_config = ckpt.get("model_config", {})
@@ -1043,7 +1059,9 @@ Examples:
                     promo, train_metrics = run_net_training(iteration)
                     bench = None
                     if BENCHMARK_ENABLED:
-                        print(f"[BENCH] candidate iter{iteration + 1} vs baseline iter{iteration} ({BENCHMARK_GAMES} games, {BENCHMARK_READS} reads)")
+                        print(
+                            f"[BENCH] candidate iter{iteration + 1} vs baseline iter{iteration} ({BENCHMARK_GAMES} games, {BENCHMARK_READS} reads)"
+                        )
                         try:
                             bench = benchmark.quick_benchmark(
                                 checkpoint_path(iteration + 1),

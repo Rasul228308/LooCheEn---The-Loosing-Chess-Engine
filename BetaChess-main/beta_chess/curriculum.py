@@ -32,18 +32,10 @@ def get_curriculum_fraction_limits(iteration, lichess_exhausted=False):
         end = int(phase.get("end_iter", 999999))
         if start <= iteration < end:
             limits = {
-                "lichess": float(
-                    phase.get("max_lichess", SOURCE_FRACTION_LIMITS.get("lichess", 0.2))
-                ),
-                "book": float(
-                    phase.get("max_book", SOURCE_FRACTION_LIMITS.get("book", 0.1))
-                ),
-                "solved": float(
-                    phase.get("max_solved", SOURCE_FRACTION_LIMITS.get("solved", 0.1))
-                ),
-                "legacy": float(
-                    phase.get("max_legacy", SOURCE_FRACTION_LIMITS.get("legacy", 0.3))
-                ),
+                "lichess": float(phase.get("max_lichess", SOURCE_FRACTION_LIMITS.get("lichess", 0.2))),
+                "book": float(phase.get("max_book", SOURCE_FRACTION_LIMITS.get("book", 0.1))),
+                "solved": float(phase.get("max_solved", SOURCE_FRACTION_LIMITS.get("solved", 0.1))),
+                "legacy": float(phase.get("max_legacy", SOURCE_FRACTION_LIMITS.get("legacy", 0.3))),
                 "opening_book": float(
                     phase.get(
                         "max_opening_book",
@@ -53,14 +45,10 @@ def get_curriculum_fraction_limits(iteration, lichess_exhausted=False):
             }
             if "lichess_decay_per_iter" in phase:
                 decay = float(phase["lichess_decay_per_iter"])
-                limits["lichess"] = max(
-                    0.0, limits["lichess"] - decay * (iteration - start)
-                )
+                limits["lichess"] = max(0.0, limits["lichess"] - decay * (iteration - start))
             if lichess_exhausted and limits["lichess"] > LICHESS_EXHAUSTED_FLOOR:
                 limits["lichess"] = LICHESS_EXHAUSTED_FLOOR
-                print(
-                    f"[Curriculum] iter {iteration}: lichess exhausted, floor={LICHESS_EXHAUSTED_FLOOR}"
-                )
+                print(f"[Curriculum] iter {iteration}: lichess exhausted, floor={LICHESS_EXHAUSTED_FLOOR}")
             print(f"[Curriculum] iter {iteration} phase {start}-{end}: limits={limits}")
             return limits
 

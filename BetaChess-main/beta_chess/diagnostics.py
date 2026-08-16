@@ -75,11 +75,7 @@ def dead_filters(net: nn.Module, threshold: float = 1e-6) -> dict:
 
 def param_norms(net: nn.Module) -> dict:
     """Per-module weight L2 norms, keyed by module path."""
-    return {
-        name: weight_norm(mod)
-        for name, mod in net.named_modules()
-        if getattr(mod, "weight", None) is not None
-    }
+    return {name: weight_norm(mod) for name, mod in net.named_modules() if getattr(mod, "weight", None) is not None}
 
 
 def register_activation_hooks(net: nn.Module):
@@ -92,6 +88,7 @@ def register_activation_hooks(net: nn.Module):
     def _make(name: str):
         def _hook(_mod, _inp, out):
             store[name] = out
+
         return _hook
 
     handles = []
@@ -126,11 +123,7 @@ def grads_by_layer(net: nn.Module, states: torch.Tensor, targets, device) -> dic
     policy_pred, value_pred, moves_left_pred = net(states.to(device))
     loss = policy_pred.square().mean() + value_pred.square().mean() + moves_left_pred.square().mean()
     loss.backward()
-    norms = {
-        name: grad_norm(mod)
-        for name, mod in net.named_modules()
-        if getattr(mod, "weight", None) is not None
-    }
+    norms = {name: grad_norm(mod) for name, mod in net.named_modules() if getattr(mod, "weight", None) is not None}
     net.zero_grad()
     return norms
 

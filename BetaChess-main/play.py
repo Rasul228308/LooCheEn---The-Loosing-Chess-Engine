@@ -104,14 +104,16 @@ def main():
 
     if args.vs == "human":
         human_color = chess.WHITE if args.human_color == "white" else chess.BLACK
-        result, moves = play_human(
-            chess.variant.AntichessBoard(), net, args.reads, human_color, args.max_fullmoves
-        )
+        result, moves = play_human(chess.variant.AntichessBoard(), net, args.reads, human_color, args.max_fullmoves)
         if result is None:
             print("quit")
             return
-        pgn = game_to_pgn(moves, result, "human" if human_color == chess.WHITE else name,
-                          name if human_color == chess.WHITE else "human")
+        pgn = game_to_pgn(
+            moves,
+            result,
+            "human" if human_color == chess.WHITE else name,
+            name if human_color == chess.WHITE else "human",
+        )
         path = os.path.join(args.out, "play_human.pgn")
         with open(path, "w") as f:
             f.write(pgn)
@@ -126,13 +128,14 @@ def main():
             with open(path, "w") as f:
                 f.write(game_to_pgn(moves, result, name, "random"))
             print(f"game {g + 1}: {result} -> {path}")
-        print(f"model vs random: wins={results.count('1-0')} draws={results.count('1/2-1/2')} "
-              f"losses={results.count('0-1')} of {len(results)}")
+        print(
+            f"model vs random: wins={results.count('1-0')} draws={results.count('1/2-1/2')} "
+            f"losses={results.count('0-1')} of {len(results)}"
+        )
 
     else:
         for g in range(args.games):
-            result, moves = play_eval_game(net, net, num_reads=args.reads,
-                                           max_fullmoves=args.max_fullmoves)
+            result, moves = play_eval_game(net, net, num_reads=args.reads, max_fullmoves=args.max_fullmoves)
             path = os.path.join(args.out, f"{name}_self_{g}.pgn")
             with open(path, "w") as f:
                 f.write(game_to_pgn(moves, result, name, name))
