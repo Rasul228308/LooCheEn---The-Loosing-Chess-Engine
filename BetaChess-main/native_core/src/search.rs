@@ -1,0 +1,849 @@
+//! Native UCT search — a direct port of MCTS.py's batched search loop
+//! (UCT_search_with_batching + UCTNode/select_leaf/expand/backup semantics).
+//!
+//! Rust owns the tree (arena of SearchNode) and the transposition table; the
+//! only Python dependency is the batched NN inference callback, called once per
+//! leaf batch.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use pyo3::prelude::*;
+use pyo3::types::PyTuple;
+use numpy::PyArrayMethods;
+
+use crate::board::*;
+use crate::movegen;
+use crate::terminal;
+use crate::tt::TranspositionTable;
+
+pub const MOVE_REPRESENTATION_SIZE: usize = 8 * 8 * 73;
+
+// ---------------------------------------------------------------------------
+// Params
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct SearchParams {
+    pub c_puct: f32,
+    pub fpu_reduction: f32,
+    pub virtual_loss: f32,
+    pub dirichlet_alpha: f32,
+    pub dirichlet_epsilon: f32,
+    pub inference_batch_size: usize,
+    pub enable_batching: bool,
+    pub add_root_noise: bool,
+    pub search_mode: String,
+    pub subtree_reuse: f32,
+    pub num_reads: usize,
+    pub seed: u64,
+}
+
+impl SearchParams {
+    pub fn from_dict(d: &Bound<'_, PyAny>) -> PyResult<SearchParams> {
+        let get = |k: &str, default: f32| -> PyResult<f32> {
+            if let Ok(v) = d.get_item(k) {
+                if !v.is_none() {
+                    return v.extract::<f64>().map(|x| x as f32);
+                }
+            }
+            Ok(default)
+        };
+        let get_usize = |k: &str, default: usize| -> PyResult<usize> {
+            if let Ok(v) = d.get_item(k) {
+                if !v.is_none() {
+                    return v.extract::<usize>();
+                }
+            }
+            Ok(default)
+        };
+        let get_bool = |k: &str, default: bool| -> PyResult<bool> {
+            if let Ok(v) = d.get_item(k) {
+                if !v.is_none() {
+                    return v.extract::<bool>();
+                }
+            }
+            Ok(default)
+        };
+        let get_str = |k: &str, default: &str| -> PyResult<String> {
+            if let Ok(v) = d.get_item(k) {
+                if !v.is_none() {
+                    return v.extract::<String>();
+                }
+            }
+            Ok(default.to_string())
+        };
+        Ok(SearchParams {
+            c_puct: get("c_puct", 1.5)?,
+            fpu_reduction: get("fpu_reduction", 0.2)?,
+            virtual_loss: get("virtual_loss", 1.0)?,
+            dirichlet_alpha: get("dirichlet_alpha", 0.3)?,
+            dirichlet_epsilon: get("dirichlet_epsilon", 0.25)?,
+            inference_batch_size: get_usize("inference_batch_size", 64)?,
+            enable_batching: get_bool("enable_batching", true)?,
+            add_root_noise: get_bool("add_root_noise", true)?,
+            search_mode: get_str("search_mode", "selfplay")?,
+            subtree_reuse: get("subtree_reuse", 0.25)?,
+            num_reads: get_usize("num_reads", 200)?,
+            seed: 0x5eed_1234_abcd_5678,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic RNG (xorshift64* + Box-Muller + Marsaglia-Tsang gamma)
+// ---------------------------------------------------------------------------
+
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Rng(if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed })
+    }
+
+    #[inline]
+    pub fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    #[inline]
+    pub fn uniform(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    pub fn gaussian(&mut self) -> f64 {
+        let u1 = self.uniform().max(1e-12);
+        let u2 = self.uniform().max(1e-12);
+        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+    }
+
+    pub fn gamma(&mut self, alpha: f64) -> f64 {
+        if alpha < 1.0 {
+            // Use alpha+1 and thin.
+            return self.gamma(alpha + 1.0) * self.uniform().powf(1.0 / alpha);
+        }
+        let d = alpha - 1.0 / 3.0;
+        let c = 1.0 / (9.0 * d).sqrt();
+        loop {
+            let x = self.gaussian();
+            let v = 1.0 + c * x;
+            if v <= 0.0 {
+                continue;
+            }
+            let v = v * v * v;
+            let u = self.uniform();
+            if u < 1.0 - 0.0331 * x * x * x * x {
+                return d * v;
+            }
+            if u.ln() < 0.5 * x * x + d * (1.0 - v + v.ln()) {
+                return d * v;
+            }
+        }
+    }
+
+    /// Draw a Dirichlet(alpha_vec) sample.
+    pub fn dirichlet(&mut self, alpha: &[f32]) -> Vec<f32> {
+        let mut g: Vec<f64> = alpha.iter().map(|&a| self.gamma(a as f64)).collect();
+        let sum: f64 = g.iter().sum();
+        if sum <= 0.0 {
+            return vec![0.0; alpha.len()];
+        }
+        for v in g.iter_mut() {
+            *v /= sum;
+        }
+        g.iter().map(|&x| x as f32).collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Search node (arena)
+// ---------------------------------------------------------------------------
+
+struct SearchNode {
+    board: Board,
+    move_: Option<i32>,
+    parent: Option<usize>,
+    parent_slot: usize,
+    is_expanded: bool,
+    children: Vec<Option<usize>>,
+    action_idxes: Vec<i32>,
+    action_to_slot: HashMap<i32, usize>,
+    child_priors: Vec<f32>,
+    child_total_value: Vec<f32>,
+    child_number_visits: Vec<f32>,
+    add_root_noise: bool,
+    terminal_known: bool,
+    terminal: Option<f32>,
+}
+
+impl SearchNode {
+    fn terminal_value(&mut self) -> Option<f32> {
+        if !self.terminal_known {
+            self.terminal = terminal::terminal_value(&self.board);
+            self.terminal_known = true;
+        }
+        self.terminal
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+pub struct Search {
+    nodes: Vec<SearchNode>,
+    root: usize,
+    root_visits: f32,
+    root_total: f32,
+    pub params: SearchParams,
+    pub infer: Py<PyAny>,
+    rng: Rng,
+    tt: TranspositionTable,
+    // timing accumulator (milliseconds)
+    t_select_leaf: f64,
+    t_child_copy: f64,
+    t_expand_moves: f64,
+    t_expand_priors: f64,
+    t_batch_encode: f64,
+    t_network: f64,
+    t_backup: f64,
+    t_terminal: f64,
+    t_best_move: f64,
+}
+
+pub struct SearchOutput {
+    pub best_action: i32,
+    pub policy: Vec<f32>,
+    pub q: f32,
+    pub root_visits: f32,
+    pub timings: Vec<(String, f64)>,
+    pub tt_probes: u64,
+    pub tt_hits_q: u64,
+    pub tt_hits_policy: u64,
+    pub tt_stores: u64,
+}
+
+impl Search {
+    pub fn new(params: SearchParams, infer: Py<PyAny>, seed: u64) -> Search {
+        let mut params = params;
+        params.seed = seed;
+        Search {
+            nodes: Vec::new(),
+            root: 0,
+            root_visits: 0.0,
+            root_total: 0.0,
+            rng: Rng::new(seed),
+            tt: TranspositionTable::new(1_000_000),
+            infer,
+            params,
+            t_select_leaf: 0.0,
+            t_child_copy: 0.0,
+            t_expand_moves: 0.0,
+            t_expand_priors: 0.0,
+            t_batch_encode: 0.0,
+            t_network: 0.0,
+            t_backup: 0.0,
+            t_terminal: 0.0,
+            t_best_move: 0.0,
+        }
+    }
+
+    fn reset_timers(&mut self) {
+        self.t_select_leaf = 0.0;
+        self.t_child_copy = 0.0;
+        self.t_expand_moves = 0.0;
+        self.t_expand_priors = 0.0;
+        self.t_batch_encode = 0.0;
+        self.t_network = 0.0;
+        self.t_backup = 0.0;
+        self.t_terminal = 0.0;
+        self.t_best_move = 0.0;
+    }
+
+    /// Build a fresh root by replaying moves from a start FEN.
+    pub fn set_position(&mut self, start_fen: &str, moves: &[String]) -> Result<(), String> {
+        let mut board = Board::from_fen(start_fen)?;
+        for s in moves {
+            board.push_uci(s)?;
+        }
+        self.nodes.clear();
+        self.root_visits = 0.0;
+        self.root_total = 0.0;
+        let root = SearchNode {
+            board,
+            move_: None,
+            parent: None,
+            parent_slot: usize::MAX,
+            is_expanded: false,
+            children: Vec::new(),
+            action_idxes: Vec::new(),
+            action_to_slot: HashMap::new(),
+            child_priors: Vec::new(),
+            child_total_value: Vec::new(),
+            child_number_visits: Vec::new(),
+            add_root_noise: self.params.add_root_noise,
+            terminal_known: false,
+            terminal: None,
+        };
+        self.nodes.push(root);
+        self.root = 0;
+        Ok(())
+    }
+
+    /// True when the current root board matches the given position (used for
+    /// subtree reuse across moves).
+    pub fn root_matches(&self, start_fen: &str, moves: &[String]) -> bool {
+        if self.nodes.is_empty() {
+            return false;
+        }
+        let mut b = match Board::from_fen(start_fen) {
+            Ok(b) => b,
+            Err(_) => return false,
+        };
+        for s in moves {
+            if b.push_uci(s).is_err() {
+                return false;
+            }
+        }
+        b.key() == self.nodes[self.root].board.key()
+    }
+
+    /// Subtree reuse: if `action` was explored, promote that child as the new
+    /// root with probability `reuse_prob`.
+    pub fn advance(&mut self, action: i32, reuse_prob: f32) {
+        let reuse = self.rng.uniform() < reuse_prob as f64;
+        if reuse {
+            let root = self.root;
+            if let Some(&slot) = self.nodes[root].action_to_slot.get(&action) {
+                if let Some(child) = self.nodes[root].children[slot] {
+                    let child_total = self.nodes[root].child_total_value[slot];
+                    let child_visits_sum: f32 = self.nodes[child].child_number_visits.iter().sum();
+                    // Detach the child and promote it to root.
+                    self.nodes[child].parent = None;
+                    self.nodes[child].parent_slot = usize::MAX;
+                    self.nodes[child].move_ = None;
+                    self.root_visits = child_visits_sum.max(1.0);
+                    self.root_total = child_total;
+                    self.root = child;
+                    return;
+                }
+            }
+        }
+        // No reuse: drop the tree; next set_position rebuilds.
+        self.nodes.clear();
+        self.root = 0;
+        self.root_visits = 0.0;
+        self.root_total = 0.0;
+    }
+
+    fn node(&self, i: usize) -> &SearchNode {
+        &self.nodes[i]
+    }
+
+    fn node_mut(&mut self, i: usize) -> &mut SearchNode {
+        &mut self.nodes[i]
+    }
+
+    #[inline]
+    fn visits(&self, i: usize) -> f32 {
+        let n = &self.nodes[i];
+        match n.parent {
+            Some(p) => self.nodes[p].child_number_visits[n.parent_slot],
+            None => self.root_visits,
+        }
+    }
+
+    #[inline]
+    fn total(&self, i: usize) -> f32 {
+        let n = &self.nodes[i];
+        match n.parent {
+            Some(p) => self.nodes[p].child_total_value[n.parent_slot],
+            None => self.root_total,
+        }
+    }
+
+    #[inline]
+    fn add_visits(&mut self, i: usize, delta: f32) {
+        let (parent, slot) = {
+            let n = &self.nodes[i];
+            (n.parent, n.parent_slot)
+        };
+        match parent {
+            Some(p) => self.nodes[p].child_number_visits[slot] += delta,
+            None => self.root_visits += delta,
+        }
+    }
+
+    #[inline]
+    fn add_total(&mut self, i: usize, delta: f32) {
+        let (parent, slot) = {
+            let n = &self.nodes[i];
+            (n.parent, n.parent_slot)
+        };
+        match parent {
+            Some(p) => self.nodes[p].child_total_value[slot] += delta,
+            None => self.root_total += delta,
+        }
+    }
+
+    fn parent_q(&self, i: usize) -> f32 {
+        let n = &self.nodes[i];
+        if n.parent.is_none() {
+            return 0.0;
+        }
+        let v = self.visits(i).max(1.0);
+        -self.total(i) / v
+    }
+
+    fn child_scores(&self, i: usize) -> Vec<f32> {
+        let n = &self.nodes[i];
+        let nv = n.child_number_visits.len();
+        let mut q = vec![0.0f32; nv];
+        for k in 0..nv {
+            if n.child_number_visits[k] > 0.0 {
+                q[k] = n.child_total_value[k] / n.child_number_visits[k];
+            }
+        }
+        if !n.action_idxes.is_empty() {
+            let parent_q = self.parent_q(i);
+            let mut explored_prior = 0.0f32;
+            for k in 0..nv {
+                if n.child_number_visits[k] > 0.0 {
+                    explored_prior += n.child_priors[k];
+                }
+            }
+            let fpu = parent_q - self.params.fpu_reduction * (explored_prior.max(0.0)).sqrt();
+            for k in 0..nv {
+                if n.child_number_visits[k] <= 0.0 {
+                    q[k] = fpu;
+                }
+            }
+        }
+        let parent_visits = self.visits(i).max(1.0);
+        let u_scale = self.params.c_puct * parent_visits.sqrt();
+        let mut scores = vec![0.0f32; nv];
+        for k in 0..nv {
+            let u = u_scale * n.child_priors[k].max(0.0) / (1.0 + n.child_number_visits[k]);
+            scores[k] = q[k] + u;
+        }
+        scores
+    }
+
+    fn best_child(&self, i: usize) -> i32 {
+        let n = &self.nodes[i];
+        if n.action_idxes.is_empty() {
+            panic!("no legal moves from position");
+        }
+        let scores = self.child_scores(i);
+        let mut best = 0usize;
+        let mut best_v = f32::NEG_INFINITY;
+        for (k, &s) in scores.iter().enumerate() {
+            if s > best_v {
+                best_v = s;
+                best = k;
+            }
+        }
+        n.action_idxes[best]
+    }
+
+    fn maybe_add_child(&mut self, i: usize, action: i32) -> usize {
+        let copy_t0 = Instant::now();
+        let child_idx;
+        let parent = i;
+        {
+            let n = &self.nodes[parent];
+            if let Some(&slot) = n.action_to_slot.get(&action) {
+                if let Some(c) = n.children[slot] {
+                    child_idx = c;
+                    self.t_child_copy += ms(copy_t0);
+                    return child_idx;
+                }
+                // create
+                let mut child_board = n.board.clone();
+                let mv = movegen::decode_action(action, &child_board);
+                child_board.make_move(mv);
+                let child = SearchNode {
+                    board: child_board,
+                    move_: Some(action),
+                    parent: Some(parent),
+                    parent_slot: slot,
+                    is_expanded: false,
+                    children: Vec::new(),
+                    action_idxes: Vec::new(),
+                    action_to_slot: HashMap::new(),
+                    child_priors: Vec::new(),
+                    child_total_value: Vec::new(),
+                    child_number_visits: Vec::new(),
+                    add_root_noise: n.add_root_noise,
+                    terminal_known: false,
+                    terminal: None,
+                };
+                self.nodes.push(child);
+                let idx = self.nodes.len() - 1;
+                self.nodes[parent].children[slot] = Some(idx);
+                child_idx = idx;
+            } else {
+                panic!("action not legal in tree node");
+            }
+        }
+        self.t_child_copy += ms(copy_t0);
+        child_idx
+    }
+
+    fn expand(&mut self, i: usize, child_priors: &[f32]) {
+        let t0 = Instant::now();
+        let action_idxs = {
+            let board = self.node(i).board.clone();
+            // Keep python-chess move-generation order (slot order affects
+            // tie-breaking and the visit-based policy layout).
+            movegen::legal_action_indices(&board)
+        };
+        self.t_expand_moves += ms(t0);
+        let t1 = Instant::now();
+
+        let n = self.node(i);
+        if action_idxs.is_empty() {
+            let n = self.node_mut(i);
+            n.is_expanded = false;
+            n.action_idxes.clear();
+            n.action_to_slot.clear();
+            return;
+        }
+
+        let mut legal_priors = Vec::with_capacity(action_idxs.len());
+        let mut prior_sum = 0.0f32;
+        for &a in &action_idxs {
+            let p = child_priors[a as usize].max(0.0);
+            legal_priors.push(p);
+            prior_sum += p;
+        }
+        if prior_sum > 0.0 {
+            for p in legal_priors.iter_mut() {
+                *p /= prior_sum;
+            }
+        } else {
+            let u = 1.0 / action_idxs.len() as f32;
+            for p in legal_priors.iter_mut() {
+                *p = u;
+            }
+        }
+
+        let is_root = self.node(i).parent.is_none();
+        if self.node(i).add_root_noise && is_root && self.params.dirichlet_epsilon > 0.0 {
+            let alpha = self.params.dirichlet_alpha;
+            let n_actions = action_idxs.len();
+            let alpha_vec = vec![alpha; n_actions];
+            let noise = self.rng.dirichlet(&alpha_vec);
+            let eps = self.params.dirichlet_epsilon;
+            for k in 0..n_actions {
+                legal_priors[k] = (1.0 - eps) * legal_priors[k] + eps * noise[k];
+            }
+        }
+
+        let n = self.node_mut(i);
+        n.is_expanded = true;
+        n.action_idxes = action_idxs.clone();
+        n.action_to_slot = action_idxs.iter().enumerate().map(|(s, &a)| (a, s)).collect();
+        n.child_priors = legal_priors;
+        n.child_total_value = vec![0.0; n.action_idxes.len()];
+        n.child_number_visits = vec![0.0; n.action_idxes.len()];
+        n.children = vec![None; n.action_idxes.len()];
+        self.t_expand_priors += ms(t1);
+    }
+
+    fn select_leaf(&mut self) -> usize {
+        let t0 = Instant::now();
+        let mut current = self.root;
+        self.add_visits(current, 1.0);
+        loop {
+            let (is_expanded, terminal) = {
+                let n = &mut self.nodes[current];
+                // Compute + cache the terminal value for expanded nodes, exactly
+                // like python-chess's `get_terminal_value()` in the while
+                // condition of select_leaf.
+                let term = if n.is_expanded { n.terminal_value() } else { None };
+                (n.is_expanded, term)
+            };
+            if !is_expanded || terminal.is_some() {
+                break;
+            }
+            let best = self.best_child(current);
+            let vl = self.params.virtual_loss;
+            if vl > 0.0 && self.params.enable_batching {
+                let slot = *self
+                    .node(current)
+                    .action_to_slot
+                    .get(&best)
+                    .expect("best child slot");
+                let n = self.node_mut(current);
+                n.child_number_visits[slot] += vl;
+                n.child_total_value[slot] -= vl;
+            }
+            let child = self.maybe_add_child(current, best);
+            self.add_visits(child, 1.0);
+            current = child;
+        }
+        self.t_select_leaf += ms(t0);
+        current
+    }
+
+    fn backup(&mut self, leaf: usize, value_estimate: f32) {
+        let t0 = Instant::now();
+        let mut value = value_estimate;
+        let mut current = leaf;
+        loop {
+            self.add_total(current, -value);
+            value = -value;
+            match self.nodes[current].parent {
+                Some(p) => current = p,
+                None => break,
+            }
+        }
+        self.t_backup += ms(t0);
+    }
+
+    /// Reverse virtual losses along the path from leaf up to (but excluding)
+    /// the root's edge — mirrors `_evaluate_leaf_batch`.
+    fn undo_virtual_loss(&mut self, leaf: usize) {
+        let vl = self.params.virtual_loss;
+        if vl <= 0.0 {
+            return;
+        }
+        let mut node = leaf;
+        while let Some(p) = self.nodes[node].parent {
+            let slot = self.nodes[node].parent_slot;
+            let n = self.node_mut(p);
+            n.child_number_visits[slot] -= vl;
+            n.child_total_value[slot] += vl;
+            node = p;
+        }
+    }
+
+    fn best_visited_move(&self) -> i32 {
+        let root = &self.nodes[self.root];
+        if root.action_idxes.is_empty() {
+            let legal = movegen::legal_action_indices(&root.board);
+            return legal[0];
+        }
+        let visits = &root.child_number_visits;
+        if visits.is_empty() {
+            return root.action_idxes[0];
+        }
+        let sum: f32 = visits.iter().sum();
+        if sum <= 0.0 {
+            return root.action_idxes[0];
+        }
+        let mut best = 0usize;
+        let mut best_v = f32::NEG_INFINITY;
+        for (k, &v) in visits.iter().enumerate() {
+            if v > best_v {
+                best_v = v;
+                best = k;
+            }
+        }
+        root.action_idxes[best]
+    }
+
+    /// Evaluate a batch of leaves via the Python NN callback.
+    fn evaluate_leaf_batch(&mut self, py: Python<'_>, leaves: &[usize]) -> PyResult<()> {
+        // Deduplicate by node index.
+        let mut unique: Vec<usize> = Vec::new();
+        let mut counts: Vec<usize> = Vec::new();
+        let mut seen: HashMap<usize, usize> = HashMap::new();
+        for &l in leaves {
+            if let Some(&idx) = seen.get(&l) {
+                counts[idx] += 1;
+            } else {
+                seen.insert(l, unique.len());
+                unique.push(l);
+                counts.push(1);
+            }
+        }
+
+        let mut q_cache: HashMap<usize, f32> = HashMap::new();
+        let mut need_inference: Vec<usize> = Vec::new();
+
+        for &l in &unique {
+            let key = self.node(l).board.key();
+            if let Some(entry) = self.tt.probe(key) {
+                q_cache.insert(l, entry.q);
+                if !entry.raw_priors.is_empty() {
+                    // Reconstruct the full 4672-vector and expand.
+                    let mut full = vec![0.0f32; MOVE_REPRESENTATION_SIZE];
+                    for (k, &a) in entry.actions.iter().enumerate() {
+                        full[a as usize] = entry.raw_priors[k];
+                    }
+                    self.expand(l, &full);
+                }
+                continue;
+            }
+            need_inference.push(l);
+        }
+
+        if !need_inference.is_empty() {
+            let batch_t0 = Instant::now();
+            let n = need_inference.len();
+            let mut flat = Vec::with_capacity(n * 16 * 64);
+            for &l in &need_inference {
+                let board = self.node(l).board.clone();
+                let mut buf = vec![0f32; 16 * 64];
+                crate::encode::encode_board(&board, &mut buf);
+                flat.extend_from_slice(&buf);
+            }
+            self.t_batch_encode += ms(batch_t0);
+
+            let net_t0 = Instant::now();
+            // Call infer(flat_array, n) -> (priors (n,4672) f32, q (n,) f32)
+            let flat_arr = numpy::PyArray1::from_vec(py, flat);
+            let args = PyTuple::new(py, [flat_arr.into_any().unbind(), n.into_py(py)])?;
+            let out = self.infer.call1(py, args)?;
+            let tuple = out.bind(py).downcast::<PyTuple>()?;
+            let priors_py: Bound<'_, numpy::PyArray2<f32>> = tuple.get_item(0)?.extract()?;
+            let q_py: Bound<'_, numpy::PyArray1<f32>> = tuple.get_item(1)?.extract()?;
+            let priors = unsafe { priors_py.as_slice()? };
+            let qs = unsafe { q_py.as_slice()? };
+            self.t_network += ms(net_t0);
+
+            for (k, &l) in need_inference.iter().enumerate() {
+                let q_val = qs[k];
+                q_cache.insert(l, q_val);
+                let priors_row = &priors[k * MOVE_REPRESENTATION_SIZE..(k + 1) * MOVE_REPRESENTATION_SIZE];
+                self.expand(l, priors_row);
+                // TT store with raw priors at legal actions.
+                let key = self.node(l).board.key();
+                let actions = self.node(l).action_idxes.clone();
+                if !actions.is_empty() {
+                    let raw: Vec<f32> = actions.iter().map(|&a| priors_row[a as usize]).collect();
+                    self.tt.store(key, q_val, raw, actions, 0, false);
+                } else {
+                    self.tt.store_q_only(key, q_val);
+                }
+            }
+        }
+
+        for (k, &l) in unique.iter().enumerate() {
+            let q_val = *q_cache.get(&l).expect("q cached");
+            self.undo_virtual_loss(l);
+            for _ in 0..counts[k] {
+                self.backup(l, q_val);
+            }
+        }
+        Ok(())
+    }
+
+    /// Current root node's slot arrays (action_idxes, priors, visits). Used to
+    /// expose a UCTNode-compatible surface to Python (tests/inspection).
+    pub fn root_stats(&self) -> (Vec<i32>, Vec<f32>, Vec<f32>) {
+        let r = &self.nodes[self.root];
+        (r.action_idxes.clone(), r.child_priors.clone(), r.child_number_visits.clone())
+    }
+
+    /// Run the search from the current root.
+    pub fn run(&mut self, py: Python<'_>, num_reads: usize, add_root_noise: bool) -> PyResult<SearchOutput> {
+        self.reset_timers();
+        self.tt.clear();
+        self.nodes[self.root].add_root_noise = add_root_noise;
+        self.nodes[self.root].terminal_known = false;
+        self.nodes[self.root].terminal = None;
+        self.root_visits = 0.0;
+        self.root_total = 0.0;
+
+        let mut num_reads = num_reads;
+
+        if !self.nodes[self.root].is_expanded {
+            let t0 = Instant::now();
+            let leaf = self.select_leaf();
+            self.t_terminal += ms(t0);
+            let value = self.nodes[leaf].terminal_value();
+            if value.is_some() {
+                let v = value.unwrap();
+                let key = self.nodes[leaf].board.key();
+                self.tt.store_q_only(key, v);
+                self.backup(leaf, v);
+            } else {
+                self.evaluate_leaf_batch(py, &[leaf])?;
+                num_reads = num_reads.saturating_sub(1);
+            }
+        }
+
+        let mut leaf_batch: Vec<usize> = Vec::with_capacity(self.params.inference_batch_size);
+        for i in 0..num_reads {
+            let t0 = Instant::now();
+            let leaf = self.select_leaf();
+            self.t_terminal += ms(t0);
+            let value = self.nodes[leaf].terminal_value();
+            if let Some(v) = value {
+                let key = self.nodes[leaf].board.key();
+                self.tt.store_q_only(key, v);
+                self.backup(leaf, v);
+                continue;
+            }
+            leaf_batch.push(leaf);
+            let flush = leaf_batch.len() >= self.params.inference_batch_size || i == num_reads - 1;
+            if flush {
+                self.evaluate_leaf_batch(py, &leaf_batch)?;
+                leaf_batch.clear();
+            }
+        }
+
+        let t0 = Instant::now();
+        let best = self.best_visited_move();
+        self.t_best_move += ms(t0);
+
+        let root = &self.nodes[self.root];
+        let mut policy = vec![0.0f32; MOVE_REPRESENTATION_SIZE];
+        if !root.action_idxes.is_empty() {
+            let visit_sum: f32 = root.child_number_visits.iter().sum();
+            if visit_sum > 0.0 {
+                for (k, &a) in root.action_idxes.iter().enumerate() {
+                    policy[a as usize] = root.child_number_visits[k] / visit_sum;
+                }
+            } else {
+                let u = 1.0 / root.action_idxes.len() as f32;
+                for &a in &root.action_idxes {
+                    policy[a as usize] = u;
+                }
+            }
+        }
+
+        let q = if self.root_visits > 0.0 {
+            self.root_total / self.root_visits
+        } else {
+            0.0
+        };
+
+        let timings = vec![
+            ("select_leaf".to_string(), self.t_select_leaf),
+            ("child_copy_push".to_string(), self.t_child_copy),
+            ("expand_legal_actions".to_string(), self.t_expand_moves),
+            ("expand_priors".to_string(), self.t_expand_priors),
+            ("batch_encode".to_string(), self.t_batch_encode),
+            ("network_inference".to_string(), self.t_network),
+            ("backup".to_string(), self.t_backup),
+            ("terminal_check".to_string(), self.t_terminal),
+            ("best_move".to_string(), self.t_best_move),
+        ];
+
+        Ok(SearchOutput {
+            best_action: best,
+            policy,
+            q,
+            root_visits: self.root_visits,
+            timings,
+            tt_probes: self.tt.probes,
+            tt_hits_q: self.tt.hits_q,
+            tt_hits_policy: self.tt.hits_policy,
+            tt_stores: self.tt.stores,
+        })
+    }
+}
+
+#[inline]
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
