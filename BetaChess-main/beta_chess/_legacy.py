@@ -40,259 +40,14 @@ from beta_chess.model import ChessNet
 
 INPUT_CHANNELS = encoding.INPUT_CHANNELS
 MOVE_REPRESENTATION_SIZE = encoding.MOVE_REPRESENTATION_SIZE
-NUM_RESIDUAL_BLOCKS = 8
-CONV_CHANNELS = 128
-SE_CHANNELS = 16
-POLICY_CHANNELS = 32
-VALUE_FC_SIZE = 64
-BATCH_SIZE = 64
-PATIENCE = 32
-PRINT_INTERVAL = 16
-LEARNING_RATE = 0.002
-LR_STEP_SIZE = 64
-LR_GAMMA = 0.5
-NUM_EPOCHS = 256
-POLICY_LOSS_WEIGHT = 1.0
-VALUE_LOSS_WEIGHT = 1.0
-Q_LOSS_WEIGHT = 0.5
-WEIGHT_DECAY = 1e-2
-WARMUP_EPOCHS = 5
-GRAD_CLIP_NORM = 1.0
-MOVES_LEFT_LOSS_WEIGHT = 0.1
-MOVES_LEFT_FC_SIZE = 64
-LR_SCHEDULER = "cosine"
-GRADIENT_ACCUMULATION_STEPS = 1
-SAVE_LOSS_PLOT = False
-USE_AMSGRAD = False
-MAX_TRAIN_POSITIONS_AUTO = True
-PROFILE_RESOURCES = False
-CHECKPOINT_PREFIX = "current_net_trained8"
-MAX_REPLAY_POSITIONS = 50000
-MAX_TRAIN_POSITIONS = 150000
-MAX_EXTERNAL_POSITIONS = 50000
-HUMAN_DATA_DIR = "datasets/human_antichess"
-BOOK_DATA_DIR = "datasets/book"
-SOLVED_DATA_DIR = "datasets/solved"
-LEGACY_DATA_DIR = "datasets/legacy_model"
-OPENING_BOOK_DATA_DIR = "datasets/opening_book"
-SOURCE_FRACTION_LIMITS = {
-    "lichess": 0.2,
-    "book": 0.1,
-    "solved": 0.1,
-    "opening_book": 0.05,
-}
-SOURCE_WEIGHTS = {
-    "selfplay": (1.0, 1.0, 1.0),
-    "solved": (1.0, 1.0, 0.0),
-    "book": (0.2, 0.0, 0.0),
-    "lichess": (0.15, 0.0, 0.0),
-    "opening_book": (0.0, 0.8, 0.0),
-    "unknown": (1.0, 1.0, 0.0),
-}
-PER_BATCH_SOURCE_QUOTAS = False
-SOURCE_BATCH_QUOTAS = {}
-AUGMENT_SYMMETRY = False
-CURRICULUM_ENABLED = False
-CURRICULUM_PHASES = []
-CHECKPOINT_INTERVAL_EPOCHS = 0
-LICHESS_EXHAUSTED_FLOOR = 0.02
-MAX_LICHESS_SHARDS_PER_ITER = 8
-LICHESS_WINDOW_RAM_AWARE = True
-_FORCE_NUM_WORKERS = None
-WATCHDOG_ENABLED = False
-WATCHDOG_GPU_MAX_TEMP = 80
-WATCHDOG_RAM_MAX_MB = 0
-WATCHDOG_CPU_MAX_USAGE = 95
-WATCHDOG_CONSECUTIVE_CHECKS = 2
-OVF_STREAK = 0
-LOG_ACTIVATIONS = False
-
-_settings_loaded = False
 
 
 def load_settings():
-    global INPUT_CHANNELS, NUM_RESIDUAL_BLOCKS, BATCH_SIZE, PATIENCE, PRINT_INTERVAL
-    global LEARNING_RATE, LR_STEP_SIZE, LR_GAMMA, NUM_EPOCHS, CONV_CHANNELS
-    global SE_CHANNELS, POLICY_CHANNELS, VALUE_FC_SIZE, POLICY_LOSS_WEIGHT
-    global VALUE_LOSS_WEIGHT, Q_LOSS_WEIGHT, MAX_REPLAY_POSITIONS, MAX_TRAIN_POSITIONS
-    global \
-        MAX_EXTERNAL_POSITIONS, \
-        HUMAN_DATA_DIR, \
-        BOOK_DATA_DIR, \
-        SOLVED_DATA_DIR, \
-        LEGACY_DATA_DIR, \
-        OPENING_BOOK_DATA_DIR
-    global SOURCE_FRACTION_LIMITS, SOURCE_WEIGHTS, PER_BATCH_SOURCE_QUOTAS, SOURCE_BATCH_QUOTAS, AUGMENT_SYMMETRY
-    global CURRICULUM_ENABLED, CURRICULUM_PHASES, CHECKPOINT_INTERVAL_EPOCHS
-    global WEIGHT_DECAY, WARMUP_EPOCHS, GRAD_CLIP_NORM, MOVES_LEFT_LOSS_WEIGHT, MOVES_LEFT_FC_SIZE, LR_SCHEDULER
-    global GRADIENT_ACCUMULATION_STEPS, SAVE_LOSS_PLOT, PROFILE_RESOURCES, USE_AMSGRAD
-    global DEVICE_SETTING, _DEVICE
-    global MAX_TRAIN_POSITIONS_AUTO, CHECKPOINT_PREFIX
-    global LICHESS_EXHAUSTED_FLOOR
-    global MAX_LICHESS_SHARDS_PER_ITER, LICHESS_WINDOW_RAM_AWARE
-    global WATCHDOG_ENABLED, WATCHDOG_GPU_MAX_TEMP, WATCHDOG_RAM_MAX_MB
-    global WATCHDOG_CPU_MAX_USAGE, WATCHDOG_CONSECUTIVE_CHECKS
-    global OVF_STREAK
-    global LOG_ACTIVATIONS
-    global _settings_loaded
+    """Compatibility stub — real config is read via config.load_config().
 
-    if _settings_loaded:
-        return
-    _settings_loaded = True
-
-    from config import load_config
-
-    cfg = load_config()
-    t = cfg.training
-    d = cfg.data
-    g = cfg.general
-    wd = cfg.watchdog
-    dg = cfg.diagnostics
-
-    DEVICE_SETTING = str(g.device)
-    global _DEVICE
-    _DEVICE = get_best_available_device(DEVICE_SETTING)
-    PROFILE_RESOURCES = bool(g.profile_resources)
-    LOG_ACTIVATIONS = bool(dg.log_activations)
-    INPUT_CHANNELS = int(t.input_channels)
-    NUM_RESIDUAL_BLOCKS = int(t.num_residual_blocks)
-    BATCH_SIZE = int(t.batch_size)
-    PATIENCE = int(t.patience)
-    OVF_STREAK = int(t.overfit_val_rise_streak)
-    PRINT_INTERVAL = int(t.print_interval)
-    LEARNING_RATE = float(t.learning_rate)
-    LR_STEP_SIZE = int(t.lr_step_size)
-    LR_GAMMA = float(t.lr_gamma)
-    NUM_EPOCHS = int(t.num_epochs)
-    CONV_CHANNELS = int(t.conv_channels)
-    SE_CHANNELS = int(t.se_channels)
-    POLICY_CHANNELS = int(t.policy_channels)
-    VALUE_FC_SIZE = int(t.value_fc_size)
-    POLICY_LOSS_WEIGHT = float(t.policy_loss_weight)
-    VALUE_LOSS_WEIGHT = float(t.value_loss_weight)
-    Q_LOSS_WEIGHT = float(t.q_loss_weight)
-    MOVES_LEFT_LOSS_WEIGHT = float(t.moves_left_loss_weight)
-    MOVES_LEFT_FC_SIZE = int(t.moves_left_fc_size)
-    WEIGHT_DECAY = float(t.weight_decay)
-    WARMUP_EPOCHS = int(t.warmup_epochs)
-    GRAD_CLIP_NORM = float(t.grad_clip_norm)
-    LR_SCHEDULER = str(t.lr_scheduler)
-    GRADIENT_ACCUMULATION_STEPS = int(t.gradient_accumulation_steps)
-    SAVE_LOSS_PLOT = bool(t.save_loss_plot)
-    USE_AMSGRAD = bool(t.use_amsgrad)
-    MAX_TRAIN_POSITIONS_AUTO = bool(t.max_train_positions_auto)
-    MAX_REPLAY_POSITIONS = int(t.max_replay_positions)
-    MAX_TRAIN_POSITIONS = int(t.max_train_positions)
-    MAX_EXTERNAL_POSITIONS = int(d.max_external_positions)
-    HUMAN_DATA_DIR = str(d.human_data_dir)
-    BOOK_DATA_DIR = str(d.book_data_dir)
-    SOLVED_DATA_DIR = str(d.solved_data_dir)
-    LEGACY_DATA_DIR = str(d.legacy_data_dir)
-    OPENING_BOOK_DATA_DIR = str(d.opening_book_data_dir)
-    SOURCE_FRACTION_LIMITS = {
-        "lichess": float(d.max_lichess_fraction),
-        "book": float(d.max_book_fraction),
-        "solved": float(d.max_solved_fraction),
-        "legacy": float(d.max_legacy_fraction),
-        "opening_book": float(d.max_opening_book_fraction),
-    }
-    SOURCE_WEIGHTS = {
-        "selfplay": (
-            float(d.selfplay_policy_weight),
-            float(d.selfplay_value_weight),
-            float(getattr(d, "selfplay_moves_left_weight", 1.0)),
-        ),
-        "solved": (
-            float(d.solved_policy_weight),
-            float(d.solved_value_weight),
-            float(getattr(d, "solved_moves_left_weight", 0.0)),
-        ),
-        "book": (
-            float(d.book_policy_weight),
-            float(d.book_value_weight),
-            float(getattr(d, "book_moves_left_weight", 0.0)),
-        ),
-        "lichess": (
-            float(d.lichess_policy_weight),
-            float(d.lichess_value_weight),
-            float(getattr(d, "lichess_moves_left_weight", 0.0)),
-        ),
-        "legacy": (
-            float(d.legacy_policy_weight),
-            float(d.legacy_value_weight),
-            float(d.legacy_moves_left_weight),
-        ),
-        "opening_book": (
-            float(d.opening_book_policy_weight),
-            float(d.opening_book_value_weight),
-            float(getattr(d, "opening_book_moves_left_weight", 0.0)),
-        ),
-        "unknown": (
-            float(d.unknown_policy_weight),
-            float(d.unknown_value_weight),
-            float(getattr(d, "unknown_moves_left_weight", 0.0)),
-        ),
-    }
-    PER_BATCH_SOURCE_QUOTAS = bool(d.per_batch_source_quotas)
-    SOURCE_BATCH_QUOTAS = d.source_batch_quotas
-    AUGMENT_SYMMETRY = bool(d.augment_symmetry)
-
-    CURRICULUM_ENABLED = bool(d.curriculum_enabled)
-    CURRICULUM_PHASES = d.curriculum_phases
-    LICHESS_EXHAUSTED_FLOOR = float(d.lichess_exhausted_floor)
-    MAX_LICHESS_SHARDS_PER_ITER = int(d.max_lichess_shards_per_iter)
-    LICHESS_WINDOW_RAM_AWARE = bool(d.lichess_window_ram_aware)
-
-    WATCHDOG_ENABLED = bool(wd.enabled)
-    WATCHDOG_GPU_MAX_TEMP = int(wd.gpu_max_temp_c)
-    WATCHDOG_RAM_MAX_MB = int(wd.ram_max_mb)
-    WATCHDOG_CPU_MAX_USAGE = int(wd.cpu_max_usage_pct)
-    WATCHDOG_CONSECUTIVE_CHECKS = int(wd.consecutive_checks)
-
-    CHECKPOINT_INTERVAL_EPOCHS = int(t.checkpoint_interval_epochs)
-    CHECKPOINT_PREFIX = f"current_net_b{NUM_RESIDUAL_BLOCKS}c{CONV_CHANNELS}"
-
-    if INPUT_CHANNELS != encoding.INPUT_CHANNELS:
-        raise ValueError(
-            f"settings.json training.input_channels={INPUT_CHANNELS} does not match "
-            f"encoding.INPUT_CHANNELS={encoding.INPUT_CHANNELS}"
-        )
-
-    print("Loaded training settings")
-    print(f"INPUT_CHANNELS: {INPUT_CHANNELS}")
-    print(f"NUM_RESIDUAL_BLOCKS: {NUM_RESIDUAL_BLOCKS}")
-    print(f"CONV_CHANNELS: {CONV_CHANNELS}")
-    print(f"SE_CHANNELS: {SE_CHANNELS}")
-    print(f"POLICY_CHANNELS: {POLICY_CHANNELS}")
-    print(f"VALUE_FC_SIZE: {VALUE_FC_SIZE}")
-    print(f"POLICY_LOSS_WEIGHT: {POLICY_LOSS_WEIGHT}")
-    print(f"VALUE_LOSS_WEIGHT: {VALUE_LOSS_WEIGHT}")
-    print(f"Q_LOSS_WEIGHT: {Q_LOSS_WEIGHT}")
-    print(f"MOVES_LEFT_LOSS_WEIGHT: {MOVES_LEFT_LOSS_WEIGHT}")
-    print(f"BATCH_SIZE: {BATCH_SIZE}")
-    print(f"LEARNING_RATE: {LEARNING_RATE}")
-    print(f"WEIGHT_DECAY: {WEIGHT_DECAY}")
-    print(f"WARMUP_EPOCHS: {WARMUP_EPOCHS}")
-    print(f"GRAD_CLIP_NORM: {GRAD_CLIP_NORM}")
-    print(f"LR_SCHEDULER: {LR_SCHEDULER}")
-    print(f"GRADIENT_ACCUMULATION_STEPS: {GRADIENT_ACCUMULATION_STEPS}")
-    print(f"SAVE_LOSS_PLOT: {SAVE_LOSS_PLOT}")
-    print(f"NUM_EPOCHS: {NUM_EPOCHS}")
-    print(f"MAX_REPLAY_POSITIONS: {MAX_REPLAY_POSITIONS}")
-    print(f"MAX_TRAIN_POSITIONS: {MAX_TRAIN_POSITIONS}")
-    print(f"MAX_EXTERNAL_POSITIONS: {MAX_EXTERNAL_POSITIONS}")
-    print(f"EXTERNAL_DATA_DIRS: lichess={HUMAN_DATA_DIR}, book={BOOK_DATA_DIR}, solved={SOLVED_DATA_DIR}")
-    print(f"SOURCE_FRACTION_LIMITS: {SOURCE_FRACTION_LIMITS}")
-    print(f"SOURCE_WEIGHTS: {SOURCE_WEIGHTS}")
-    if WATCHDOG_ENABLED:
-        limits = []
-        if WATCHDOG_GPU_MAX_TEMP > 0:
-            limits.append(f"GPU>{WATCHDOG_GPU_MAX_TEMP}C")
-        if WATCHDOG_RAM_MAX_MB > 0:
-            limits.append(f"RAM>{WATCHDOG_RAM_MAX_MB}MB")
-    if WATCHDOG_CPU_MAX_USAGE < 100:
-        limits.append(f"CPU>{WATCHDOG_CPU_MAX_USAGE}%")
-    print(f"WATCHDOG: {' '.join(limits)} after {WATCHDOG_CONSECUTIVE_CHECKS} consecutive checks")
+    Retained for legacy callers (tests); only initializes the device cache.
+    """
+    get_device()
 
 
 _DEVICE = None
@@ -332,8 +87,13 @@ def get_device(cfg=None):
 DEVICE = get_device()
 
 
+def set_device(device):
+    """Override the cached device (used by pipeline --device CLI flag)."""
+    global _DEVICE
+    _DEVICE = device
+
+
 def train(net, dataset, iteration=0, cfg=None):
-    load_settings()
     if cfg is None:
         from config import load_config
 
@@ -342,22 +102,30 @@ def train(net, dataset, iteration=0, cfg=None):
     t = cfg.training
     d = cfg.data
     dg = cfg.diagnostics
+    g = cfg.general
+    rt = cfg.runtime
 
-    # [D2.3] Remaining globals: CLI-overridable (PROFILE_RESOURCES, AUGMENT_SYMMETRY,
-    # _FORCE_NUM_WORKERS, SOURCE_BATCH_QUOTAS, MAX_TRAIN_POSITIONS*) or self-mutating
-    # (MAX_*_POSITIONS via detect_optimal_dataset_sizes, DEVICE via --device, CHECKPOINT_PREFIX).
-    # These migrate to cfg.runtime in D2.3.
+    # Resolve CLI-overridable values: runtime overrides win over settings.json.
+    profile_resources = rt.profile_resources if rt.profile_resources is not None else g.profile_resources
+    augment_symmetry = rt.augment_symmetry if rt.augment_symmetry is not None else d.augment_symmetry
+    force_num_workers = rt.force_num_workers if rt.force_num_workers is not None else t._force_num_workers
+    batch_quotas = d._phase_batch_quotas if d._phase_batch_quotas else d.source_batch_quotas
+    ckpt_prefix = f"current_net_b{t.num_residual_blocks}c{t.conv_channels}"
 
-    global MAX_TRAIN_POSITIONS, MAX_REPLAY_POSITIONS, MAX_EXTERNAL_POSITIONS
-    if MAX_TRAIN_POSITIONS_AUTO:
-        MAX_TRAIN_POSITIONS, MAX_REPLAY_POSITIONS, MAX_EXTERNAL_POSITIONS = detect_optimal_dataset_sizes()
+    max_train_auto = (
+        rt.max_train_positions_auto if rt.max_train_positions_auto is not None else t.max_train_positions_auto
+    )
+    if max_train_auto:
+        max_train = detect_optimal_dataset_sizes()[0]
+    else:
+        max_train = rt.max_train_positions if rt.max_train_positions is not None else t.max_train_positions
 
-    rows = _cap_rows(_coerce_dataset_rows(dataset), MAX_TRAIN_POSITIONS)
+    rows = _cap_rows(_coerce_dataset_rows(dataset), max_train)
     _t0 = time.time()
     previous_games = load_some_previous_games(iteration - 1)
     if len(previous_games) > 0:
         rows.extend(previous_games.tolist())
-        rows = _cap_rows(rows, MAX_TRAIN_POSITIONS)
+        rows = _cap_rows(rows, max_train)
     print(f"[TIMING] load_some_previous_games = {time.time() - _t0:.1f}s, {len(previous_games)} rows")
 
     _t0 = time.time()
@@ -366,7 +134,7 @@ def train(net, dataset, iteration=0, cfg=None):
         rows.extend(external_rows)
         curriculum_limits = get_curriculum_fraction_limits(iteration, lichess_exhausted)
         rows = apply_source_fraction_limits(rows, fraction_limits=curriculum_limits)
-        rows = _cap_rows(rows, MAX_TRAIN_POSITIONS)
+        rows = _cap_rows(rows, max_train)
     if lichess_exhausted:
         print(
             f"[Data] iteration {iteration}: all lichess shards consumed, cycling with floor={d.lichess_exhausted_floor}"
@@ -438,7 +206,7 @@ def train(net, dataset, iteration=0, cfg=None):
     if split_idx >= len(dataset):
         split_idx = len(dataset) - 1
 
-    train_set = BoardData(dataset[:split_idx], augment_symmetry=AUGMENT_SYMMETRY)
+    train_set = BoardData(dataset[:split_idx], augment_symmetry=augment_symmetry)
     val_set = BoardData(dataset[split_idx:], augment_symmetry=False)
     print(f"train source counts: {dict(train_set.source_counts())}")
     print(f"validation source counts: {dict(val_set.source_counts())}")
@@ -447,8 +215,8 @@ def train(net, dataset, iteration=0, cfg=None):
 
     # Auto-detect safe num_workers (or use override)
     est_bytes = _estimate_dataset_memory(rows)
-    if _FORCE_NUM_WORKERS is not None:
-        nw = _FORCE_NUM_WORKERS
+    if force_num_workers is not None:
+        nw = force_num_workers
         print(f"[DataLoader] Forced num_workers={nw} (CLI override)")
     else:
         nw = _safe_num_workers(est_bytes, max_workers=min(4, os.cpu_count() or 2))
@@ -488,13 +256,13 @@ def train(net, dataset, iteration=0, cfg=None):
                 0,
             )
 
-    if d.per_batch_source_quotas and SOURCE_BATCH_QUOTAS:
+    if d.per_batch_source_quotas and batch_quotas:
         train_sources = set(train_set.sources)
-        quota_sources_available = train_sources & set(SOURCE_BATCH_QUOTAS.keys())
+        quota_sources_available = train_sources & set(batch_quotas.keys())
         if not quota_sources_available:
             train_loader, _ = _safe_create_loader(train_set, True, t.batch_size, nw, pin_memory)
         else:
-            batch_sampler = SourceQuotaBatchSampler(train_set, t.batch_size, SOURCE_BATCH_QUOTAS)
+            batch_sampler = SourceQuotaBatchSampler(train_set, t.batch_size, batch_quotas)
             try:
                 train_loader = DataLoader(
                     train_set,
@@ -524,7 +292,7 @@ def train(net, dataset, iteration=0, cfg=None):
 
     try:
         best_val_loss = float("inf")
-        best_checkpoint_path = f"model_data/{CHECKPOINT_PREFIX}_iter{iteration + 1}.pth.tar"
+        best_checkpoint_path = f"model_data/{ckpt_prefix}_iter{iteration + 1}.pth.tar"
         saved_best = False
         counter = 0
         watchdog_violations = 0
@@ -561,7 +329,7 @@ def train(net, dataset, iteration=0, cfg=None):
         q_loss_weight = get_q_loss_weight(iteration)
         print(f"Q-loss weight for iteration {iteration}: {q_loss_weight}")
 
-        if PROFILE_RESOURCES:
+        if profile_resources:
             _log_memory("Train start")
             gc.collect()
 
@@ -579,7 +347,7 @@ def train(net, dataset, iteration=0, cfg=None):
             total_train_policy_loss = 0.0
             total_train_value_loss = 0.0
             total_train_moves_left_loss = 0.0
-            if PROFILE_RESOURCES:
+            if profile_resources:
                 cum_data_ms = 0.0
                 cum_fwd_ms = 0.0
                 cum_bwd_opt_ms = 0.0
@@ -587,7 +355,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 cum_data_ms = cum_fwd_ms = cum_bwd_opt_ms = 0.0
 
             for i, data in enumerate(train_loader, 0):
-                if PROFILE_RESOURCES:
+                if profile_resources:
                     t0 = time.perf_counter()
                 (
                     state,
@@ -607,7 +375,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 policy_weight = policy_weight.to(DEVICE, non_blocking=True).float()
                 value_weight = value_weight.to(DEVICE, non_blocking=True).float()
                 moves_left = moves_left.to(DEVICE, non_blocking=True).float()
-                if PROFILE_RESOURCES:
+                if profile_resources:
                     t1 = time.perf_counter()
 
                 with torch.amp.autocast("cuda", enabled=torch.cuda.is_available()):
@@ -623,7 +391,7 @@ def train(net, dataset, iteration=0, cfg=None):
                         moves_left_pred=moves_left_pred,
                         return_parts=True,
                     )
-                if PROFILE_RESOURCES:
+                if profile_resources:
                     t2 = time.perf_counter()
 
                 scaler.scale(loss).backward()
@@ -633,13 +401,13 @@ def train(net, dataset, iteration=0, cfg=None):
                     scaler.step(optimizer)
                     scaler.update()
                     optimizer.zero_grad(set_to_none=True)
-                if PROFILE_RESOURCES:
+                if profile_resources:
                     t3 = time.perf_counter()
                 total_train_loss += loss.item()
                 total_train_policy_loss += policy_loss.item()
                 total_train_value_loss += value_loss.item()
                 total_train_moves_left_loss += moves_left_loss.item()
-                if PROFILE_RESOURCES:
+                if profile_resources:
                     cum_data_ms += (t1 - t0) * 1000.0
                     cum_fwd_ms += (t2 - t1) * 1000.0
                     cum_bwd_opt_ms += (t3 - t2) * 1000.0
@@ -744,14 +512,14 @@ def train(net, dataset, iteration=0, cfg=None):
                     else ""
                 )
             )
-            if PROFILE_RESOURCES:
+            if profile_resources:
                 print(
                     f"Epoch timing: data_load={cum_data_ms:.0f}ms "
                     f"forward={cum_fwd_ms:.0f}ms backward+opt={cum_bwd_opt_ms:.0f}ms "
                     f"({cum_data_ms / batches:.2f}/{cum_fwd_ms / batches:.2f}/{cum_bwd_opt_ms / batches:.2f}ms per batch)"
                 )
 
-            if PROFILE_RESOURCES:
+            if profile_resources:
                 _log_memory(f"Epoch {epoch + 1} end")
 
             val_did_run = epoch % 4 == 3 or epoch == t.num_epochs - 1
@@ -840,7 +608,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 print("[WATCHDOG] Checkpoint saved. Resume later with: python pipeline.py")
                 raise SystemExit(0)
 
-        if PROFILE_RESOURCES:
+        if profile_resources:
             _log_memory("Train complete")
 
         if t.save_loss_plot:
@@ -1116,22 +884,24 @@ def train(net, dataset, iteration=0, cfg=None):
 
 
 def create_beta_net(iteration=0):
-    load_settings()
+    from config import load_config
+
+    t = load_config().training
     net = ChessNet()
     current_path = os.path.dirname(os.path.realpath(__file__))
     save_path = os.path.join(
         current_path,
         "model_data",
-        f"{CHECKPOINT_PREFIX}_iter{iteration}.pth.tar",
+        f"current_net_b{t.num_residual_blocks}c{t.conv_channels}_iter{iteration}.pth.tar",
     )
     save_model_checkpoint(net, save_path)
     print(
-        f"Initial network created with {NUM_RESIDUAL_BLOCKS} residual blocks, {CONV_CHANNELS} channels, WDL value head"
+        f"Initial network created with {t.num_residual_blocks} residual blocks, "
+        f"{t.conv_channels} channels, WDL value head"
     )
     return net
 
 
-# --- inlined from trainer.py ---
 def compile_model(net, mode="reduce-overhead"):
     """Compile a ChessNet. Returns compiled module or original on failure."""
     if not hasattr(torch, "compile"):

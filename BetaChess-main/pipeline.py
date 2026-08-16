@@ -18,7 +18,6 @@ import torch.multiprocessing as mp
 
 import benchmark
 import beta_chess
-import beta_chess._legacy as _bc
 from beta_chess import (
     ChessNet,
     _iter_shard_files,
@@ -28,6 +27,7 @@ from beta_chess import (
     get_device,
     load_model_checkpoint,
     save_model_checkpoint,
+    set_device,
     train,
 )
 from evaluation import (
@@ -80,7 +80,6 @@ _compile_mode = "reduce-overhead"
 
 _settings_loaded = False
 
-_FORCE_NUM_WORKERS = None
 _NO_TRAIN = False
 
 ENDGAME_VALIDATION_ENABLED = False
@@ -174,8 +173,15 @@ def load_settings():
 DEVICE = get_device()
 
 
+def checkpoint_prefix():
+    from config import load_config
+
+    t = load_config().training
+    return f"current_net_b{t.num_residual_blocks}c{t.conv_channels}"
+
+
 def checkpoint_path(iteration):
-    return os.path.join("./model_data/", f"{beta_chess.CHECKPOINT_PREFIX}_iter{iteration}.pth.tar")
+    return os.path.join("./model_data/", f"{checkpoint_prefix()}_iter{iteration}.pth.tar")
 
 
 def save_checkpoint(iteration, status="paused"):
@@ -309,20 +315,18 @@ def _apply_iteration_phase_config(iteration):
     sw = config.get("source_weights")
     if sw:
         for src, vals in sw.items():
-            beta_chess.SOURCE_WEIGHTS[src] = vals
             cfg.data._phase_source_weights[src] = (float(vals[0]), float(vals[1]), float(vals[2]))
         phase_range = f"{config.get('phase_start', '?')}-{config.get('phase_end', '?')}"
         print(
-            f"[Phase {phase_range}] Source weights: { {k: v for k, v in beta_chess.SOURCE_WEIGHTS.items() if k in ('selfplay', 'lichess')} }"
+            f"[Phase {phase_range}] Source weights: "
+            f"{ {k: v for k, v in cfg.data._phase_source_weights.items() if k in ('selfplay', 'lichess')} }"
         )
     bq = config.get("batch_quotas")
     if bq:
-        _bc.SOURCE_BATCH_QUOTAS = bq
         cfg.data._phase_batch_quotas = bq
         print(f"[Phase {phase_range}] Batch quotas: {bq}")
     ls = config.get("lichess_shards")
     if ls is not None:
-        _bc.MAX_LICHESS_SHARDS_PER_ITER = int(ls)
         cfg.data._phase_lichess_shards = int(ls)
         print(f"[Phase {phase_range}] Lichess shards/iter: {ls}")
 
@@ -705,6 +709,9 @@ def _gpu_info():
 
 
 def print_startup_banner(start_iteration, legacy_info, skip_legacy):
+    from config import load_config
+
+    t = load_config().training
     from beta_chess import ChessNet as _CN
 
     _tmp = _CN()
@@ -720,11 +727,11 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
     print("=" * 70)
 
     print(
-        f"  Current model:   {beta_chess.NUM_RESIDUAL_BLOCKS} blocks x {beta_chess.CONV_CHANNELS} channels"
+        f"  Current model:   {t.num_residual_blocks} blocks x {t.conv_channels} channels"
         f"  |  ~{_params_m:.1f}M params"
-        f"  |  batch {beta_chess.BATCH_SIZE}"
+        f"  |  batch {t.batch_size}"
     )
-    print(f"  Checkpoint dir:  model_data/{beta_chess.CHECKPOINT_PREFIX}_*")
+    print(f"  Checkpoint dir:  model_data/{checkpoint_prefix()}_*")
     print(f"  Device:          {_gpu_info()}")
 
     if legacy_info and legacy_info.get("exists") and not skip_legacy:
@@ -941,22 +948,26 @@ Examples:
 
     load_settings()
 
+    from config import load_config
+
+    cfg = load_config()
+    rt = cfg.runtime
+
     if args.num_workers is not None:
-        _FORCE_NUM_WORKERS = args.num_workers
-        _bc._FORCE_NUM_WORKERS = args.num_workers
+        rt.force_num_workers = args.num_workers
         print(f"[CLI] Override: num_workers={args.num_workers}")
 
     if args.max_positions is not None:
-        _bc.MAX_TRAIN_POSITIONS = args.max_positions
-        _bc.MAX_TRAIN_POSITIONS_AUTO = False
+        rt.max_train_positions = args.max_positions
+        rt.max_train_positions_auto = False
         print(f"[CLI] Override: max_train_positions={args.max_positions}")
 
     if args.profile:
-        _bc.PROFILE_RESOURCES = True
+        rt.profile_resources = True
         print("[CLI] Profiling enabled")
 
     if args.no_symmetry:
-        _bc.AUGMENT_SYMMETRY = False
+        rt.augment_symmetry = False
         print("[CLI] Symmetry augmentation disabled")
 
     if args.start_iter is not None:
@@ -983,10 +994,8 @@ Examples:
         import torch as _torch
 
         os.environ["FORCE_DEVICE"] = args.device
-        if args.device == "cpu":
-            _bc._DEVICE = _torch.device("cpu")
-        else:
-            _bc._DEVICE = _torch.device(args.device)
+        rt.device = args.device
+        set_device(_torch.device(args.device))
         print(f"[CLI] Override: device={args.device}")
 
     # Refresh cached device reference — may have changed via settings or CLI

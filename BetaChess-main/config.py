@@ -276,4 +276,12 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
         benchmark=BenchmarkSettings(**_filter_for_dataclass(BenchmarkSettings, raw.get("benchmark", {}))),
         watchdog=WatchdogSettings(**_filter_for_dataclass(WatchdogSettings, raw.get("watchdog", {}))),
     )
+
+    import encoding
+
+    if _config.training.input_channels != encoding.INPUT_CHANNELS:
+        raise ValueError(
+            f"settings.json training.input_channels={_config.training.input_channels} does not match "
+            f"encoding.INPUT_CHANNELS={encoding.INPUT_CHANNELS}"
+        )
     return _config
