@@ -10,19 +10,86 @@ GPU-accelerated when available, gracefully falls back to CPU. Designed to conver
 
 | Document | Content |
 |----------|---------|
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Dev environment, tools, testing, pre-commit, CI/CD |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Encoding design, min-cut methodology, caching strategy, LC0 comparison |
-| [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | Known bugs, implementation phases, prioritized next steps |
+| `_project_support/docs/ARCHITECTURE.md` | Encoding design, caching strategy, LC0 comparison, deep rationale |
+| `_project_support/docs/DEVELOPMENT_PLAN.md` | Known bugs, implementation phases, prioritized next steps |
+| `_project_support/docs/CONTRIBUTING.md` | Dev environment, tools, testing, CI/CD |
+| `_project_support/AGENTS.md` | Agent working rules, verification gates, methodology |
+
+> These files are local-only (gitignored) — see `_project_support/`. The README below is self-contained.
 
 ---
 
 ## Features
 
-- **AlphaZero-style architecture** — 12 residual blocks, 256 channels, Squeeze-and-Excitation, WDL value head, moves-left head (~16M params default, scalable to 40M)
-- **PUCT search** — FPU, legal move masking, batched inference, Dirichlet noise, transposition table
-- **Multi-source training** — Self-play + Stockfish (Fairy-Stockfish) + Lichess human games + solved endgames + opening books
-- **Hardware-aware** — Auto-detects CUDA/CPU, auto-scales dataset size from available RAM, ONNX runtime backend
-- **Promotion gate** — Only promotes models that beat the baseline; endgame validation as co-filter
+- **Pure MCTS self-play** — PUCT search (FPU, legal-move masking, batched inference, Dirichlet noise, transposition table) generates all training games. Stockfish game-generation was removed as slow/ineffective (decision R1).
+- **AlphaZero-style network** — 12 residual blocks, 256 channels, Squeeze-and-Excitation, WDL value head, moves-left head (~16M params default).
+- **Multi-source training data** — self-play + Lichess human games + solved 3-piece endgames + opening book, mixed by a 4-phase curriculum with per-source loss weights.
+- **Hardware-aware** — auto-detects CUDA/CPU, auto-scales dataset size from available RAM.
+- **Promotion gate** — candidates must beat the baseline (55% score) with an arena carry-forward floor; endgame WDL accuracy as a regression co-filter.
+- **Self-stopping POC runs** — auto-stop on gate failures, overfit, no-learn, or NaN.
+
+---
+
+## High-Level Architecture
+
+Three layers:
+
+```
+PIPELINE     →  pipeline.py — CLI, iteration loop, dispatch, checkpoints, evaluation gate
+MODEL/MCTS   →  MCTS.py (search + self-play) + beta_chess/ (trainer, model, loss, data_loader, curriculum)
+CONFIG       →  config.py (typed dataclasses) + settings.json (values) — single source of truth
+```
+
+`config.load_config()` is the **only** settings reader. CLI overrides land in `cfg.runtime`; no module-level config globals exist anywhere.
+
+### Data flow per iteration
+
+```
+settings.json → load_config()
+  │
+  ├─ 1. Apply phase config (curriculum source weights, batch quotas, fraction limits)
+  ├─ 2. MCTS self-play — current best model plays games via PUCT, saves NPZ shards
+  ├─ 3. Training — multi-source weighted dataset → ChessNet, early stopping, crash-resume
+  └─ 4. Evaluation gate — candidate vs baseline → promote if ≥ 55% (+ carry-forward floor)
+```
+
+### Component map
+
+| Module | Role |
+|--------|------|
+| `pipeline.py` | Orchestrator: CLI, iteration loop, phase config, promotion gate, POC auto-stop |
+| `MCTS.py` | PUCT search, batched leaf evaluation, self-play game generation, NPZ saving |
+| `beta_chess/trainer.py` | Training loop, device management, watchdog, dataset sizing |
+| `beta_chess/model.py` | ChessNet — conv torso + policy/value/moves-left heads |
+| `beta_chess/loss.py` | Weighted multi-head loss (policy CE + value CE + Q MSE + moves-left SmoothL1) |
+| `beta_chess/data_loader.py` | NPZ shard loading, source weighting, quota batch sampler |
+| `beta_chess/curriculum.py` | 4-phase data source scheduling |
+| `beta_chess/checkpoint.py` | Checkpoint save/load, crash-resume |
+| `beta_chess/diagnostics.py` | Activation stats (dead %, participation ratio) |
+| `encoding.py` | Board → 16-plane tensor; move ↔ 4672-dim action |
+| `evaluation.py` | Candidate vs baseline match, SPRT option |
+| `transposition.py` | Per-search transposition table + eval cache |
+| `book_starts.py` | Optional position diversity via book starts |
+| `config.py` | Typed config + `RuntimeOverrides` |
+
+Standalone tools: `play.py` (play against / watch the model), `benchmark.py` (arena strength benchmarks), `activation_analysis.py` (layer diagnostics).
+
+---
+
+## Repository Layout
+
+```
+├── pipeline.py, MCTS.py, encoding.py, evaluation.py   ← engine core
+├── transposition.py, book_starts.py                   ← search support
+├── config.py, settings.json                           ← single config source
+├── beta_chess/                                        ← model, trainer, loss, data, curriculum
+├── tests/                                             ← unittest suite
+├── play.py, benchmark.py, activation_analysis.py      ← standalone tools
+├── datasets/, model_data/                             ← training data + checkpoints (local-only)
+└── _project_support/                                  ← docs, AGENTS.md, old artifacts (gitignored)
+```
+
+---
 
 ## Setup & Installation
 
@@ -32,196 +99,170 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1     # Windows
 source .venv/bin/activate      # Linux/macOS
 
-# 2. Install project + dev tools
-pip install -e ".[dev]"
-
-# 3. Install pre-commit hooks
-pre-commit install
+# 2. Install
+pip install -e .               # runtime deps
+pip install -e ".[dev]"        # + ruff, mypy, pytest, bandit
 ```
 
-For full setup details (VS Code integration, all dev tools, CI/CD) see [CONTRIBUTING.md](CONTRIBUTING.md).
+---
 
 ## Quick Start
 
 ```bash
-# Create initial checkpoint
-python -c "from beta_chess import create_beta_net; create_beta_net()"
-
-# Run full training pipeline
+# Run the full training pipeline
 python pipeline.py
 
-# Dry-run audit (no training)
-python pipeline.py --dry-run
+# Resume from last checkpoint (default behavior)
+python pipeline.py
 
-# Run tests
-pytest tests/ -v
+# Minimal output (iteration + score only) / maximal debug
+python pipeline.py --quiet
+python pipeline.py --debug
 
-# Benchmark
-python benchmark.py --positions 32 --inference-repeats 8 --reads 128 --searches 8 --profile-mcts
+# Skip parts
+python pipeline.py --no-mcts --no-eval   # train only on existing data
+python pipeline.py --device cpu          # force CPU
+
+# Run tests (unittest, no pytest needed)
+python -m unittest discover -s tests -v
+
+# Arena strength benchmark between checkpoints
+python benchmark.py --ckpts model_data/current_net_trained8_iter0.pth.tar \
+    model_data/current_net_trained8_iter5.pth.tar
+
+# Interact with a trained model
+python play.py --ckpt model_data/current_net_trained8_iter5.pth.tar
 ```
+
+---
+
+## Model Architecture
+
+```
+Input (16, 8, 8)
+  │  ConvBlock: Conv2d(16→256, 3×3) + BatchNorm + ReLU
+  ▼
+ResBlock ×12  ──  Conv(256→256, 3×3) → BN → ReLU
+                  → Conv(256→256, 3×3) → BN → Dropout2d(0.15)
+                  → SqueezeExcitation(256→64) → skip connection
+  │
+  ├─ Policy head: Conv(256→64) → BN → Dropout → Conv(64→73, 1×1) → softmax
+  │               (8×8×73 = 4672 legal-action encoding)
+  ├─ Value head:  Conv(256→32) → FC(2048→80) → FC(80→3) → softmax (Win/Draw/Loss)
+  └─ Moves-left:  Conv(256→32) → FC(2048→80) → FC(80→1) → sigmoid
+```
+
+### Board encoding: 16 planes
+
+| Planes | Content |
+|--------|---------|
+| 0–5 / 6–11 | White / Black pieces (P, N, B, R, Q, K) |
+| 12 | Side to move |
+| 13 | Mandatory-capture flag (Antichess-specific) |
+| 14 | 50-move clock (normalized) |
+| 15 | En passant target square |
+
+---
 
 ## Key Settings
 
-All configuration lives in `settings.json`. These are the actual current defaults:
+All configuration lives in `settings.json` — the current values:
 
-### General
+| Key | Value | Meaning |
+|-----|-------|---------|
+| `general.device` | `auto` | `auto` / `cuda` / `cpu` |
+| `general.num_processes` | 4 | MCTS self-play workers |
+| `general.num_iterations` | 60 | Training loop iterations |
+| `general.skip_mcts_until_iter` | 0 | Self-play starts from this iteration |
+| `mcts.num_games` | 200 | Self-play games per iteration |
+| `mcts.num_reads` | 200 | Search visits per move |
+| `mcts.inference_batch_size` | 128 | Leaves per NN batch |
+| `mcts.c_puct` | 1.5 | Exploration/exploitation balance |
+| `mcts.fpu_reduction` | 0.2 | First-play-urgency reduction |
+| `mcts.dirichlet_alpha` / `_epsilon` | 0.3 / 0.25 | Root noise shape / mixture |
+| `mcts.dirichlet_alpha_decay` | 0.95 | Per-iteration noise reduction |
+| `mcts.virtual_loss` | 1.0 | Parallelization penalty |
+| `mcts.self_play_temperature` / `temperature_moves` | 1.0 / 12 | Exploration for first N moves |
+| `mcts.eval_temperature` | 0.0 | Deterministic (argmax) evaluation |
+| `mcts.selfplay_value_weight_*` | 0.30 / 0.02 / 1.0 | Value-target trust ramp |
+| `training.num_residual_blocks` / `conv_channels` | 12 / 256 | Model size |
+| `training.learning_rate` / `weight_decay` | 0.002 / 0.01 | AdamW |
+| `training.batch_size` / `num_epochs` | 256 / 256 | Training loop |
+| `training.patience` | 32 | EMA early stopping |
+| `training.lr_scheduler` / `warmup_epochs` | cosine / 5 | LR schedule |
+| `training.policy/value/q/moves_left_loss_weight` | 1.5 / 0.5 / 0.25 / 0.2 | Loss blending |
+| `evaluation.promotion_score` | 0.55 | Promotion threshold |
+| `evaluation.num_games` / `num_reads` | 10 / 100 | Gate match size |
+| `evaluation.endgame_validation_enabled` | false | WDL regression co-filter |
+| `evaluation.stop_after_consecutive_rejections` | 3 | POC auto-stop |
+| `benchmark.enabled` / `carry_forward_floor` | true / 0.45 | Arena gate |
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `general.device` | `"auto"` | `"auto"` / `"cuda"` / `"cpu"` |
-| `general.num_processes` | `4` | MCTS self-play worker count |
-| `general.num_iterations` | `60` | Training loop iterations |
-| `general.profile_resources` | `false` | RSS/GPU/GC resource logging |
+### Architecture scaling
 
-### MCTS (Search)
+| Scale | Blocks | Channels | SE | Params |
+|-------|--------|----------|-----|--------|
+| Medium (default) | 12 | 256 | 64 | ~16M |
+| Small | 8 | 128 | 16 | ~2.5M |
+| Large | 20 | 320 | 64 | ~40M |
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `mcts.num_reads` | `400` | Search visits per move |
-| `mcts.num_games` | `2048` | Self-play games per iteration |
-| `mcts.inference_batch_size` | `64` | Leaves per neural network call |
-| `mcts.c_puct` | `1.5` | Exploration/exploitation balance |
-| `mcts.virtual_loss` | `1.0` | Penalty for re-visiting same child |
-| `mcts.dirichlet_alpha` | `0.3` | Root noise concentration |
-| `mcts.dirichlet_epsilon` | `0.25` | Root noise mixture weight |
-| `mcts.dirichlet_alpha_decay` | `0.95` | Per-iteration alpha multiplier |
-| `mcts.eval_temperature` | `0.0` | Move temperature for evaluation |
+---
 
-### Training
+## Design Choices & Rationale
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `training.num_residual_blocks` | `12` | Model depth |
-| `training.conv_channels` | `256` | Channel width throughout torso |
-| `training.se_channels` | `64` | SE bottleneck dimension |
-| `training.learning_rate` | `0.002` | Initial LR |
-| `training.weight_decay` | `0.01` | AdamW decoupled weight decay |
-| `training.batch_size` | `256` | Samples per step |
-| `training.gradient_accumulation_steps` | `1` | Batches per optimizer step |
-| `training.num_epochs` | `256` | Max epochs per iteration |
-| `training.warmup_epochs` | `5` | Linear LR warmup |
-| `training.patience` | `32` | EMA-smoothed early stopping |
-| `training.policy_loss_weight` | `1.5` | Policy head loss weight |
-| `training.value_loss_weight` | `0.5` | Value head loss weight |
-| `training.q_loss_weight` | `0.25` | Q (search) vs Z (outcome) blend |
-| `training.moves_left_loss_weight` | `0.2` | Moves-left head weight |
+Each row is an explicit choice. `0` = no documented rationale (empirically tuned / standard default).
 
-## Architecture Scaling
-
-| Scale | Blocks | Channels | SE | Params | Default? |
-|-------|--------|----------|-----|--------|----------|
-| **Medium** (default) | 12 | 256 | 64 | **~16M** | Yes |
-| Small | 8 | 128 | 16 | **~2.5M** | No |
-| Large | 20 | 320 | 64 | **~40M** | No |
-
-Edit `settings.json → training` to rescale.
+| Choice | Value | Rationale |
+|--------|-------|-----------|
+| **Pure MCTS self-play** (no Stockfish game-gen) | — | SF generation was too slow and ineffective as training signal (decision R1); MCTS self-play carries the loop |
+| **16-plane input** vs AlphaZero's 119 | 16 | Antichess has no castling and mandatory captures suppress repetition — the missing planes aren't needed (ARCHITECTURE.md) |
+| **Mandatory-capture plane** | plane 13 | Capture-forcing is the defining Antichess rule; encoding it directly shapes the whole game |
+| **4672-action policy** (8×8×73) | — | Legal-move masking over the full action set; compact for Antichess's move space |
+| **12 blocks / 256 channels** | ~16M params | Min-cut methodology: single-GPU compute wall; no evidence architecture is the bottleneck (ARCHITECTURE.md) |
+| **SE bottleneck** | 64 | Standard 4:1 squeeze ratio |
+| **WDL value head** | 3-way softmax | LC0-style; smoother targets than scalar win prob |
+| **Moves-left head** | sigmoid | Auxiliary target for game-length awareness |
+| **Policy:Value loss 3:1** | 1.5 : 0.5 | Policy generalizes across data sources; value targets are source-dependent and noisy |
+| **Q vs Z blend** | 0.25 | Blend search-q with game-outcome targets |
+| **Self-play value trust ramp** | 0.30 → 1.0 | As the model improves, its own MCTS evaluations become more trustworthy |
+| **c_puct** | 1.5 | 0 (standard AlphaZero value) |
+| **FPU reduction** | 0.2 | 0 |
+| **Dirichlet noise** | 0.3 / 0.25 / 0.95 | 0 (standard AlphaZero values + decay) |
+| **Virtual loss** | 1.0 | 0 (standard parallel-search value) |
+| **Promotion gate 0.55** | — | Without a gate, one overfit iteration replaces a good model (measured 0–60 collapse) |
+| **Carry-forward floor 0.45** | — | Candidate below floor → baseline copied forward; required, not optional |
+| **Endgame validation co-filter** | −0.05 reject | Detects value-head regression on solved 3-piece endgames |
+| **POC auto-stop** | — | Stop grinding iterations on gate failure / overfit / no-learn / NaN |
+| **4-phase curriculum** | — | Lichess hoarding → transition → self-play dominant → pure self-play; expert data only bootstraps |
+| **`--quiet` / `--debug` logging** | — | Minimal output for runs, maximal for debugging; fallbacks always logged |
+| **Learning rate / WD / warmup / patience** | 0.002 / 0.01 / 5 / 32 | 0 (standard DL defaults) |
 
 ---
 
 ## Training Behaviors
 
-| Behavior | Self-Play | Evaluation | Controlled By |
-|----------|----------|------------|---------------|
-| Dirichlet noise at root | Enabled | Disabled | `add_root_noise` + search mode |
-| Dirichlet alpha | 0.3 × 0.95^iteration | N/A | `dirichlet_alpha`, `dirichlet_alpha_decay` |
-| Move temperature | 1.0 (first 12 moves) | 0.0 (argmax) | `self_play_temperature`, `eval_temperature` |
-| Virtual loss | 1.0 | N/A | `virtual_loss` |
-| Subtree reuse | 25% | N/A | `probability_of_subtree_reuse` |
+| Behavior | Self-Play | Evaluation |
+|----------|----------|------------|
+| Dirichlet noise at root | Enabled | Disabled |
+| Dirichlet alpha | 0.3 × 0.95^iteration | N/A |
+| Move temperature | 1.0 (first 12 moves) | 0.0 (argmax) |
+| Virtual loss | 1.0 | N/A |
+| Subtree reuse | 25% | N/A |
 
 ---
 
-## Stockfish Pipeline
+## Training Methodology Notes
 
-Fairy-Stockfish generates expert Antichess data to jump-start the value function. The expert fraction decays exponentially as the model improves, transitioning from "learn from experts" to "learn from itself."
+Practical findings, in order of importance:
 
-### Controls
+1. **Measure strength, not just loss.** Val loss plateaued while actual strength changed a lot. The arena (`benchmark.py`, gated by `benchmark.enabled`) is the real signal — read `bench_score` in `poc_metrics.jsonl`.
 
-`settings.json → stockfish_generation`:
+2. **Without a promotion gate, quality collapses.** A single overfit iteration can regress a good model (measured: parity → 0–60 sweep). `benchmark.carry_forward_floor` prevents this — treat it as required.
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `enabled` | `true` | Auto-generate per iteration |
-| `engine_path` | `engines/fairy-stockfish.exe` | UCI executable |
-| `depth` | `12` | Initial search depth |
-| `max_depth` | `18` | Depth ceiling |
-| `depth_ramp_step` | `3` | +1 depth every N iterations |
-| `depth_penalty_factor` | `0.85` | Game count multiplier per depth above initial |
-| `num_workers` | `4` | Parallel UCI instances |
-| `initial_games` | `4000` | Games at iteration 0 |
-| `decay_per_iteration` | `0.95` | Exponential decay factor |
-| `min_games` | `50` | Non-zero floor |
-| `total_games_target` | `8000` | Total games/iteration (SF + MCTS + Lichess) |
+3. **The value head needs search-useful targets, not noisy outcomes.** Lichess outcomes are blunder-decided; calibration stays ≈ chance. Deeper self-play reads (`mcts.num_reads` 200+) produce search-useful q-targets — after that the model beat its value-zeroed twin 22–0. Judge the value head by the value-zeroed benchmark delta, not outcome accuracy.
 
-### Schedule Example
+4. **LC0-style training: right principle, but not "4 epochs × 100 iterations".** Continuous small steps over a rolling buffer of fresh self-play is the right anti-overfit model, but 100 full self-play iterations is a compute wall on low VRAM. Middle ground: fixed ~8–16 epochs/iteration, ~30–50 iterations, replay capped to recent ~3–5 iterations, keep the carry-forward gate.
 
-| Iter | Depth | SF Games | MCTS |
-|------|------:|:--------:|:----:|
-| 0 | 12 | 4,000 | ~3,800 |
-| 6 | 14 | 2,125 | ~5,675 |
-| 12 | 16 | 1,128 | ~6,672 |
-| 30 | 18 | 250 | ~7,550 |
-
-### Crash-Resume
-
-Each worker writes a sentinel file on completion. If the pipeline crashes, completed workers are skipped on resume.
-
----
-
-## Loss Weight Design
-
-**Policy:Value = 3:1** (`policy_loss_weight=1.5`, `value_loss_weight=0.5`). The policy head learns move distributions that generalize across data sources. The value head learns position evaluations that are source-dependent — lower weight prevents overfitting to noisy value targets.
-
-### Self-Play Value Trust Ramp
-
-As the model improves across iterations, its own MCTS evaluations become more trustworthy:
-
-| Iter | Self-play value weight |
-|------|------------------------|
-| 0-5 | 0.30 → 0.40 |
-| 10 | 0.50 |
-| 20 | 0.70 |
-| 35+ | 1.00 |
-
-Config: `selfplay_value_weight_initial=0.30`, `ramp_per_iter=0.02`, `max=1.0`.
-
----
-
-## Endgame Validation Gate
-
-A soft co-filter for the promotion gate. Before head-to-head evaluation, both candidate and baseline are tested on solved 3-piece Antichess endgame positions:
-
-| Delta vs Baseline | Effect |
-|-------------------|--------|
-| < −0.05 | Hard reject (severe regression) |
-| < 0 | Soft raise (promotion bar 0.55 → 0.58) |
-| ≥ 0 | Normal (unchanged 0.55 threshold) |
-
-Auto-generated on first run via `create_solved_shards.py`. Configuration in `settings.json → evaluation`.
-
----
-
-## Training Methodology Notes (from the POC runs)
-
-Practical findings for anyone training this model, in order of importance.
-
-### 1. Measure strength, not just loss
-Val loss is a poor judge here — it plateaued across iterations while actual play strength changed a lot. The per-iteration arena (`benchmark.py`) is the real signal. Run it (gated by `benchmark.enabled`) and read `bench_score` in `poc_metrics.jsonl`.
-
-### 2. Without a promotion gate, quality collapses
-Each iteration overwrites the previous checkpoint, so a bad candidate (one overfit iteration) can replace a good model — we measured a single iteration regressing from parity to a 0-60 sweep. The `benchmark.carry_forward_floor` gate fixes this: if the candidate scores below the floor against its baseline, the baseline is copied forward instead. Treat this gate as required, not optional.
-
-### 3. The value head needs search-useful targets, not noisy outcomes
-Lichess game outcomes are blunder-decided, so the value head never learns to predict them (calibration stays ≈ chance). What DID help: deeper self-play generation reads (`mcts.num_reads` 200+), which let MCTS produce search-useful q-targets. After that the model beat its own value-zeroed twin decisively (22-0) — the value head now guides search even though outcome calibration is still ≈ chance. When judging the value head, use the value-zeroed benchmark delta, not lichess-outcome accuracy.
-
-### 4. LC0-style training: right principle, wrong "4 epochs × 100 iterations"
-LC0's process is continuous small steps over a rolling buffer of fresh self-play — that is the right anti-overfit, anti-collapse model. But:
-- 100 full self-play iterations is a compute wall on a single low-VRAM GPU (self-play dominates runtime).
-- With a mostly recycled training window, many small iterations just re-pass the same positions — not LC0's fresh-data stream.
-- Small steps change stability, not the value-target signal ceiling.
-Recommended middle ground: fixed ~8-16 epochs per iteration (drop early stopping), ~30-50 iterations, cap replay to recent ~3-5 iterations (rolling buffer), keep the carry-forward gate.
-
-### 5. Diagnostics
-`activation_analysis.py` renders per-layer activation stats (dead %, participation ratio via SVD), weight/gradient norms, and value calibration into `diagnostics/`. Enable `diagnostics.log_activations` during training for per-epoch layer stats in TensorBoard. Findings from a run: no dead neurons, a healthy torso that plateaus, and a collapsed SE bottleneck (participation ratio ~2-7 of 16) — worth watching when scaling the model.
+5. **Diagnostics.** `activation_analysis.py` renders dead %, participation ratio, weight/gradient norms, and value calibration into `diagnostics/`. Enable `diagnostics.log_activations` for per-epoch TensorBoard stats. Observed: healthy torso, collapsed SE bottleneck (participation ~2–7 of 16) — watch when scaling.
 
 ---
 
