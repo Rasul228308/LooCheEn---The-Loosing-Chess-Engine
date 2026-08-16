@@ -253,11 +253,12 @@
     "consecutive_checks": 2,
     "cooldown_minutes": 5
   },
-  "_comment_benchmark": "Per-iteration arena benchmark: after each training iteration, candidate vs previous-best (candidate-perspective score rate logged to poc_metrics.jsonl). Benchmark cost ~5-15 min/iter at reads 50 on 4 workers.",
+  "_comment_benchmark": "Per-iteration arena benchmark: after each training iteration, candidate vs previous-best. If the candidate scores below carry_forward_floor, the baseline checkpoint is carried forward instead (prevents the no-gate collapse seen on iter6). Benchmark cost ~5-15 min/iter at reads 50 on 4 workers.",
   "benchmark": {
     "enabled": true,
     "games": 60,
     "reads": 50,
-    "max_fullmoves": 120
+    "max_fullmoves": 120,
+    "carry_forward_floor": 0.45
   }
 }

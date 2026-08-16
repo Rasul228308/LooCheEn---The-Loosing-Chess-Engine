@@ -94,6 +94,7 @@ BENCHMARK_ENABLED = False
 BENCHMARK_GAMES = 60
 BENCHMARK_READS = 50
 BENCHMARK_MAX_FULLMOVES = 120
+BENCH_CARRY_FLOOR = 0.45
 _POC_REJECTIONS = 0
 _POC_BEST_ENDGAME = None
 
@@ -107,6 +108,7 @@ def load_settings():
     global ENDGAME_VALIDATION_ENABLED, SOLVED_VAL_DIR, ENDGAME_REGRESSION_THRESHOLD, ENDGAME_VAL_SAMPLE_SIZE
     global STOP_AFTER_CONSECUTIVE_REJECTIONS, ENDGAME_STOP_REGRESSION_PCT, ENDGAME_FLOOR, ENDGAME_FLOOR_FROM_ITER
     global BENCHMARK_ENABLED, BENCHMARK_GAMES, BENCHMARK_READS, BENCHMARK_MAX_FULLMOVES
+    global BENCH_CARRY_FLOOR
     global _settings_loaded
 
     if _settings_loaded:
@@ -128,6 +130,7 @@ def load_settings():
     BENCHMARK_GAMES = int(b.games)
     BENCHMARK_READS = int(b.reads)
     BENCHMARK_MAX_FULLMOVES = int(b.max_fullmoves)
+    BENCH_CARRY_FLOOR = float(b.carry_forward_floor)
     EVALUATION_ENABLED = bool(e.enabled)
     EVALUATION_NUM_GAMES = int(e.num_games)
     EVALUATION_NUM_READS = int(e.num_reads)
@@ -675,6 +678,7 @@ def _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench=None
         row["bench_score"] = bench.get("score_rate")
         row["bench_games"] = bench.get("games")
         row["bench_opponent"] = bench.get("b")
+        row["bench_carried"] = bench.get("carried_forward", False)
     row["consecutive_rejections"] = _POC_REJECTIONS
     row["stop_reason"] = stop_reason
     with open("poc_metrics.jsonl", "a", encoding="utf-8") as out:
@@ -1052,6 +1056,14 @@ Examples:
                                 f"[BENCH] iter{iteration + 1} vs iter{iteration}: "
                                 f"score={bench['score_rate']:.3f} ({bench['a_wins']}/{bench['draws']}/{bench['b_wins']})"
                             )
+                            if bench["score_rate"] < BENCH_CARRY_FLOOR:
+                                print(
+                                    f"[BENCH] iter{iteration + 1} rejected "
+                                    f"(score {bench['score_rate']:.3f} < {BENCH_CARRY_FLOOR}); "
+                                    f"carrying forward iter{iteration} baseline"
+                                )
+                                shutil.copy2(checkpoint_path(iteration), checkpoint_path(iteration + 1))
+                                bench["carried_forward"] = True
                         except Exception as exc:
                             print(f"[BENCH] failed: {exc}")
                             bench = None

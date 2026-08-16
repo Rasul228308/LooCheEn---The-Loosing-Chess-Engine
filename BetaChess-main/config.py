@@ -214,6 +214,7 @@ class BenchmarkSettings:
     games: int = 60
     reads: int = 50
     max_fullmoves: int = 120
+    carry_forward_floor: float = 0.45
 
 
 @dataclass
