@@ -111,6 +111,65 @@ def load_settings():
 DEVICE = get_device()
 
 
+def _mcts_params(cfg=None):
+    """Resolve all MCTS tunables into a plain dict.
+
+    cfg=None -> read module globals (backward compat for existing callers).
+    cfg given -> read cfg.mcts (+ cfg.runtime.profile_resources override).
+    """
+    if cfg is None:
+        return {
+            "c_puct": C_PUCT,
+            "fpu_reduction": FPU_REDUCTION,
+            "virtual_loss": VIRTUAL_LOSS,
+            "dirichlet_alpha": DIRICHLET_ALPHA,
+            "dirichlet_epsilon": DIRICHLET_EPSILON,
+            "dirichlet_alpha_decay": DIRICHLET_ALPHA_DECAY,
+            "inference_batch_size": BATCH_SIZE_INFERENCE,
+            "enable_batching": ENABLE_INFERENCE_BATCHING,
+            "add_root_noise": ADD_ROOT_NOISE,
+            "search_mode": SEARCH_MODE,
+            "subtree_reuse": PROBABILITY_OF_SUBTREE_REUSE,
+            "self_play_temperature": SELF_PLAY_TEMPERATURE,
+            "temperature_moves": TEMPERATURE_MOVES,
+            "eval_temperature": EVAL_TEMPERATURE,
+            "num_games": NUM_GAMES,
+            "num_reads": NUM_READS,
+            "game_move_limit": GAME_MOVE_LIMIT,
+            "sp_value_initial": SP_VALUE_WEIGHT_INITIAL,
+            "sp_value_ramp": SP_VALUE_WEIGHT_RAMP,
+            "sp_value_max": SP_VALUE_WEIGHT_MAX,
+            "profile_resources": PROFILE_RESOURCES,
+        }
+    m = cfg.mcts
+    profile = cfg.runtime.profile_resources
+    if profile is None:
+        profile = cfg.general.profile_resources
+    return {
+        "c_puct": m.c_puct,
+        "fpu_reduction": m.fpu_reduction,
+        "virtual_loss": m.virtual_loss,
+        "dirichlet_alpha": m.dirichlet_alpha,
+        "dirichlet_epsilon": m.dirichlet_epsilon,
+        "dirichlet_alpha_decay": m.dirichlet_alpha_decay,
+        "inference_batch_size": m.inference_batch_size,
+        "enable_batching": m.enable_inference_batching,
+        "add_root_noise": m.add_root_noise,
+        "search_mode": m.mode,
+        "subtree_reuse": m.probability_of_subtree_reuse,
+        "self_play_temperature": m.self_play_temperature,
+        "temperature_moves": m.temperature_moves,
+        "eval_temperature": m.eval_temperature,
+        "num_games": m.num_games,
+        "num_reads": m.num_reads,
+        "game_move_limit": m.game_move_limit,
+        "sp_value_initial": m.selfplay_value_weight_initial,
+        "sp_value_ramp": m.selfplay_value_weight_ramp_per_iter,
+        "sp_value_max": m.selfplay_value_weight_max,
+        "profile_resources": profile,
+    }
+
+
 class MCTSProfiler:
     def __init__(self):
         self.seconds = defaultdict(float)
@@ -192,9 +251,14 @@ def profile_section(profiler, name):
             yield
 
 
-def should_add_root_noise(search_mode=None, add_root_noise=None):
+def should_add_root_noise(search_mode=None, add_root_noise=None, params=None):
     if add_root_noise is not None:
         return bool(add_root_noise)
+    if params is not None:
+        mode = params["search_mode"] if search_mode is None else str(search_mode)
+        if mode in {"eval", "analysis"}:
+            return False
+        return params["add_root_noise"]
     mode = SEARCH_MODE if search_mode is None else str(search_mode)
     if mode in {"eval", "analysis"}:
         return False
@@ -261,6 +325,7 @@ class UCTNode:
         add_root_noise=None,
         search_mode=None,
         profiler=None,
+        params=None,
     ):
         self.game = game
         self.move = move
@@ -272,9 +337,10 @@ class UCTNode:
         self.child_number_visits = np.empty(0, dtype=np.float32)
         self.action_idxes = np.empty(0, dtype=np.int32)
         self.action_to_slot = {}
-        self.c_puct = C_PUCT if c_puct is None else c_puct
-        self.search_mode = SEARCH_MODE if search_mode is None else str(search_mode)
-        self.add_root_noise = should_add_root_noise(self.search_mode, add_root_noise)
+        self.params = params if params is not None else _mcts_params(None)
+        self.c_puct = self.params["c_puct"] if c_puct is None else c_puct
+        self.search_mode = self.params["search_mode"] if search_mode is None else str(search_mode)
+        self.add_root_noise = should_add_root_noise(self.search_mode, add_root_noise, self.params)
         self.profiler = profiler
         self._terminal_value = UNKNOWN_TERMINAL_VALUE
 
@@ -322,7 +388,7 @@ class UCTNode:
         if self.action_idxes.size:
             parent_q = self.parent_q()
             explored_prior = float(self.child_priors[visited].sum())
-            fpu = parent_q - FPU_REDUCTION * math.sqrt(max(0.0, explored_prior))
+            fpu = parent_q - self.params["fpu_reduction"] * math.sqrt(max(0.0, explored_prior))
             q[~visited] = fpu
 
         parent_visits = max(1.0, float(self.number_visits))
@@ -342,10 +408,10 @@ class UCTNode:
 
             while current.is_expanded and current.get_terminal_value() is None:
                 best_move = current.best_child()
-                if VIRTUAL_LOSS > 0.0 and ENABLE_INFERENCE_BATCHING:
+                if self.params["virtual_loss"] > 0.0 and self.params["enable_batching"]:
                     slot = current.action_to_slot[int(best_move)]
-                    current.child_number_visits[slot] += VIRTUAL_LOSS
-                    current.child_total_value[slot] -= VIRTUAL_LOSS
+                    current.child_number_visits[slot] += self.params["virtual_loss"]
+                    current.child_total_value[slot] -= self.params["virtual_loss"]
                 current = current.maybe_add_child(best_move)
                 current.number_visits += 1.0
 
@@ -371,18 +437,19 @@ class UCTNode:
                 add_root_noise=self.add_root_noise,
                 search_mode=self.search_mode,
                 profiler=self.profiler,
+                params=self.params,
             )
         else:
             self.children[move].profiler = self.profiler
         return self.children[move]
 
     def add_dirichlet_noise(self, child_priors, alpha=None):
-        if child_priors.size == 0 or DIRICHLET_EPSILON <= 0.0:
+        if child_priors.size == 0 or self.params["dirichlet_epsilon"] <= 0.0:
             return child_priors
         if alpha is None:
-            alpha = DIRICHLET_ALPHA
+            alpha = self.params["dirichlet_alpha"]
         noise = np.random.dirichlet(np.full([child_priors.size], alpha, dtype=np.float32)).astype(np.float32)
-        return ((1.0 - DIRICHLET_EPSILON) * child_priors) + (DIRICHLET_EPSILON * noise)
+        return ((1.0 - self.params["dirichlet_epsilon"]) * child_priors) + (self.params["dirichlet_epsilon"] * noise)
 
     def expand(self, child_priors):
         with profile_section(self.profiler, "expand_legal_actions"):
@@ -429,7 +496,9 @@ class DummyNode:
         self.child_number_visits = defaultdict(float)
 
 
-def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, tt=None, profiler=None):
+def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, tt=None, profiler=None, params=None):
+    if params is None:
+        params = _mcts_params(None)
     unique_leaf_batch = []
     leaf_counts = []
     seen_leaf_ids = {}
@@ -493,7 +562,7 @@ def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, tt=None, profiler=Non
         if profiler is not None:
             profiler.record_inference_batch_size(len(need_inference))
 
-        gpu_track = PROFILE_RESOURCES and torch.cuda.is_available()
+        gpu_track = params["profile_resources"] and torch.cuda.is_available()
         if gpu_track:
             torch.cuda.reset_peak_memory_stats()
             mem_before = torch.cuda.memory_allocated()
@@ -535,13 +604,13 @@ def _evaluate_leaf_batch(leaf_batch, net, eval_cache=None, tt=None, profiler=Non
 
     for idx, leaf_node in enumerate(unique_leaf_batch):
         q_val = q_cache[id(leaf_node)]
-        if VIRTUAL_LOSS > 0.0:
+        if params["virtual_loss"] > 0.0:
             node = leaf_node
             while node.parent is not None and not isinstance(node.parent, DummyNode):
                 slot = node.parent.action_to_slot.get(int(node.move))
                 if slot is not None:
-                    node.parent.child_number_visits[slot] -= VIRTUAL_LOSS
-                    node.parent.child_total_value[slot] += VIRTUAL_LOSS
+                    node.parent.child_number_visits[slot] -= params["virtual_loss"]
+                    node.parent.child_total_value[slot] += params["virtual_loss"]
                 node = node.parent
         for _ in range(leaf_counts[idx]):
             leaf_node.backup(q_val)
@@ -573,7 +642,11 @@ def UCT_search_with_batching(
     search_mode=None,
     profiler=None,
     tt=None,
+    cfg=None,
+    params=None,
 ):
+    if params is None:
+        params = _mcts_params(cfg)
     if root is None:
         with profile_section(profiler, "root_copy"):
             root_game = game_state.copy()
@@ -584,11 +657,12 @@ def UCT_search_with_batching(
             add_root_noise=add_root_noise,
             search_mode=search_mode,
             profiler=profiler,
+            params=params,
         )
     elif add_root_noise is not None or search_mode is not None or profiler is not None:
         if search_mode is not None:
             root.search_mode = str(search_mode)
-        root.add_root_noise = should_add_root_noise(root.search_mode, add_root_noise)
+        root.add_root_noise = should_add_root_noise(root.search_mode, add_root_noise, params)
         root.profiler = profiler
 
     eval_cache = transposition.EvalCache()
@@ -602,7 +676,7 @@ def UCT_search_with_batching(
             tt.store_q_only(leaf.game.fen(), value)
             leaf.backup(value)
             return _best_visited_move(game_state, root), root
-        _evaluate_leaf_batch([leaf], net, eval_cache=eval_cache, tt=tt, profiler=profiler)
+        _evaluate_leaf_batch([leaf], net, eval_cache=eval_cache, tt=tt, profiler=profiler, params=params)
         num_reads = max(0, num_reads - 1)
 
     leaf_batch = []
@@ -618,12 +692,12 @@ def UCT_search_with_batching(
 
         leaf_batch.append(leaf)
 
-        if len(leaf_batch) >= BATCH_SIZE_INFERENCE or i == num_reads - 1:
-            _evaluate_leaf_batch(leaf_batch, net, eval_cache=eval_cache, tt=tt, profiler=profiler)
+        if len(leaf_batch) >= params["inference_batch_size"] or i == num_reads - 1:
+            _evaluate_leaf_batch(leaf_batch, net, eval_cache=eval_cache, tt=tt, profiler=profiler, params=params)
             leaf_batch = []
 
     if leaf_batch:
-        _evaluate_leaf_batch(leaf_batch, net, eval_cache=eval_cache, tt=tt, profiler=profiler)
+        _evaluate_leaf_batch(leaf_batch, net, eval_cache=eval_cache, tt=tt, profiler=profiler, params=params)
 
     with profile_section(profiler, "best_move"):
         best_move = _best_visited_move(game_state, root)
@@ -639,8 +713,12 @@ def UCT_search(
     search_mode=None,
     profiler=None,
     tt=None,
+    cfg=None,
+    params=None,
 ):
-    if ENABLE_INFERENCE_BATCHING:
+    if params is None:
+        params = _mcts_params(cfg)
+    if params["enable_batching"]:
         return UCT_search_with_batching(
             game_state,
             num_reads,
@@ -650,6 +728,7 @@ def UCT_search(
             search_mode=search_mode,
             profiler=profiler,
             tt=tt,
+            params=params,
         )
 
     if root is None:
@@ -662,11 +741,12 @@ def UCT_search(
             add_root_noise=add_root_noise,
             search_mode=search_mode,
             profiler=profiler,
+            params=params,
         )
     elif add_root_noise is not None or search_mode is not None or profiler is not None:
         if search_mode is not None:
             root.search_mode = str(search_mode)
-        root.add_root_noise = should_add_root_noise(root.search_mode, add_root_noise)
+        root.add_root_noise = should_add_root_noise(root.search_mode, add_root_noise, params)
         root.profiler = profiler
 
     eval_cache = transposition.EvalCache()
@@ -723,8 +803,10 @@ def UCT_search(
     return best_move, root
 
 
-def update_root_node(root, selected_move, next_game_state):
-    if selected_move in root.children and np.random.random_sample() < PROBABILITY_OF_SUBTREE_REUSE:
+def update_root_node(root, selected_move, next_game_state, params=None):
+    if params is None:
+        params = getattr(root, "params", None) or _mcts_params(None)
+    if selected_move in root.children and np.random.random_sample() < params["subtree_reuse"]:
         new_root = root.children[selected_move]
         new_root.parent = DummyNode()
         new_root.number_visits = float(max(1.0, new_root.child_number_visits.sum()))
@@ -737,6 +819,7 @@ def update_root_node(root, selected_move, next_game_state):
         add_root_noise=root.add_root_noise,
         search_mode=root.search_mode,
         profiler=root.profiler,
+        params=params,
     )
 
 
@@ -755,7 +838,9 @@ def get_policy(root):
     return policy
 
 
-def select_action_by_temperature(board, policy, search_mode=None):
+def select_action_by_temperature(board, policy, search_mode=None, params=None):
+    if params is None:
+        params = _mcts_params(None)
     legal_moves = encoding.legal_action_indices(board)
     if not legal_moves:
         raise ValueError(f"No legal moves from board {board.fen()}")
@@ -766,10 +851,10 @@ def select_action_by_temperature(board, policy, search_mode=None):
     else:
         legal_probs = legal_probs / legal_probs.sum()
 
-    mode = str(search_mode or SEARCH_MODE)
-    temperature = EVAL_TEMPERATURE if mode in ("eval", "analysis") else SELF_PLAY_TEMPERATURE
+    mode = str(search_mode or params["search_mode"])
+    temperature = params["eval_temperature"] if mode in ("eval", "analysis") else params["self_play_temperature"]
 
-    if board.fullmove_number <= TEMPERATURE_MOVES and temperature > 1e-6:
+    if board.fullmove_number <= params["temperature_moves"] and temperature > 1e-6:
         scaled = np.power(legal_probs, 1.0 / temperature)
         scaled_sum = float(scaled.sum())
         scaled = np.full(len(legal_moves), 1.0 / len(legal_moves)) if scaled_sum <= 0.0 else scaled / scaled_sum
@@ -812,8 +897,9 @@ def save_as_npz(all_games, cpu, iteration, source="selfplay", output_dir=None, s
     return path
 
 
-def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, resume_from=0):
+def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, resume_from=0, cfg=None):
     load_settings()
+    params = _mcts_params(cfg)
 
     white_wins = 0
     black_wins = 0
@@ -821,12 +907,15 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
     all_games = []
     total_moves = 0
 
-    global DIRICHLET_ALPHA
-    saved_alpha = DIRICHLET_ALPHA
-    DIRICHLET_ALPHA = DIRICHLET_ALPHA * (DIRICHLET_ALPHA_DECAY ** max(0, iteration))
-    sp_value_weight = min(SP_VALUE_WEIGHT_MAX, SP_VALUE_WEIGHT_INITIAL + SP_VALUE_WEIGHT_RAMP * max(0, iteration))
+    # Per-call Dirichlet decay: each worker computes its own decayed alpha from
+    # the base config value (no cross-call global mutation).
+    params = dict(params)
+    params["dirichlet_alpha"] = params["dirichlet_alpha"] * (params["dirichlet_alpha_decay"] ** max(0, iteration))
+    sp_value_weight = min(
+        params["sp_value_max"], params["sp_value_initial"] + params["sp_value_ramp"] * max(0, iteration)
+    )
 
-    n_games = num_games if num_games is not None else NUM_GAMES
+    n_games = num_games if num_games is not None else params["num_games"]
     folder = output_dir if output_dir is not None else f"./datasets/iter{iteration}/"
     os.makedirs(folder, exist_ok=True)
     ckpt_path = os.path.join(folder, f"_mcts_worker_{cpu}_iter{iteration}_ckpt.json")
@@ -841,25 +930,26 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         root = None
         game_moves = 0
 
-        while terminal_value(current_board) is None and current_board.fullmove_number <= GAME_MOVE_LIMIT:
+        while terminal_value(current_board) is None and current_board.fullmove_number <= params["game_move_limit"]:
             board_state = encoding.encode_board(current_board)
             side_to_move = current_board.turn
             _, root = UCT_search(
                 current_board,
-                NUM_READS,
+                params["num_reads"],
                 chessnet,
                 root,
                 search_mode="selfplay",
+                params=params,
             )
             policy = get_policy(root)
             root_q = float(root.total_value) / max(1.0, float(root.number_visits))
-            selected_move = select_action_by_temperature(current_board, policy, search_mode="selfplay")
+            selected_move = select_action_by_temperature(current_board, policy, search_mode="selfplay", params=params)
             decoded_move = encoding.decode_action(selected_move, current_board)
 
             current_ply = current_board.fullmove_number
             dataset.append([board_state, policy, side_to_move, root_q, current_ply])
             current_board.push(decoded_move)
-            root = update_root_node(root, selected_move, current_board)
+            root = update_root_node(root, selected_move, current_board, params=params)
 
             total_moves += 1
             game_moves += 1
@@ -890,7 +980,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         for state, policy, side_to_move, root_q, current_ply in dataset:
             z_value = white_value if side_to_move == chess.WHITE else -white_value
             q_value = root_q if side_to_move == chess.WHITE else -root_q
-            moves_left = max(0.0, float(total_plies - current_ply)) / max(1.0, float(GAME_MOVE_LIMIT))
+            moves_left = max(0.0, float(total_plies - current_ply)) / max(1.0, float(params["game_move_limit"]))
             dataset_with_values.append(
                 {
                     "state": state,
@@ -921,8 +1011,6 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
             with open(ckpt_path, "w") as cf:
                 json.dump(ckpt_data, cf)
             all_games = []
-
-    DIRICHLET_ALPHA = saved_alpha
 
     if all_games:
         path = save_as_npz(all_games, cpu, iteration, output_dir=output_dir)
