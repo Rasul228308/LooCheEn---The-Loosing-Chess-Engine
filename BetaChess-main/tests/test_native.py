@@ -94,28 +94,24 @@ class MovegenDifferentialTests(unittest.TestCase):
         self.assertEqual(mismatches, [], f"{len(mismatches)} movegen mismatches")
 
     def test_encode_roundtrip_matches(self):
-        checked = 0
-        for fen, history, board in _random_playouts(999):
+        for checked, (fen, history, board) in enumerate(_random_playouts(999)):
             py_enc = encoding.encode_board(board).transpose(2, 0, 1)
             rs_enc = native.replay_encode(START_FEN, history)
             self.assertEqual(py_enc.shape, rs_enc.shape, fen)
             np.testing.assert_array_equal(py_enc, rs_enc, err_msg=fen)
-            checked += 1
-            if checked >= 200:
+            if checked >= 199:
                 break
 
     def test_terminal_value_matches_with_history(self):
         mismatches = []
-        checked = 0
-        for fen, history, board in _random_playouts(4242):
+        for checked, (fen, history, board) in enumerate(_random_playouts(4242)):
             py_val = MCTS.terminal_value(board)
             rs_val = native.replay_terminal_value(START_FEN, history)
             if py_val != rs_val:
                 mismatches.append((fen, history, py_val, rs_val))
                 if len(mismatches) >= 5:
                     break
-            checked += 1
-            if checked >= 300:
+            if checked >= 299:
                 break
         self.assertEqual(mismatches, [], f"{len(mismatches)} terminal mismatches")
 
@@ -169,12 +165,8 @@ class EquivalenceTests(unittest.TestCase):
         for reads in (8, 20):
             for fen in self.EQUIV_FENS:
                 board = chess.variant.AntichessBoard(fen)
-                lbest, lroot = MCTS_legacy.UCT_search(
-                    board, reads, net, root=None, search_mode="eval"
-                )
-                nbest, nroot = MCTS.UCT_search(
-                    board, reads, net, root=None, search_mode="eval"
-                )
+                lbest, lroot = MCTS_legacy.UCT_search(board, reads, net, root=None, search_mode="eval")
+                nbest, nroot = MCTS.UCT_search(board, reads, net, root=None, search_mode="eval")
                 self.assertEqual(
                     lbest,
                     nbest,

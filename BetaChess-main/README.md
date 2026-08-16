@@ -58,7 +58,10 @@ settings.json → load_config()
 | Module | Role |
 |--------|------|
 | `pipeline.py` | Orchestrator: CLI, iteration loop, phase config, promotion gate, POC auto-stop |
-| `MCTS.py` | PUCT search, batched leaf evaluation, self-play game generation, NPZ saving |
+| `MCTS.py` | Dispatcher — routes search to the native Rust core or the legacy fallback (`MCTS_legacy.py`); self-play game orchestration, NPZ saving |
+| `native_search.py` | Native backend facade: persistent `UctSearch` handle, batched NN callback, backend resolution |
+| `native_core/` | Rust/PyO3 crate (`betachess_native`) — board/movegen, 8×8×73 action encoding, 16-plane encode, terminal detection, UCT search, Zobrist TT |
+| `MCTS_legacy.py` | Pure-Python MCTS (legacy fallback backend) — UCTNode, batched evaluation, transposition |
 | `beta_chess/trainer.py` | Training loop, device management, watchdog, dataset sizing |
 | `beta_chess/model.py` | ChessNet — conv torso + policy/value/moves-left heads |
 | `beta_chess/loss.py` | Weighted multi-head loss (policy CE + value CE + Q MSE + moves-left SmoothL1) |
@@ -80,6 +83,8 @@ Standalone tools: `play.py` (play against / watch the model), `benchmark.py` (ar
 
 ```
 ├── pipeline.py, MCTS.py, encoding.py, evaluation.py   ← engine core
+├── native_search.py, MCTS_legacy.py                   ← MCTS backends (native / legacy fallback)
+├── native_core/                                       ← Rust/PyO3 search crate (betachess_native)
 ├── transposition.py, book_starts.py                   ← search support
 ├── config.py, settings.json                           ← single config source
 ├── beta_chess/                                        ← model, trainer, loss, data, curriculum

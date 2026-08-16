@@ -1,6 +1,5 @@
 #!/usr/bin/env python
 
-import json
 import math
 import os
 import time
@@ -12,7 +11,6 @@ import chess.variant
 import numpy as np
 import torch
 
-import book_starts
 import encoding
 import transposition
 from beta_chess import get_device

@@ -207,7 +207,7 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--only-vs-baseline", action="store_true")
     parser.add_argument("--out", default="benchmark_results.jsonl")
-    parser.add_argument("--profile-mcts", action="store_true", help="Phase-profile MCTS search instead of running arena matchups")
+    parser.add_argument("--profile-mcts", action="store_true", help="Profile MCTS phases instead of arena")
     args = parser.parse_args()
 
     for ckpt in args.ckpts:

@@ -11,24 +11,23 @@ env ``BETACHESS_MCTS_BACKEND`` -> ``settings.json`` ``mcts.backend`` -> legacy.
 import json
 import os
 
-import numpy as np
-
-import book_starts
 import chess
 import chess.variant
+
+import book_starts
 import encoding
 import native_search
 
 # Re-export the legacy public API (tests + callers reference these on MCTS).
 from MCTS_legacy import *  # noqa: F401,F403
 from MCTS_legacy import (  # noqa: F401
+    UNKNOWN_TERMINAL_VALUE,
+    DummyNode,
     MCTSProfiler,
     UCTNode,
-    DummyNode,
-    UNKNOWN_TERMINAL_VALUE,
-    _mcts_params,
-    _evaluate_leaf_batch,
     _best_visited_move,
+    _evaluate_leaf_batch,
+    _mcts_params,
     network_value_to_q,
     save_as_npz,
     select_action_by_temperature,

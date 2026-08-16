@@ -76,6 +76,39 @@ jobs:
       - name: Run tests
         run: python -m pytest tests/ -v --tb=short
 
+  # ---- Native MCTS core (Rust/PyO3) --------------------------------------
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install project + maturin
+        run: |
+          pip install -e ".[dev]"
+          pip install maturin
+
+      - name: Build the extension wheel
+        working-directory: BetaChess-main/native_core
+        run: maturin build --release --out dist
+
+      - name: Install the wheel
+        working-directory: BetaChess-main/native_core
+        run: pip install --force-reinstall dist/*.whl
+
+      - name: cargo test
+        working-directory: BetaChess-main/native_core
+        run: cargo test --release
+
+      - name: Native differential + equivalence tests
+        working-directory: BetaChess-main
+        run: BETACHESS_MCTS_BACKEND=native python -m pytest tests/test_native.py -v --tb=short
+
   # ---- Code Quality Report (advisory in CI) ---------------------------
   code-quality:
     runs-on: ubuntu-latest

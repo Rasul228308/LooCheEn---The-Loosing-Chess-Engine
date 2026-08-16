@@ -31,6 +31,7 @@ dev = [
   "radon>=6",
   "vulture>=2",
   "hypothesis>=6",
+  "maturin>=1.4,<2",
 ]
 onnx = ["onnxruntime"]
 profiling = ["scalene>=1.5", "xenon>=0.9"]
@@ -51,6 +52,7 @@ select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM"]
 [tool.ruff.lint.per-file-ignores]
 "tests/test_models.py" = ["E402"]
 "MCTS.py" = ["N802", "N806", "N999"]
+"MCTS_legacy.py" = ["N802", "N806", "N999"]
 "pipeline.py" = ["N802", "N814", "SIM113", "SIM105", "E501"]
 "evaluation.py" = ["N806"]
 "beta_chess/trainer.py" = ["N812", "N806", "SIM113", "SIM105", "E501", "E701"]

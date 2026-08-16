@@ -133,11 +133,7 @@ class NativeSearchHandle:
         """NN batch callback: flat (B*16*8*8) -> (priors (B,4672), q (B,))."""
         batch = np.asarray(flat, dtype=np.float32).reshape(n, INPUT_CHANNELS, 8, 8)
         params = list(self._net.parameters())
-        device = (
-            params[0].device
-            if params
-            else torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        )
+        device = params[0].device if params else torch.device("cuda" if torch.cuda.is_available() else "cpu")
         tensor = torch.from_numpy(batch).float().to(device)
         with torch.inference_mode():
             priors, value, _ = self._net(tensor)
@@ -197,10 +193,7 @@ def uct_search(
         from MCTS_legacy import _mcts_params
 
         params = _mcts_params(None)
-    if root is None or not isinstance(root, NativeSearchHandle):
-        handle = NativeSearchHandle(net, params)
-    else:
-        handle = root
+    handle = NativeSearchHandle(net, params) if root is None or not isinstance(root, NativeSearchHandle) else root
 
     mode = str(search_mode or params["search_mode"])
     if add_root_noise is None:
