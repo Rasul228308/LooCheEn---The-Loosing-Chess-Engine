@@ -200,6 +200,31 @@ Auto-generated on first run via `create_solved_shards.py`. Configuration in `set
 
 ---
 
+## Training Methodology Notes (from the POC runs)
+
+Practical findings for anyone training this model, in order of importance.
+
+### 1. Measure strength, not just loss
+Val loss is a poor judge here — it plateaued across iterations while actual play strength changed a lot. The per-iteration arena (`benchmark.py`) is the real signal. Run it (gated by `benchmark.enabled`) and read `bench_score` in `poc_metrics.jsonl`.
+
+### 2. Without a promotion gate, quality collapses
+Each iteration overwrites the previous checkpoint, so a bad candidate (one overfit iteration) can replace a good model — we measured a single iteration regressing from parity to a 0-60 sweep. The `benchmark.carry_forward_floor` gate fixes this: if the candidate scores below the floor against its baseline, the baseline is copied forward instead. Treat this gate as required, not optional.
+
+### 3. The value head needs search-useful targets, not noisy outcomes
+Lichess game outcomes are blunder-decided, so the value head never learns to predict them (calibration stays ≈ chance). What DID help: deeper self-play generation reads (`mcts.num_reads` 200+), which let MCTS produce search-useful q-targets. After that the model beat its own value-zeroed twin decisively (22-0) — the value head now guides search even though outcome calibration is still ≈ chance. When judging the value head, use the value-zeroed benchmark delta, not lichess-outcome accuracy.
+
+### 4. LC0-style training: right principle, wrong "4 epochs × 100 iterations"
+LC0's process is continuous small steps over a rolling buffer of fresh self-play — that is the right anti-overfit, anti-collapse model. But:
+- 100 full self-play iterations is a compute wall on a single low-VRAM GPU (self-play dominates runtime).
+- With a mostly recycled training window, many small iterations just re-pass the same positions — not LC0's fresh-data stream.
+- Small steps change stability, not the value-target signal ceiling.
+Recommended middle ground: fixed ~8-16 epochs per iteration (drop early stopping), ~30-50 iterations, cap replay to recent ~3-5 iterations (rolling buffer), keep the carry-forward gate.
+
+### 5. Diagnostics
+`activation_analysis.py` renders per-layer activation stats (dead %, participation ratio via SVD), weight/gradient norms, and value calibration into `diagnostics/`. Enable `diagnostics.log_activations` during training for per-epoch layer stats in TensorBoard. Findings from a run: no dead neurons, a healthy torso that plateaus, and a collapsed SE bottleneck (participation ratio ~2-7 of 16) — worth watching when scaling the model.
+
+---
+
 ## References
 
 - LC0 repo: https://github.com/LeelaChessZero/lc0
