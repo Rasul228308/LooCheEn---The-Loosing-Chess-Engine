@@ -5,7 +5,6 @@ use crate::board::*;
 use crate::movegen;
 
 pub const INPUT_CHANNELS: usize = 16;
-pub const MOVE_REPRESENTATION_SIZE: usize = 8 * 8 * 73;
 
 /// Piece type -> plane offset. NOTE: encoding.py's dict order is
 /// R,N,B,Q,K,P (white 0..5, black 6..11) even though the docstring claims

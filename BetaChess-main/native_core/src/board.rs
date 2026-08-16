@@ -198,17 +198,6 @@ impl Board {
     }
 
     #[inline]
-    pub fn occupied(&self, color: u8) -> [bool; 64] {
-        let mut occ = [false; 64];
-        for (i, &p) in self.mailbox.iter().enumerate() {
-            if p != 0 && piece_color(p) == color {
-                occ[i] = true;
-            }
-        }
-        occ
-    }
-
-    #[inline]
     pub fn count_pieces(&self, color: u8) -> usize {
         self.mailbox
             .iter()

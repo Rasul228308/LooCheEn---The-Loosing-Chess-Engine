@@ -33,9 +33,13 @@ pub struct SearchParams {
     pub inference_batch_size: usize,
     pub enable_batching: bool,
     pub add_root_noise: bool,
+    #[allow(dead_code)]
     pub search_mode: String,
+    #[allow(dead_code)]
     pub subtree_reuse: f32,
+    #[allow(dead_code)]
     pub num_reads: usize,
+    #[allow(dead_code)]
     pub seed: u64,
 }
 
@@ -222,10 +226,6 @@ pub struct SearchOutput {
     pub q: f32,
     pub root_visits: f32,
     pub timings: Vec<(String, f64)>,
-    pub tt_probes: u64,
-    pub tt_hits_q: u64,
-    pub tt_hits_policy: u64,
-    pub tt_stores: u64,
 }
 
 impl Search {
@@ -506,7 +506,6 @@ impl Search {
         self.t_expand_moves += ms(t0);
         let t1 = Instant::now();
 
-        let n = self.node(i);
         if action_idxs.is_empty() {
             let n = self.node_mut(i);
             n.is_expanded = false;
@@ -700,7 +699,8 @@ impl Search {
             let net_t0 = Instant::now();
             // Call infer(flat_array, n) -> (priors (n,4672) f32, q (n,) f32)
             let flat_arr = numpy::PyArray1::from_vec(py, flat);
-            let args = PyTuple::new(py, [flat_arr.into_any().unbind(), n.into_py(py)])?;
+            let n_obj: Bound<'_, PyAny> = n.into_pyobject(py)?.into_any();
+            let args = PyTuple::new(py, [flat_arr.into_any().unbind(), n_obj.unbind()])?;
             let out = self.infer.call1(py, args)?;
             let tuple = out.bind(py).downcast::<PyTuple>()?;
             let priors_py: Bound<'_, numpy::PyArray2<f32>> = tuple.get_item(0)?.extract()?;
@@ -719,7 +719,7 @@ impl Search {
                 let actions = self.node(l).action_idxes.clone();
                 if !actions.is_empty() {
                     let raw: Vec<f32> = actions.iter().map(|&a| priors_row[a as usize]).collect();
-                    self.tt.store(key, q_val, raw, actions, 0, false);
+                    self.tt.store(key, q_val, raw, actions, 0);
                 } else {
                     self.tt.store_q_only(key, q_val);
                 }
@@ -835,10 +835,6 @@ impl Search {
             q,
             root_visits: self.root_visits,
             timings,
-            tt_probes: self.tt.probes,
-            tt_hits_q: self.tt.hits_q,
-            tt_hits_policy: self.tt.hits_policy,
-            tt_stores: self.tt.stores,
         })
     }
 }

@@ -6,24 +6,28 @@
 
 use std::collections::HashMap;
 
+#[allow(dead_code)]
 pub struct TTEntry {
-    pub key: u64,
     pub q: f32,
     /// Raw priors at the legal action indices (empty when q-only).
     pub raw_priors: Vec<f32>,
     /// Legal action indices (parallel to raw_priors; empty when q-only).
     pub actions: Vec<i32>,
     pub depth: u8,
-    pub is_terminal: bool,
 }
 
 pub struct TranspositionTable {
     data: HashMap<u64, TTEntry>,
     capacity: usize,
+    #[allow(dead_code)]
     pub probes: u64,
+    #[allow(dead_code)]
     pub hits_q: u64,
+    #[allow(dead_code)]
     pub hits_policy: u64,
+    #[allow(dead_code)]
     pub stores: u64,
+    #[allow(dead_code)]
     pub evictions: u64,
 }
 
@@ -54,13 +58,10 @@ impl TranspositionTable {
         }
     }
 
-    pub fn store(&mut self, key: u64, q: f32, raw_priors: Vec<f32>, actions: Vec<i32>, depth: u8, is_terminal: bool) {
+    pub fn store(&mut self, key: u64, q: f32, raw_priors: Vec<f32>, actions: Vec<i32>, depth: u8) {
         self.stores += 1;
         if self.data.contains_key(&key) {
-            self.data.insert(
-                key,
-                TTEntry { key, q, raw_priors, actions, depth, is_terminal },
-            );
+            self.data.insert(key, TTEntry { q, raw_priors, actions, depth });
             return;
         }
         if self.data.len() >= self.capacity {
@@ -74,14 +75,11 @@ impl TranspositionTable {
                 self.evictions += 1;
             }
         }
-        self.data.insert(
-            key,
-            TTEntry { key, q, raw_priors, actions, depth, is_terminal },
-        );
+        self.data.insert(key, TTEntry { q, raw_priors, actions, depth });
     }
 
     pub fn store_q_only(&mut self, key: u64, q: f32) {
-        self.store(key, q, Vec::new(), Vec::new(), 0, false);
+        self.store(key, q, Vec::new(), Vec::new(), 0);
     }
 
     pub fn clear(&mut self) {
@@ -91,9 +89,5 @@ impl TranspositionTable {
         self.hits_policy = 0;
         self.stores = 0;
         self.evictions = 0;
-    }
-
-    pub fn len(&self) -> usize {
-        self.data.len()
     }
 }
