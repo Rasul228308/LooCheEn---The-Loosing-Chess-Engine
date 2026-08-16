@@ -217,6 +217,9 @@ class RuntimeOverrides:
     device: str | None = None
     source_batch_quotas: dict[str, float] | None = None
     max_lichess_shards_per_iter: int | None = None
+    num_iterations: int | None = None
+    skip_mcts: bool | None = None
+    eval_enabled: bool | None = None
 
 
 @dataclass

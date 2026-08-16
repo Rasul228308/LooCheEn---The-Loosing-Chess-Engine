@@ -231,7 +231,6 @@ class EvaluationTests(unittest.TestCase):
 
 class TrainingDataTests(unittest.TestCase):
     def test_dict_row_can_use_move_index_and_source_weights(self):
-        beta_chess.load_settings()
         board = chess.variant.AntichessBoard()
         move = next(iter(board.legal_moves))
         move_index = encoding.encode_action(move, board)
@@ -259,7 +258,6 @@ class TrainingDataTests(unittest.TestCase):
         self.assertAlmostEqual(rows[0][5], 0.0)
 
     def test_old_selfplay_rows_remain_dataset_compatible(self):
-        beta_chess.load_settings()
         board = chess.variant.AntichessBoard()
         state = encoding.encode_board(board)
         policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
@@ -298,7 +296,6 @@ class TrainingDataTests(unittest.TestCase):
         self.assertAlmostEqual(float(moves_left_loss), 0.0, places=6)
 
     def test_npz_shard_loading_and_source_fraction_limits(self):
-        beta_chess.load_settings()
         board = chess.variant.AntichessBoard()
         state = encoding.encode_board(board)
         move_index = encoding.legal_action_indices(board)[0]
@@ -338,7 +335,6 @@ class TrainingDataTests(unittest.TestCase):
         self.assertLessEqual(len(limited_single), int(0.2 * len(only_lichess)))
 
     def test_external_pickle_rows_use_directory_fallback_source(self):
-        beta_chess.load_settings()
         board = chess.variant.AntichessBoard()
         state = encoding.encode_board(board)
         policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
@@ -410,7 +406,6 @@ class TrainingDataTests(unittest.TestCase):
         )
 
     def test_source_quota_sampler_respects_quotas(self):
-        beta_chess.load_settings()
         board = chess.variant.AntichessBoard()
         state = encoding.encode_board(board)
         policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
@@ -439,7 +434,6 @@ class TrainingDataTests(unittest.TestCase):
         self.assertGreaterEqual(sources_in_batch.count("book"), 1)
 
     def test_source_quota_sampler_empty_source(self):
-        beta_chess.load_settings()
         board = chess.variant.AntichessBoard()
         state = encoding.encode_board(board)
         policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)

@@ -17,9 +17,6 @@ import beta_chess
 import encoding
 import MCTS
 
-beta_chess.load_settings()
-MCTS.load_settings()
-
 RESULT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "test_results")
 os.makedirs(RESULT_DIR, exist_ok=True)
 

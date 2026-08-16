@@ -59,118 +59,62 @@ def _log_print(*args, level=0, **kwargs):
         print(*args, **kwargs)
 
 
-NUM_PROCESSES_MCTS = 4
-NUM_ITERATIONS = 20
-MAX_CURRENT_ITERATION_POSITIONS = 100000
-SKIP_MCTS_UNTIL = 0
-EVALUATION_ENABLED = False
-EVALUATION_NUM_GAMES = 20
-EVALUATION_NUM_READS = 128
-EVALUATION_MAX_FULLMOVES = 120
-PROMOTION_SCORE = 0.55
-PROMOTION_LOG = "promotion_history.jsonl"
-SPRT_ENABLED = False
-SPRT_MIN_GAMES = 50
-SPRT_ALPHA = 0.05
-SPRT_BETA = 0.05
-SPRT_ELO1 = 15
-
 _compile_model = False
 _compile_mode = "reduce-overhead"
 
-_settings_loaded = False
 
 _NO_TRAIN = False
 
-ENDGAME_VALIDATION_ENABLED = False
-SOLVED_VAL_DIR = "datasets/solved_val"
-ENDGAME_REGRESSION_THRESHOLD = 0.05
-ENDGAME_VAL_SAMPLE_SIZE = 10000
-STOP_AFTER_CONSECUTIVE_REJECTIONS = 0
-ENDGAME_STOP_REGRESSION_PCT = 0.05
-ENDGAME_FLOOR = 0.0
-ENDGAME_FLOOR_FROM_ITER = 2
-BENCHMARK_ENABLED = False
-BENCHMARK_GAMES = 60
-BENCHMARK_READS = 50
-BENCHMARK_MAX_FULLMOVES = 120
-BENCH_CARRY_FLOOR = 0.45
 _POC_REJECTIONS = 0
 _POC_BEST_ENDGAME = None
 
 
-def load_settings():
-    global NUM_PROCESSES_MCTS, NUM_ITERATIONS, MAX_CURRENT_ITERATION_POSITIONS
-    global SKIP_MCTS_UNTIL
-    global EVALUATION_ENABLED, EVALUATION_NUM_GAMES, EVALUATION_NUM_READS
-    global EVALUATION_MAX_FULLMOVES, PROMOTION_SCORE, PROMOTION_LOG
-    global SPRT_ENABLED, SPRT_MIN_GAMES, SPRT_ALPHA, SPRT_BETA, SPRT_ELO1
-    global ENDGAME_VALIDATION_ENABLED, SOLVED_VAL_DIR, ENDGAME_REGRESSION_THRESHOLD, ENDGAME_VAL_SAMPLE_SIZE
-    global STOP_AFTER_CONSECUTIVE_REJECTIONS, ENDGAME_STOP_REGRESSION_PCT, ENDGAME_FLOOR, ENDGAME_FLOOR_FROM_ITER
-    global BENCHMARK_ENABLED, BENCHMARK_GAMES, BENCHMARK_READS, BENCHMARK_MAX_FULLMOVES
-    global BENCH_CARRY_FLOOR
-    global _settings_loaded
+DEVICE = get_device()
 
-    if _settings_loaded:
-        return
-    _settings_loaded = True
 
+def _resolved():
+    """Resolve pipeline runtime values: settings + CLI runtime overrides."""
     from config import load_config
 
     cfg = load_config()
     g = cfg.general
     e = cfg.evaluation
-    b = cfg.benchmark
-
-    NUM_PROCESSES_MCTS = int(g.num_processes)
-    NUM_ITERATIONS = int(g.num_iterations)
-    SKIP_MCTS_UNTIL = int(g.skip_mcts_until_iter)
-    MAX_CURRENT_ITERATION_POSITIONS = int(cfg.training.max_current_iteration_positions)
-    BENCHMARK_ENABLED = bool(b.enabled)
-    BENCHMARK_GAMES = int(b.games)
-    BENCHMARK_READS = int(b.reads)
-    BENCHMARK_MAX_FULLMOVES = int(b.max_fullmoves)
-    BENCH_CARRY_FLOOR = float(b.carry_forward_floor)
-    EVALUATION_ENABLED = bool(e.enabled)
-    EVALUATION_NUM_GAMES = int(e.num_games)
-    EVALUATION_NUM_READS = int(e.num_reads)
-    EVALUATION_MAX_FULLMOVES = int(e.max_fullmoves)
-    PROMOTION_SCORE = float(e.promotion_score)
-    PROMOTION_LOG = str(e.promotion_log)
-    SPRT_ENABLED = bool(e.use_sprt)
-    SPRT_MIN_GAMES = int(e.sprt_min_games)
-    SPRT_ALPHA = float(e.sprt_alpha)
-    SPRT_BETA = float(e.sprt_beta)
-    SPRT_ELO1 = int(e.sprt_elo1)
-    ENDGAME_VALIDATION_ENABLED = bool(e.endgame_validation_enabled)
-    SOLVED_VAL_DIR = str(e.solved_val_dir)
-    ENDGAME_REGRESSION_THRESHOLD = float(e.endgame_regression_threshold)
-    ENDGAME_VAL_SAMPLE_SIZE = int(e.endgame_val_sample_size)
-    STOP_AFTER_CONSECUTIVE_REJECTIONS = int(e.stop_after_consecutive_rejections)
-    ENDGAME_STOP_REGRESSION_PCT = float(e.endgame_stop_regression_pct)
-    ENDGAME_FLOOR = float(e.endgame_floor)
-    ENDGAME_FLOOR_FROM_ITER = int(e.endgame_floor_from_iter)
-
-    print("Loaded pipeline settings")
-    print(f"NUM_PROCESSES_MCTS: {NUM_PROCESSES_MCTS}")
-    print(f"NUM_ITERATIONS: {NUM_ITERATIONS}")
-    print(f"SKIP_MCTS_UNTIL: {SKIP_MCTS_UNTIL}")
-    print(f"MAX_CURRENT_ITERATION_POSITIONS: {MAX_CURRENT_ITERATION_POSITIONS}")
-    print(f"EVALUATION_ENABLED: {EVALUATION_ENABLED}")
-    print(f"EVALUATION_NUM_GAMES: {EVALUATION_NUM_GAMES}")
-    print(f"EVALUATION_NUM_READS: {EVALUATION_NUM_READS}")
-    print(f"EVALUATION_MAX_FULLMOVES: {EVALUATION_MAX_FULLMOVES}")
-    print(f"PROMOTION_SCORE: {PROMOTION_SCORE}")
-    print(f"SPRT_ENABLED: {SPRT_ENABLED}")
-    if SPRT_ENABLED:
-        print(f"SPRT: min_games={SPRT_MIN_GAMES} alpha={SPRT_ALPHA} beta={SPRT_BETA} elo1={SPRT_ELO1}")
-    if ENDGAME_VALIDATION_ENABLED:
-        print(
-            f"Endgame validation: enabled, dir={SOLVED_VAL_DIR}, sample={ENDGAME_VAL_SAMPLE_SIZE}, regression_threshold={ENDGAME_REGRESSION_THRESHOLD}"
-        )
+    rt = cfg.runtime
+    num_iterations = rt.num_iterations if rt.num_iterations is not None else g.num_iterations
+    skip_mcts_until = g.num_iterations + 1 if rt.skip_mcts else g.skip_mcts_until_iter
+    eval_enabled = rt.eval_enabled if rt.eval_enabled is not None else e.enabled
+    return {
+        "cfg": cfg,
+        "e": e,
+        "num_processes": g.num_processes,
+        "num_iterations": num_iterations,
+        "skip_mcts_until": skip_mcts_until,
+        "eval_enabled": eval_enabled,
+    }
 
 
-DEVICE = get_device()
+def _num_processes():
+    return _resolved()["num_processes"]
+
+
+def _num_iterations():
+    return _resolved()["num_iterations"]
+
+
+def _skip_mcts_until():
+    return _resolved()["skip_mcts_until"]
+
+
+def _eval_enabled():
+    return _resolved()["eval_enabled"]
+
+
+def _eval_cfg():
+    return _resolved()["e"]
+
+
+def _bench_cfg():
+    return _resolved()["cfg"].benchmark
 
 
 def checkpoint_prefix():
@@ -235,7 +179,7 @@ def run_MCTS(iteration, override_games=None):
     net = ChessNet()
 
     if override_games is not None:
-        mcts_per_worker = max(1, override_games // NUM_PROCESSES_MCTS)
+        mcts_per_worker = max(1, override_games // _num_processes())
         print(f"MCTS game override: {override_games} total -> {mcts_per_worker} per worker")
     else:
         mcts_per_worker = None
@@ -255,12 +199,12 @@ def run_MCTS(iteration, override_games=None):
     data_dir = f"./datasets/iter{iteration}/"
     os.makedirs(data_dir, exist_ok=True)
 
-    sentinel_files = [os.path.join(data_dir, f"_mcts_worker_{cpu}_done") for cpu in range(NUM_PROCESSES_MCTS)]
+    sentinel_files = [os.path.join(data_dir, f"_mcts_worker_{cpu}_done") for cpu in range(_num_processes())]
     if all(os.path.exists(sf) for sf in sentinel_files):
         npz_files = _iter_shard_files(data_dir)
-        if len(npz_files) >= NUM_PROCESSES_MCTS:
+        if len(npz_files) >= _num_processes():
             _log_print(
-                f"All {NUM_PROCESSES_MCTS} MCTS workers already completed for iteration {iteration}; "
+                f"All {_num_processes()} MCTS workers already completed for iteration {iteration}; "
                 f"reusing {len(npz_files)} existing dataset files",
                 level=0,
             )
@@ -269,7 +213,7 @@ def run_MCTS(iteration, override_games=None):
             print(f"Sentinels found but only {len(npz_files)} npz files; regenerating")
 
     processes = []
-    for worker_id in range(NUM_PROCESSES_MCTS):
+    for worker_id in range(_num_processes()):
         ckpt_path = os.path.join(data_dir, f"_mcts_worker_{worker_id}_iter{iteration}_ckpt.json")
         resume_from = 0
         if os.path.exists(ckpt_path):
@@ -332,17 +276,17 @@ def _apply_iteration_phase_config(iteration):
 
 
 def ensure_solved_val_data():
-    if not ENDGAME_VALIDATION_ENABLED:
+    if not _eval_cfg().endgame_validation_enabled:
         return
-    shards = _iter_shard_files(SOLVED_VAL_DIR)
+    shards = _iter_shard_files(_eval_cfg().solved_val_dir)
     if shards:
-        print(f"Found {len(shards)} existing solved validation shards in {SOLVED_VAL_DIR}")
+        print(f"Found {len(shards)} existing solved validation shards in {_eval_cfg().solved_val_dir}")
         return
-    print(f"No solved validation data found in {SOLVED_VAL_DIR}; auto-generating...")
+    print(f"No solved validation data found in {_eval_cfg().solved_val_dir}; auto-generating...")
     _log_fallback(
         "warn",
         "No solved validation data found — generate manually with: python -c \"import sys; sys.path.insert(0,'_project_support/extensions/data'); from game_generation import generate_all_val_data; generate_all_val_data('"
-        + SOLVED_VAL_DIR
+        + _eval_cfg().solved_val_dir
         + "')\"",
     )
     print("Endgame validation will be skipped. Generate manually with the command above.")
@@ -532,19 +476,23 @@ def run_net_training(iteration, cfg=None):
 
 
 def apply_promotion_gate(iteration, baseline_path, candidate_path):
-    if not EVALUATION_ENABLED:
+    if not _eval_enabled():
         print("Promotion gate disabled; accepting trained candidate")
         return None
 
-    effective_promotion = PROMOTION_SCORE
+    effective_promotion = _eval_cfg().promotion_score
 
-    if ENDGAME_VALIDATION_ENABLED:
+    if _eval_cfg().endgame_validation_enabled:
         print("#############################")
         print("# Endgame validation gate   #")
         print("#############################")
         ensure_solved_val_data()
-        cand_acc, n = evaluate_endgame_accuracy(candidate_path, SOLVED_VAL_DIR, ENDGAME_VAL_SAMPLE_SIZE)
-        base_acc, _ = evaluate_endgame_accuracy(baseline_path, SOLVED_VAL_DIR, ENDGAME_VAL_SAMPLE_SIZE)
+        cand_acc, n = evaluate_endgame_accuracy(
+            candidate_path, _eval_cfg().solved_val_dir, _eval_cfg().endgame_val_sample_size
+        )
+        base_acc, _ = evaluate_endgame_accuracy(
+            baseline_path, _eval_cfg().solved_val_dir, _eval_cfg().endgame_val_sample_size
+        )
 
         if cand_acc is not None and base_acc is not None and n > 0:
             delta = cand_acc - base_acc
@@ -552,9 +500,9 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
                 f"Endgame WDL accuracy: candidate={cand_acc:.3f}, baseline={base_acc:.3f}, delta={delta:+.3f} ({n} positions)"
             )
 
-            if delta < -ENDGAME_REGRESSION_THRESHOLD:
+            if delta < -_eval_cfg().endgame_regression_threshold:
                 print(
-                    f"Endgame regression {delta:+.3f} exceeds threshold {-ENDGAME_REGRESSION_THRESHOLD}; REJECTING candidate"
+                    f"Endgame regression {delta:+.3f} exceeds threshold {-_eval_cfg().endgame_regression_threshold}; REJECTING candidate"
                 )
                 shutil.copy2(baseline_path, candidate_path)
                 results = {
@@ -565,12 +513,12 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
                     "baseline_accuracy": float(base_acc),
                     "endgame_delta": float(delta),
                 }
-                append_promotion_log(PROMOTION_LOG, results)
+                append_promotion_log(_eval_cfg().promotion_log, results)
                 return results
             elif delta < 0:
-                effective_promotion = PROMOTION_SCORE + 0.03
+                effective_promotion = _eval_cfg().promotion_score + 0.03
                 print(
-                    f"Minor endgame regression {delta:+.3f}; raising promotion bar {PROMOTION_SCORE:.2f} -> {effective_promotion:.2f}"
+                    f"Minor endgame regression {delta:+.3f}; raising promotion bar {_eval_cfg().promotion_score:.2f} -> {effective_promotion:.2f}"
                 )
             else:
                 print(
@@ -584,40 +532,42 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
     print("#############################")
     print(f"Baseline: {baseline_path}")
     print(f"Candidate: {candidate_path}")
-    if effective_promotion != PROMOTION_SCORE:
-        print(f"Promotion score raised: {PROMOTION_SCORE:.2f} -> {effective_promotion:.2f} (endgame regression)")
+    if effective_promotion != _eval_cfg().promotion_score:
+        print(
+            f"Promotion score raised: {_eval_cfg().promotion_score:.2f} -> {effective_promotion:.2f} (endgame regression)"
+        )
 
-    pgn_dir = "eval_pgns" if EVALUATION_ENABLED else None
+    pgn_dir = "eval_pgns" if _eval_enabled() else None
 
-    if SPRT_ENABLED:
-        if SPRT_MIN_GAMES <= 0:
+    if _eval_cfg().use_sprt:
+        if _eval_cfg().sprt_min_games <= 0:
             print("SPRT enabled but min_games <= 0; accepting trained candidate")
             return {"promoted": True, "games": 0, "candidate_score_rate": 1.0}
         results = evaluate_candidate_sprt_checkpoints(
             candidate_path,
             baseline_path,
-            min_games=SPRT_MIN_GAMES,
-            max_games=EVALUATION_NUM_GAMES,
-            num_reads=EVALUATION_NUM_READS,
-            max_fullmoves=EVALUATION_MAX_FULLMOVES,
-            alpha=SPRT_ALPHA,
-            beta=SPRT_BETA,
-            elo1=SPRT_ELO1,
+            min_games=_eval_cfg().sprt_min_games,
+            max_games=_eval_cfg().num_games,
+            num_reads=_eval_cfg().num_reads,
+            max_fullmoves=_eval_cfg().max_fullmoves,
+            alpha=_eval_cfg().sprt_alpha,
+            beta=_eval_cfg().sprt_beta,
+            elo1=_eval_cfg().sprt_elo1,
             promotion_score=effective_promotion,
             verbose=False,
             pgn_dir=pgn_dir,
             iteration=iteration,
         )
     else:
-        if EVALUATION_NUM_GAMES <= 0:
+        if _eval_cfg().num_games <= 0:
             print("Promotion gate enabled but num_games <= 0; accepting trained candidate")
             return {"promoted": True, "games": 0, "candidate_score_rate": 1.0}
         results = evaluate_candidate_checkpoints(
             candidate_path,
             baseline_path,
-            num_games=EVALUATION_NUM_GAMES,
-            num_reads=EVALUATION_NUM_READS,
-            max_fullmoves=EVALUATION_MAX_FULLMOVES,
+            num_games=_eval_cfg().num_games,
+            num_reads=_eval_cfg().num_reads,
+            max_fullmoves=_eval_cfg().max_fullmoves,
             promotion_score=effective_promotion,
             verbose=False,
             pgn_dir=pgn_dir,
@@ -625,11 +575,11 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
         )
 
     results["iteration"] = iteration
-    if ENDGAME_VALIDATION_ENABLED and cand_acc is not None:
+    if _eval_cfg().endgame_validation_enabled and cand_acc is not None:
         results["endgame_candidate_accuracy"] = round(float(cand_acc), 4)
         results["endgame_baseline_accuracy"] = round(float(base_acc), 4)
         results["endgame_delta"] = round(float(delta), 4)
-    append_promotion_log(PROMOTION_LOG, results)
+    append_promotion_log(_eval_cfg().promotion_log, results)
 
     print(
         f"Candidate score: {results['candidate_score_rate']:.3f} ({results['candidate_score']:.1f}/{results['games']})"
@@ -637,7 +587,7 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path):
     print(
         f"W/D/L from candidate perspective: {results['candidate_wins']}/{results['draws']}/{results['baseline_wins']}"
     )
-    if SPRT_ENABLED:
+    if _eval_cfg().use_sprt:
         print(f"SPRT stop reason: {results.get('sprt_stop_reason', 'N/A')}")
 
     if results["promoted"]:
@@ -662,15 +612,22 @@ def _poc_stop_reason(iteration, promo, train_metrics):
         _POC_REJECTIONS = 0
     else:
         _POC_REJECTIONS += 1
-    if STOP_AFTER_CONSECUTIVE_REJECTIONS > 0 and _POC_REJECTIONS >= STOP_AFTER_CONSECUTIVE_REJECTIONS:
+    if (
+        _eval_cfg().stop_after_consecutive_rejections > 0
+        and _eval_cfg().stop_after_consecutive_rejections <= _POC_REJECTIONS
+    ):
         return "stopped_gate_fail"
 
     acc = promo.get("endgame_candidate_accuracy")
     if acc is None:
         return None
-    if ENDGAME_FLOOR > 0.0 and iteration >= ENDGAME_FLOOR_FROM_ITER and acc < ENDGAME_FLOOR:
+    if (
+        _eval_cfg().endgame_floor > 0.0
+        and iteration >= _eval_cfg().endgame_floor_from_iter
+        and acc < _eval_cfg().endgame_floor
+    ):
         return "stopped_no_learn"
-    if _POC_BEST_ENDGAME is not None and acc < _POC_BEST_ENDGAME - ENDGAME_STOP_REGRESSION_PCT:
+    if _POC_BEST_ENDGAME is not None and acc < _POC_BEST_ENDGAME - _eval_cfg().endgame_stop_regression_pct:
         return "stopped_overfit_endgame"
     _POC_BEST_ENDGAME = acc if _POC_BEST_ENDGAME is None else max(_POC_BEST_ENDGAME, acc)
     return None
@@ -743,13 +700,13 @@ def print_startup_banner(start_iteration, legacy_info, skip_legacy):
     elif skip_legacy:
         print("\n  Legacy self-play:  SKIPPED (--no-legacy flag)")
     else:
-        print(f"\n  Legacy self-play:  not configured (SKIP_MCTS_UNTIL={SKIP_MCTS_UNTIL}, no legacy needed)")
+        print(f"\n  Legacy self-play:  not configured (_skip_mcts_until()={_skip_mcts_until()}, no legacy needed)")
 
-    if start_iteration == 0 and SKIP_MCTS_UNTIL > 0 and not skip_legacy:
+    if start_iteration == 0 and _skip_mcts_until() > 0 and not skip_legacy:
         print("\n  Iteration 0 data plan:")
         print("    o 70% legacy self-play (generated by iter3 small model above)")
         print("    o 30% lichess human games (curriculum controlled)")
-        print(f"    o MCTS self-play starts at iteration {SKIP_MCTS_UNTIL}")
+        print(f"    o MCTS self-play starts at iteration {_skip_mcts_until()}")
     elif start_iteration == 0:
         print("\n  Iteration 0:  MCTS self-play + lichess (curriculum decay)")
     else:
@@ -806,9 +763,6 @@ def run_legacy_generation(checkpoint_path=None, output_dir=None, num_iterations=
         print(f"Legacy checkpoint not found: {checkpoint_path}")
         return False
 
-    from MCTS import load_settings as mcts_ls
-
-    mcts_ls()
     ckpt = torch.load(checkpoint_path, map_location="cpu")
     arch_config = ckpt.get("model_config", {})
 
@@ -946,8 +900,6 @@ Examples:
     os.makedirs("./datasets/", exist_ok=True)
     os.makedirs("./model_data/", exist_ok=True)
 
-    load_settings()
-
     from config import load_config
 
     cfg = load_config()
@@ -975,11 +927,11 @@ Examples:
         print(f"[CLI] Override: start_iteration={start_iteration}")
 
     if args.end_iter is not None:
-        NUM_ITERATIONS = args.end_iter
-        print(f"[CLI] Override: NUM_ITERATIONS={NUM_ITERATIONS}")
+        rt.num_iterations = args.end_iter
+        print(f"[CLI] Override: _num_iterations()={args.end_iter}")
 
     if args.no_mcts:
-        SKIP_MCTS_UNTIL = NUM_ITERATIONS + 1
+        rt.skip_mcts = True
         print("[CLI] MCTS self-play disabled for all iterations")
 
     if args.no_train:
@@ -987,7 +939,7 @@ Examples:
         print("[CLI] Training disabled -- only MCTS will run")
 
     if args.no_eval:
-        EVALUATION_ENABLED = False
+        rt.eval_enabled = False
         print("[CLI] Evaluation/promotion gate disabled")
 
     if args.device:
@@ -1020,7 +972,7 @@ Examples:
     print_startup_banner(start_iteration, legacy_info, _no_legacy)
 
     # On fresh start: ensure iter0 has legacy self-play data
-    if start_iteration == 0 and SKIP_MCTS_UNTIL > 0 and not _no_legacy:
+    if start_iteration == 0 and _skip_mcts_until() > 0 and not _no_legacy:
         iter0_dir = "./datasets/iter0/"
         legacy_dir = "./datasets/legacy_selfplay/"
 
@@ -1050,43 +1002,43 @@ Examples:
                     sys.exit(1)
 
     try:
-        for iteration in range(start_iteration, NUM_ITERATIONS):
+        for iteration in range(start_iteration, _num_iterations()):
             if os.path.exists(_FALLBACK_LOG):
                 os.remove(_FALLBACK_LOG)
             _log_print(f"\n{'=' * 70}", level=0)
-            _log_print(f"ITERATION {iteration + 1}/{NUM_ITERATIONS} (index {iteration})", level=0)
+            _log_print(f"ITERATION {iteration + 1}/{_num_iterations()} (index {iteration})", level=0)
             _log_print(f"{'=' * 70}\n", level=0)
 
             try:
                 _apply_iteration_phase_config(iteration)
 
-                if iteration < SKIP_MCTS_UNTIL:
-                    print(f"Skipping self-play MCTS (iteration {iteration} < SKIP_MCTS_UNTIL={SKIP_MCTS_UNTIL})")
+                if iteration < _skip_mcts_until():
+                    print(f"Skipping self-play MCTS (iteration {iteration} < _skip_mcts_until()={_skip_mcts_until()})")
                 else:
                     run_MCTS(iteration)
                 if not _NO_TRAIN:
                     promo, train_metrics = run_net_training(iteration)
                     bench = None
-                    if BENCHMARK_ENABLED:
+                    if _bench_cfg().enabled:
                         print(
-                            f"[BENCH] candidate iter{iteration + 1} vs baseline iter{iteration} ({BENCHMARK_GAMES} games, {BENCHMARK_READS} reads)"
+                            f"[BENCH] candidate iter{iteration + 1} vs baseline iter{iteration} ({_bench_cfg().games} games, {_bench_cfg().reads} reads)"
                         )
                         try:
                             bench = benchmark.quick_benchmark(
                                 checkpoint_path(iteration + 1),
                                 checkpoint_path(iteration),
-                                BENCHMARK_GAMES,
-                                BENCHMARK_READS,
-                                BENCHMARK_MAX_FULLMOVES,
+                                _bench_cfg().games,
+                                _bench_cfg().reads,
+                                _bench_cfg().max_fullmoves,
                             )
                             print(
                                 f"[BENCH] iter{iteration + 1} vs iter{iteration}: "
                                 f"score={bench['score_rate']:.3f} ({bench['a_wins']}/{bench['draws']}/{bench['b_wins']})"
                             )
-                            if bench["score_rate"] < BENCH_CARRY_FLOOR:
+                            if bench["score_rate"] < _bench_cfg().carry_forward_floor:
                                 print(
                                     f"[BENCH] iter{iteration + 1} rejected "
-                                    f"(score {bench['score_rate']:.3f} < {BENCH_CARRY_FLOOR}); "
+                                    f"(score {bench['score_rate']:.3f} < {_bench_cfg().carry_forward_floor}); "
                                     f"carrying forward iter{iteration} baseline"
                                 )
                                 shutil.copy2(checkpoint_path(iteration), checkpoint_path(iteration + 1))

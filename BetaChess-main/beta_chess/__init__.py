@@ -11,7 +11,6 @@ from beta_chess._legacy import (  # noqa: F401
     create_beta_net,
     get_best_available_device,
     get_device,
-    load_settings,
     set_device,
     train,
 )

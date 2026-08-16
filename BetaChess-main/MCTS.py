@@ -20,94 +20,6 @@ from beta_chess import get_device
 MOVE_REPRESENTATION_SIZE = encoding.MOVE_REPRESENTATION_SIZE
 UNKNOWN_TERMINAL_VALUE = object()
 
-PROBABILITY_OF_SUBTREE_REUSE = 0.0
-NUM_GAMES = 16
-NUM_READS = 128
-GAME_MOVE_LIMIT = 80
-C_PUCT = 1.5
-FPU_REDUCTION = 0.2
-DIRICHLET_ALPHA = 0.3
-DIRICHLET_EPSILON = 0.25
-DIRICHLET_ALPHA_DECAY = 0.95
-ADD_ROOT_NOISE = True
-SEARCH_MODE = "selfplay"
-BATCH_SIZE_INFERENCE = 32
-ENABLE_INFERENCE_BATCHING = True
-SELF_PLAY_TEMPERATURE = 1.0
-TEMPERATURE_MOVES = 12
-VIRTUAL_LOSS = 1.0
-EVAL_TEMPERATURE = 0.0
-
-SP_VALUE_WEIGHT_INITIAL = 0.30
-SP_VALUE_WEIGHT_RAMP = 0.02
-SP_VALUE_WEIGHT_MAX = 1.00
-
-_eval_cache = None
-
-PROFILE_RESOURCES = False
-
-_settings_loaded = False
-
-
-def load_settings():
-    global NUM_GAMES, NUM_READS, GAME_MOVE_LIMIT, PROBABILITY_OF_SUBTREE_REUSE
-    global BATCH_SIZE_INFERENCE, ENABLE_INFERENCE_BATCHING, C_PUCT, FPU_REDUCTION
-    global DIRICHLET_ALPHA, DIRICHLET_EPSILON, DIRICHLET_ALPHA_DECAY, SELF_PLAY_TEMPERATURE
-    global TEMPERATURE_MOVES, ADD_ROOT_NOISE, SEARCH_MODE
-    global VIRTUAL_LOSS, EVAL_TEMPERATURE
-    global SP_VALUE_WEIGHT_INITIAL, SP_VALUE_WEIGHT_RAMP, SP_VALUE_WEIGHT_MAX
-    global PROFILE_RESOURCES, _settings_loaded
-
-    if _settings_loaded:
-        return
-    _settings_loaded = True
-
-    from config import load_config
-
-    cfg = load_config()
-    s = cfg.mcts
-    g = cfg.general
-
-    PROFILE_RESOURCES = bool(g.profile_resources)
-    NUM_GAMES = int(s.num_games)
-    NUM_READS = int(s.num_reads)
-    GAME_MOVE_LIMIT = int(s.game_move_limit)
-    PROBABILITY_OF_SUBTREE_REUSE = float(s.probability_of_subtree_reuse)
-    BATCH_SIZE_INFERENCE = int(s.inference_batch_size)
-    ENABLE_INFERENCE_BATCHING = bool(s.enable_inference_batching)
-    C_PUCT = float(s.c_puct)
-    FPU_REDUCTION = float(s.fpu_reduction)
-    DIRICHLET_ALPHA = float(s.dirichlet_alpha)
-    DIRICHLET_EPSILON = float(s.dirichlet_epsilon)
-    DIRICHLET_ALPHA_DECAY = float(s.dirichlet_alpha_decay)
-    ADD_ROOT_NOISE = bool(s.add_root_noise)
-    SEARCH_MODE = str(s.mode)
-    SELF_PLAY_TEMPERATURE = float(s.self_play_temperature)
-    TEMPERATURE_MOVES = int(s.temperature_moves)
-    VIRTUAL_LOSS = float(s.virtual_loss)
-    EVAL_TEMPERATURE = float(s.eval_temperature)
-    SP_VALUE_WEIGHT_INITIAL = float(s.selfplay_value_weight_initial)
-    SP_VALUE_WEIGHT_RAMP = float(s.selfplay_value_weight_ramp_per_iter)
-    SP_VALUE_WEIGHT_MAX = float(s.selfplay_value_weight_max)
-
-    print("Loaded MCTS settings")
-    print(f"NUM_GAMES: {NUM_GAMES}")
-    print(f"NUM_READS: {NUM_READS}")
-    print(f"GAME_MOVE_LIMIT: {GAME_MOVE_LIMIT}")
-    print(f"C_PUCT: {C_PUCT}")
-    print(f"FPU_REDUCTION: {FPU_REDUCTION}")
-    print(f"DIRICHLET_ALPHA: {DIRICHLET_ALPHA}")
-    print(f"DIRICHLET_EPSILON: {DIRICHLET_EPSILON}")
-    print(f"DIRICHLET_ALPHA_DECAY: {DIRICHLET_ALPHA_DECAY}")
-    print(f"ADD_ROOT_NOISE: {ADD_ROOT_NOISE}")
-    print(f"SEARCH_MODE: {SEARCH_MODE}")
-    print(f"PROBABILITY_OF_SUBTREE_REUSE: {PROBABILITY_OF_SUBTREE_REUSE}")
-    print(f"ENABLE_INFERENCE_BATCHING: {ENABLE_INFERENCE_BATCHING}")
-    print(f"BATCH_SIZE_INFERENCE: {BATCH_SIZE_INFERENCE}")
-    print(f"VIRTUAL_LOSS: {VIRTUAL_LOSS}")
-    print(f"EVAL_TEMPERATURE: {EVAL_TEMPERATURE}")
-
-
 DEVICE = get_device()
 
 
@@ -118,29 +30,9 @@ def _mcts_params(cfg=None):
     cfg given -> read cfg.mcts (+ cfg.runtime.profile_resources override).
     """
     if cfg is None:
-        return {
-            "c_puct": C_PUCT,
-            "fpu_reduction": FPU_REDUCTION,
-            "virtual_loss": VIRTUAL_LOSS,
-            "dirichlet_alpha": DIRICHLET_ALPHA,
-            "dirichlet_epsilon": DIRICHLET_EPSILON,
-            "dirichlet_alpha_decay": DIRICHLET_ALPHA_DECAY,
-            "inference_batch_size": BATCH_SIZE_INFERENCE,
-            "enable_batching": ENABLE_INFERENCE_BATCHING,
-            "add_root_noise": ADD_ROOT_NOISE,
-            "search_mode": SEARCH_MODE,
-            "subtree_reuse": PROBABILITY_OF_SUBTREE_REUSE,
-            "self_play_temperature": SELF_PLAY_TEMPERATURE,
-            "temperature_moves": TEMPERATURE_MOVES,
-            "eval_temperature": EVAL_TEMPERATURE,
-            "num_games": NUM_GAMES,
-            "num_reads": NUM_READS,
-            "game_move_limit": GAME_MOVE_LIMIT,
-            "sp_value_initial": SP_VALUE_WEIGHT_INITIAL,
-            "sp_value_ramp": SP_VALUE_WEIGHT_RAMP,
-            "sp_value_max": SP_VALUE_WEIGHT_MAX,
-            "profile_resources": PROFILE_RESOURCES,
-        }
+        from config import load_config
+
+        cfg = load_config()
     m = cfg.mcts
     profile = cfg.runtime.profile_resources
     if profile is None:
@@ -259,10 +151,10 @@ def should_add_root_noise(search_mode=None, add_root_noise=None, params=None):
         if mode in {"eval", "analysis"}:
             return False
         return params["add_root_noise"]
-    mode = SEARCH_MODE if search_mode is None else str(search_mode)
+    mode = _mcts_params(None)["search_mode"] if search_mode is None else str(search_mode)
     if mode in {"eval", "analysis"}:
         return False
-    return ADD_ROOT_NOISE
+    return _mcts_params(None)["add_root_noise"]
 
 
 def terminal_value(board):
@@ -898,7 +790,6 @@ def save_as_npz(all_games, cpu, iteration, source="selfplay", output_dir=None, s
 
 
 def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, resume_from=0, cfg=None):
-    load_settings()
     params = _mcts_params(cfg)
 
     white_wins = 0

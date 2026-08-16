@@ -42,18 +42,6 @@ INPUT_CHANNELS = encoding.INPUT_CHANNELS
 MOVE_REPRESENTATION_SIZE = encoding.MOVE_REPRESENTATION_SIZE
 
 
-def load_settings():
-    """Compatibility stub — real config is read via config.load_config().
-
-    Retained for legacy callers (tests); only initializes the device cache.
-    """
-    get_device()
-
-
-_DEVICE = None
-DEVICE_SETTING = "auto"
-
-
 def get_best_available_device(device_setting="auto"):
     if device_setting not in ("auto", ""):
         requested = torch.device(device_setting)
@@ -73,14 +61,14 @@ def get_best_available_device(device_setting="auto"):
     return torch.device("cpu")
 
 
+_DEVICE = None
+
+
 def get_device(cfg=None):
     global _DEVICE
     if _DEVICE is not None:
         return _DEVICE
-    if cfg is not None:
-        _DEVICE = get_best_available_device(cfg.general.device)
-    else:
-        _DEVICE = get_best_available_device(DEVICE_SETTING)
+    _DEVICE = get_best_available_device(cfg.general.device if cfg is not None else "auto")
     return _DEVICE
 
 
