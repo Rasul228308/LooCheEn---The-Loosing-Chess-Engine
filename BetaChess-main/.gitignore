@@ -3,6 +3,12 @@ __pycache__/
 *.log
 *.pid
 
+# Native MCTS crate build artifacts
+native_core/target/
+native_core/dist/
+*.pyd
+*.so
+
 # Generated training/runtime artifacts (kept local, not versioned)
 datasets/
 model_data/

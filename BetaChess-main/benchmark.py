@@ -27,7 +27,7 @@ import torch.nn as nn
 
 import encoding
 from evaluation import load_net_from_checkpoint
-from MCTS import UCT_search
+from MCTS import MCTSProfiler, UCT_search
 
 DEFAULT_READS = 50
 DEFAULT_GAMES = 200
@@ -135,6 +135,58 @@ def build_matchups(ckpts, only_baseline, reads, max_fullmoves):
     return specs
 
 
+def _profile_games(net, reads, games, max_fullmoves, out):
+    """Play short games with a phase profiler attached, then report the breakdown.
+
+    Uses the same MCTSProfiler that benchmark runs use, so the phase split
+    (select_leaf vs network_inference vs batch_encode ...) is directly actionable.
+    """
+    profiler = MCTSProfiler()
+    searches = 0
+    games_played = 0
+    for _ in range(games):
+        board = chess.variant.AntichessBoard()
+        while True:
+            try:
+                outcome = board.outcome(claim_draw=True)
+            except TypeError:
+                outcome = board.outcome()
+            if outcome is not None or board.fullmove_number > max_fullmoves:
+                break
+            action, _ = UCT_search(board, reads, net, root=None, search_mode="eval", profiler=profiler)
+            searches += 1
+            move = encoding.decode_action(action, board)
+            if move not in board.legal_moves:
+                move = random.choice(list(board.legal_moves))
+            board.push(move)
+        games_played += 1
+
+    total = profiler.total_seconds()
+    rows = profiler.summary_rows()
+    for r in rows:
+        print(
+            f"  {r['phase']:28s} {r['seconds']:10.4f}s  {r['percent']:5.1f}%  "
+            f"calls={r['count']:9d}  avg={r['seconds_per_call']:.6f}s"
+        )
+    reads_per_sec = (searches * reads) / max(total, 1e-12)
+    print(
+        f"TOTAL {total:.4f}s over {games_played} games / {searches} searches "
+        f"(reads={reads}) = {reads_per_sec:.0f} reads/s"
+    )
+    report = {
+        "mode": "profile_mcts",
+        "games": games_played,
+        "searches": searches,
+        "reads": reads,
+        "total_seconds": total,
+        "reads_per_second": round(reads_per_sec, 1),
+        "phases": rows,
+    }
+    with open(out, "a", encoding="utf-8") as f:
+        f.write(json.dumps(report, sort_keys=True) + "\n")
+    return report
+
+
 def quick_benchmark(candidate_path, baseline_path, games, reads, max_fullmoves):
     """Single candidate-vs-baseline matchup (used by the pipeline per iteration)."""
     return play_matchup(
@@ -155,11 +207,17 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--only-vs-baseline", action="store_true")
     parser.add_argument("--out", default="benchmark_results.jsonl")
+    parser.add_argument("--profile-mcts", action="store_true", help="Phase-profile MCTS search instead of running arena matchups")
     args = parser.parse_args()
 
     for ckpt in args.ckpts:
         if not os.path.exists(ckpt):
             raise SystemExit(f"checkpoint not found: {ckpt}")
+
+    if args.profile_mcts:
+        net = load_net_from_checkpoint(args.ckpts[0])
+        _profile_games(net, args.reads, args.games, args.max_fullmoves, args.out)
+        return
 
     specs = build_matchups(args.ckpts, args.only_vs_baseline, args.reads, args.max_fullmoves)
     games_per = max(2, args.games // len(specs))
