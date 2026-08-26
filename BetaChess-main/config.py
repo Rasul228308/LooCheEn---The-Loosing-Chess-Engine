@@ -40,6 +40,10 @@ class MCTSSettings:
     mode: str = "selfplay"
     num_games: int = 2048
     num_reads: int = 400
+    backend: str = "legacy"
+    num_reads_start: int = 200
+    num_reads_max: int = 350
+    num_reads_ramp_per_iter: int = 15
     game_move_limit: int = 80
     probability_of_subtree_reuse: float = 0.25
     inference_batch_size: int = 64
@@ -119,6 +123,7 @@ class DataSettings:
     opening_book_data_dir: str = "datasets/opening_book"
     max_external_positions: int = 500000
     max_lichess_fraction: float = 0.5
+    min_lichess_fraction: float = 0.05
     max_book_fraction: float = 0.1
     max_solved_fraction: float = 0.1
     max_legacy_fraction: float = 0.3
@@ -158,6 +163,7 @@ class EvaluationSettings:
     endgame_stop_regression_pct: float = 0.05
     endgame_floor: float = 0.0
     endgame_floor_from_iter: int = 2
+    stop_on_plateau_iters: int = 0
 
 
 @dataclass
@@ -220,6 +226,7 @@ class RuntimeOverrides:
     num_iterations: int | None = None
     skip_mcts: bool | None = None
     eval_enabled: bool | None = None
+    max_runtime_minutes: float | None = None
 
 
 @dataclass

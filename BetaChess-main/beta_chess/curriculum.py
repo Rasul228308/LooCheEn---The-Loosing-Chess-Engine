@@ -46,6 +46,8 @@ def get_curriculum_fraction_limits(iteration, lichess_exhausted=False):
             if "lichess_decay_per_iter" in phase:
                 decay = float(phase["lichess_decay_per_iter"])
                 limits["lichess"] = max(0.0, limits["lichess"] - decay * (iteration - start))
+            min_lichess = load_config().data.min_lichess_fraction
+            limits["lichess"] = max(limits["lichess"], float(min_lichess))
             if lichess_exhausted and limits["lichess"] > LICHESS_EXHAUSTED_FLOOR:
                 limits["lichess"] = LICHESS_EXHAUSTED_FLOOR
                 print(f"[Curriculum] iter {iteration}: lichess exhausted, floor={LICHESS_EXHAUSTED_FLOOR}")

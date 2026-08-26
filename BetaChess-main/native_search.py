@@ -77,6 +77,30 @@ def _settings_backend():
         return None
 
 
+def _make_infer(net):
+    """Return an NN batch callback capturing only the net (not the handle).
+
+    Signature matches the Rust call: (flat (B*16*8*8), n) ->
+    (priors (B,4672) f32, q (B,) f32). Capturing the net instead of the
+    handle's bound method breaks the cycle
+    handle -> UctSearch -> Search.infer -> bound method -> handle,
+    which leaked one Rust search tree + TT per move until cyclic GC ran.
+    """
+
+    def infer(flat, n):
+        batch = np.asarray(flat, dtype=np.float32).reshape(n, INPUT_CHANNELS, 8, 8)
+        params = list(net.parameters())
+        device = params[0].device if params else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        tensor = torch.from_numpy(batch).float().to(device)
+        with torch.inference_mode():
+            priors, value, _ = net(tensor)
+        priors = priors.detach().cpu().numpy().astype(np.float32)
+        q = network_value_to_q(value).detach().cpu().numpy().reshape(-1).astype(np.float32)
+        return priors, q
+
+    return infer
+
+
 class NativeSearchHandle:
     """Handle to a persistent Rust ``UctSearch``.
 
@@ -91,7 +115,7 @@ class NativeSearchHandle:
 
         self._net = net
         self._params = dict(params)
-        self._backend = native.UctSearch(self._params, self._infer, seed=0)
+        self._backend = native.UctSearch(self._params, _make_infer(net), seed=0)
         self._game_start_fen = None
         self.policy = np.zeros(MOVE_REPRESENTATION_SIZE, dtype=np.float32)
         self._root_q = 0.0
@@ -128,18 +152,6 @@ class NativeSearchHandle:
 
     def set_start_fen(self, fen):
         self._game_start_fen = fen
-
-    def _infer(self, flat, n):
-        """NN batch callback: flat (B*16*8*8) -> (priors (B,4672), q (B,))."""
-        batch = np.asarray(flat, dtype=np.float32).reshape(n, INPUT_CHANNELS, 8, 8)
-        params = list(self._net.parameters())
-        device = params[0].device if params else torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        tensor = torch.from_numpy(batch).float().to(device)
-        with torch.inference_mode():
-            priors, value, _ = self._net(tensor)
-        priors = priors.detach().cpu().numpy().astype(np.float32)
-        q = network_value_to_q(value).detach().cpu().numpy().reshape(-1).astype(np.float32)
-        return priors, q
 
     def search(self, board, num_reads, add_root_noise, search_mode, profiler=None):
         if self._game_start_fen is None:

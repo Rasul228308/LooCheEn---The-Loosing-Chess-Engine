@@ -9,9 +9,13 @@
   },
   "mcts": {
     "mode": "selfplay",
-    "num_games": 200,
-    "_comment_reads": "Experiment A: self-play generation reads 200 (prior 75) to produce deeper q-targets for the weak value head; inference_batch_size 128 (prior 64)",
+    "num_games": 300,
+    "_comment_reads": "Self-play reads scheduler: starts at num_reads_start and ramps +num_reads_ramp_per_iter per iteration up to num_reads_max (base num_reads is the fixed fallback). 200 -> 350 @ 15/iter. Native Rust backend enabled (mcts.backend).",
     "num_reads": 200,
+    "backend": "native",
+    "num_reads_start": 200,
+    "num_reads_max": 350,
+    "num_reads_ramp_per_iter": 15,
     "game_move_limit": 80,
     "probability_of_subtree_reuse": 0.25,
     "inference_batch_size": 128,
@@ -33,7 +37,7 @@
   },
   "training": {
     "input_channels": 16,
-    "num_epochs": 256,
+    "num_epochs": 24,
     "learning_rate": 0.002,
     "lr_step_size": 64,
     "lr_gamma": 0.5,
@@ -64,9 +68,9 @@
     "save_loss_plot": true,
     "max_train_positions_auto": false,
     "max_current_iteration_positions": 0,
-    "max_replay_positions": 0,
-    "_comment_train_cap": "POC bounded run: auto=false, max_train_positions=100000 (prior: auto=true, max_train_positions=0)",
-    "max_train_positions": 100000
+    "max_replay_positions": 15000,
+    "_comment_train_cap": "POC bounded run: auto=false, max_train_positions=120000 (native MCTS makes game-gen cheap; 20% above the prior 100000)",
+    "max_train_positions": 120000
   },
   "data": {
     "_comment_sources": "Per-source loss weights: (policy_weight, value_weight, moves_left_weight). Higher weights = that source's positions count more in the loss.",
@@ -93,11 +97,14 @@
     "_comment_external_cap": "POC RAM cap: 150k external rows kept (~3.5GB peak) is enough to feed the 100k train cap after the 0.70 lichess fraction; prior 500k spiked to ~11.5GB in the loader",
     "max_external_positions": 150000,
     "max_lichess_fraction": 0.5,
+    "_comment_min_lichess": "min_lichess_fraction: lichess never drops below this share of the training mix (floor), regardless of per-phase decay or exhaustion",
+    "min_lichess_fraction": 0.05,
     "max_book_fraction": 0.1,
     "max_solved_fraction": 0.1,
     "max_legacy_fraction": 0.3,
     "max_opening_book_fraction": 0.05,
-    "augment_symmetry": true,
+    "_comment_augment": "OFF: the LR-flip policy remap (encoding.flip_policy_lr) is broken - real moves flip to illegal destinations (e.g. b7b5->g2g8q). Was corrupting ~half of policy targets. Re-enable only after a board-based symmetry fix.",
+    "augment_symmetry": false,
     "per_batch_source_quotas": true,
     "source_batch_quotas": {
       "selfplay": 0.15,
@@ -112,7 +119,7 @@
     "_comment_curriculum": "4-phase curriculum: Phase 0 (0-9) lichess hoarding 70% -> Phase 1 (10-14) transition, SF jumps to 4000 -> Phase 2 (15-34) self-play dominant -> Phase 3 (35-60) pure self-play with expert drip",
     "curriculum_phases": [
       {
-        "_comment": "Phase 0: LICHESS HOARDING (0-9) - deplete 120k lichess pool fast, minimal self-play",
+        "_comment": "Phase 0: LICHESS HOARDING (0-9) - deplete lichess fast, minimal self-play; floor via min_lichess_fraction",
         "start_iter": 0,
         "end_iter": 10,
         "max_lichess": 0.7,
@@ -139,7 +146,7 @@
         "lichess_shards_per_iter": 400
       },
       {
-        "_comment": "Phase 1: TRANSITION (10-14) - lichess drops, self-play rises",
+        "_comment": "Phase 1: TRANSITION (10-14) - lichess drops, self-play rises; floor via min_lichess_fraction",
         "start_iter": 10,
         "end_iter": 15,
         "max_lichess": 0.55,
@@ -166,7 +173,7 @@
         "lichess_shards_per_iter": 200
       },
       {
-        "_comment": "Phase 2: SELF-PLAY DOMINANT (15-34) - model begins to stand on its own",
+        "_comment": "Phase 2: SELF-PLAY DOMINANT (15-34) - model begins to stand on its own; floor via min_lichess_fraction",
         "start_iter": 15,
         "end_iter": 35,
         "max_lichess": 0.3,
@@ -193,7 +200,7 @@
         "lichess_shards_per_iter": 80
       },
       {
-        "_comment": "Phase 3: PURE+ (35-60) - self-play dominant with small expert floor for regularization",
+        "_comment": "Phase 3: PURE+ (35-60) - self-play dominant with small expert floor; floor via min_lichess_fraction",
         "start_iter": 35,
         "end_iter": 61,
         "max_lichess": 0.08,
@@ -244,7 +251,9 @@
     "stop_after_consecutive_rejections": 3,
     "endgame_stop_regression_pct": 0.05,
     "endgame_floor": 0.45,
-    "endgame_floor_from_iter": 2
+    "endgame_floor_from_iter": 2,
+    "_comment_plateau": "stop_on_plateau_iters: stop the pipeline if best_val fails to improve by >=0.005 for this many consecutive iterations (0 = off)",
+    "stop_on_plateau_iters": 0
   },
   "book_starts": {
     "enabled": false,
@@ -279,6 +288,6 @@
     "games": 60,
     "reads": 50,
     "max_fullmoves": 120,
-    "carry_forward_floor": 0.45
+    "carry_forward_floor": 0.4
   }
 }

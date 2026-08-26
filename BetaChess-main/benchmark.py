@@ -194,6 +194,20 @@ def quick_benchmark(candidate_path, baseline_path, games, reads, max_fullmoves):
     )
 
 
+def run_matchup_subprocess(spec):
+    """Run one matchup in an isolated spawn subprocess.
+
+    The pipeline calls this after training so the benchmark's memory (nets,
+    native search trees) never stacks on top of the freshly-freed training
+    dataset in the main process (avoids the post-training OOM abort).
+    """
+    import multiprocessing as _mp
+
+    ctx = _mp.get_context("spawn")
+    with ctx.Pool(1) as pool:
+        return pool.apply(play_matchup, (spec,))
+
+
 def _short(path):
     return os.path.splitext(os.path.basename(path))[0]
 

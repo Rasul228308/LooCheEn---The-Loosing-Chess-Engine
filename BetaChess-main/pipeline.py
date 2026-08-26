@@ -65,6 +65,8 @@ _compile_mode = "reduce-overhead"
 
 _NO_TRAIN = False
 
+_RUN_BASE_ITER = 0
+
 _POC_REJECTIONS = 0
 _POC_BEST_ENDGAME = None
 
@@ -126,6 +128,16 @@ def checkpoint_prefix():
 
 def checkpoint_path(iteration):
     return os.path.join("./model_data/", f"{checkpoint_prefix()}_iter{iteration}.pth.tar")
+
+
+def _scheduled_reads(iteration):
+    """Per-iteration self-play reads: ramps num_reads_start -> num_reads_max
+    across iterations since the run started (_RUN_BASE_ITER)."""
+    from config import load_config
+
+    m = load_config().mcts
+    ramp_iters = max(0, int(iteration) - _RUN_BASE_ITER)
+    return min(int(m.num_reads_max), int(m.num_reads_start) + int(m.num_reads_ramp_per_iter) * ramp_iters)
 
 
 def save_checkpoint(iteration, status="paused"):
@@ -213,6 +225,8 @@ def run_MCTS(iteration, override_games=None):
             print(f"Sentinels found but only {len(npz_files)} npz files; regenerating")
 
     processes = []
+    reads_this_iter = _scheduled_reads(iteration)
+    print(f"[MCTS] iteration {iteration}: {reads_this_iter} reads/game (scheduled)")
     for worker_id in range(_num_processes()):
         ckpt_path = os.path.join(data_dir, f"_mcts_worker_{worker_id}_iter{iteration}_ckpt.json")
         resume_from = 0
@@ -228,13 +242,13 @@ def run_MCTS(iteration, override_games=None):
             process = mp.Process(
                 target=MCTS_self_play,
                 args=(net, worker_id, iteration),
-                kwargs={"num_games": mcts_per_worker, "resume_from": resume_from},
+                kwargs={"num_games": mcts_per_worker, "resume_from": resume_from, "num_reads": reads_this_iter},
             )
         else:
             process = mp.Process(
                 target=MCTS_self_play,
                 args=(net, worker_id, iteration),
-                kwargs={"resume_from": resume_from},
+                kwargs={"resume_from": resume_from, "num_reads": reads_this_iter},
             )
         process.start()
         processes.append(process)
@@ -604,6 +618,18 @@ def _poc_stop_reason(iteration, promo, train_metrics):
         return "stopped_nan"
     if train_metrics.get("overfit"):
         return "stopped_overfit_train"
+    plateau_iters = _eval_cfg().stop_on_plateau_iters
+    if plateau_iters > 0:
+        bv = train_metrics.get("best_val_loss")
+        if bv is not None:
+            global _POC_BEST_VAL, _POC_NO_IMPROVE
+            if _POC_BEST_VAL is None or bv < _POC_BEST_VAL - 0.005:
+                _POC_BEST_VAL = bv if _POC_BEST_VAL is None else min(_POC_BEST_VAL, bv)
+                _POC_NO_IMPROVE = 0
+            else:
+                _POC_NO_IMPROVE += 1
+            if plateau_iters <= _POC_NO_IMPROVE:
+                return "stopped_plateau"
     if promo is None:
         return None
 
@@ -832,6 +858,12 @@ Examples:
         help="Override DataLoader num_workers (default: auto-detect)",
     )
     parser.add_argument("--max-positions", type=int, default=None, help="Override MAX_TRAIN_POSITIONS cap")
+    parser.add_argument(
+        "--max-runtime-minutes",
+        type=float,
+        default=0.0,
+        help="Stop after this many minutes of runtime; a running iteration finishes before the next starts (0 = unlimited)",
+    )
     parser.add_argument("--profile", action="store_true", help="Enable detailed memory/GPU profiling")
     parser.add_argument("--skip-memory-check", action="store_true", help="Skip memory budget pre-check")
     parser.add_argument("--no-symmetry", action="store_true", help="Disable symmetry augmentation")
@@ -908,6 +940,10 @@ Examples:
     if args.num_workers is not None:
         rt.force_num_workers = args.num_workers
         print(f"[CLI] Override: num_workers={args.num_workers}")
+
+    if args.max_runtime_minutes > 0:
+        rt.max_runtime_minutes = args.max_runtime_minutes
+        print(f"[CLI] Override: max_runtime_minutes={args.max_runtime_minutes}")
 
     if args.max_positions is not None:
         rt.max_train_positions = args.max_positions
@@ -1002,7 +1038,16 @@ Examples:
                     sys.exit(1)
 
     try:
+        _RUN_BASE_ITER = start_iteration
+        _t_start = time.time()
         for iteration in range(start_iteration, _num_iterations()):
+            max_runtime_minutes = _resolved()["cfg"].runtime.max_runtime_minutes
+            if max_runtime_minutes and (time.time() - _t_start) >= max_runtime_minutes * 60.0:
+                print(
+                    f"\n[SESSION] runtime budget ({max_runtime_minutes:.1f} min) reached; "
+                    f"stopping after iteration {iteration - 1}"
+                )
+                break
             if os.path.exists(_FALLBACK_LOG):
                 os.remove(_FALLBACK_LOG)
             _log_print(f"\n{'=' * 70}", level=0)
@@ -1011,25 +1056,30 @@ Examples:
 
             try:
                 _apply_iteration_phase_config(iteration)
+                _t_mcts = time.time()
 
                 if iteration < _skip_mcts_until():
                     print(f"Skipping self-play MCTS (iteration {iteration} < _skip_mcts_until()={_skip_mcts_until()})")
                 else:
                     run_MCTS(iteration)
                 if not _NO_TRAIN:
+                    _t_train = time.time()
                     promo, train_metrics = run_net_training(iteration)
+                    print(f"[TIME] iter{iteration}: mcts={_t_train - _t_mcts:.0f}s train={time.time() - _t_train:.0f}s")
                     bench = None
                     if _bench_cfg().enabled:
                         print(
                             f"[BENCH] candidate iter{iteration + 1} vs baseline iter{iteration} ({_bench_cfg().games} games, {_bench_cfg().reads} reads)"
                         )
                         try:
-                            bench = benchmark.quick_benchmark(
-                                checkpoint_path(iteration + 1),
-                                checkpoint_path(iteration),
-                                _bench_cfg().games,
-                                _bench_cfg().reads,
-                                _bench_cfg().max_fullmoves,
+                            bench = benchmark.run_matchup_subprocess(
+                                {
+                                    "a": checkpoint_path(iteration + 1),
+                                    "b": checkpoint_path(iteration),
+                                    "games": _bench_cfg().games,
+                                    "reads": _bench_cfg().reads,
+                                    "max_fullmoves": _bench_cfg().max_fullmoves,
+                                }
                             )
                             print(
                                 f"[BENCH] iter{iteration + 1} vs iter{iteration}: "

@@ -238,7 +238,7 @@ impl Search {
             root_visits: 0.0,
             root_total: 0.0,
             rng: Rng::new(seed),
-            tt: TranspositionTable::new(1_000_000),
+            tt: TranspositionTable::new(100_000),
             infer,
             params,
             t_select_leaf: 0.0,

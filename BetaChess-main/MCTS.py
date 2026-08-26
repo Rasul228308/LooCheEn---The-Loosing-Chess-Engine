@@ -97,7 +97,7 @@ def update_root_node(root, selected_move, next_game_state, params=None):
     return _legacy.update_root_node(root, selected_move, next_game_state, params)
 
 
-def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, resume_from=0, cfg=None):
+def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, resume_from=0, cfg=None, num_reads=None):
     """Self-play game generation. Search internals dispatch to the native or
     legacy backend; the game orchestration, temperature sampling, and NPZ
     saving are shared and backend-agnostic."""
@@ -112,6 +112,8 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
     # Per-call Dirichlet decay: each worker computes its own decayed alpha from
     # the base config value (no cross-call global mutation).
     params = dict(params)
+    if num_reads is not None:
+        params["num_reads"] = int(num_reads)
     params["dirichlet_alpha"] = params["dirichlet_alpha"] * (params["dirichlet_alpha_decay"] ** max(0, iteration))
     sp_value_weight = min(
         params["sp_value_max"], params["sp_value_initial"] + params["sp_value_ramp"] * max(0, iteration)
