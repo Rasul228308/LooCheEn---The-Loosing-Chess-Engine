@@ -881,9 +881,12 @@ def create_beta_net(iteration=0):
 
     t = load_config().training
     net = ChessNet()
-    current_path = os.path.dirname(os.path.realpath(__file__))
+    # CWD-relative like tools/checkpoint_util.checkpoint_path — NOT
+    # __file__-relative: since the C2 package split this module lives in
+    # beta_chess/, so __file__-relative resolved to beta_chess/model_data/
+    # and the fresh iter-0 checkpoint never landed where the pipeline loads
+    # it from.
     save_path = os.path.join(
-        current_path,
         "model_data",
         f"current_net_b{t.num_residual_blocks}c{t.conv_channels}_iter{iteration}.pth.tar",
     )
