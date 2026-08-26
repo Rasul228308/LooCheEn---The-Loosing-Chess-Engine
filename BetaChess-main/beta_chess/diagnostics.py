@@ -127,6 +127,112 @@ def grads_by_layer(net: nn.Module, states: torch.Tensor, device) -> dict:
     return norms
 
 
+def _pairwise_sim_stats(sim, threshold, top_k):
+    """Duplicate/redundant-pair stats from a pairwise cosine matrix."""
+    n = sim.size(0)
+    if n < 2:
+        return {
+            "n_channels": n,
+            "duplicate_pairs": 0,
+            "dup_pct": 0.0,
+            "max_sim": float(sim.max().item()) if n else float("nan"),
+            "top_pairs": [],
+        }
+    iu = torch.triu_indices(n, n, offset=1)
+    vals = sim[iu[0], iu[1]]
+    dup_mask = vals > threshold
+    n_pairs = int(vals.numel())
+    n_dup = int(dup_mask.sum())
+    k = min(top_k, n_pairs)
+    top_vals, top_idx = torch.topk(vals, k)
+    top_pairs = [
+        [int(iu[0][j].item()), int(iu[1][j].item()), round(float(top_vals[j].item()), 4)]
+        for j in range(k)
+    ]
+    return {
+        "n_channels": n,
+        "duplicate_pairs": n_dup,
+        "dup_pct": round(100.0 * n_dup / max(1, n_pairs), 2),
+        "max_sim": round(float(vals.max().item()), 4),
+        "top_pairs": top_pairs,
+    }
+
+
+def filter_cosine_similarity(net: nn.Module, threshold: float = 0.95, top_k: int = 5) -> dict:
+    """Per-conv2d layer: pairwise filter weight cosine similarity.
+
+    Flags near-duplicate filters (sim > ``threshold``) with counts and the
+    top most-similar pairs — the "duplicate neuron" detector.
+    """
+    out = {}
+    for name, mod in net.named_modules():
+        if isinstance(mod, nn.Conv2d):
+            w = mod.weight.detach().float().view(mod.weight.size(0), -1)
+            norms = w.norm(dim=1).clamp_min(_EPS)
+            sim = (w / norms[:, None]) @ (w / norms[:, None]).T
+            out[name] = _pairwise_sim_stats(sim, threshold, top_k)
+    return out
+
+
+def _per_channel_grads(net: nn.Module, states: torch.Tensor, device):
+    """Backward one batch; return per-conv2d per-channel gradient vectors."""
+    net = net.train()
+    net.zero_grad()
+    policy_pred, value_pred, moves_left_pred = net(states.to(device))
+    loss = policy_pred.square().mean() + value_pred.square().mean() + moves_left_pred.square().mean()
+    loss.backward()
+    grads = {}
+    for name, mod in net.named_modules():
+        if isinstance(mod, nn.Conv2d) and mod.weight.grad is not None:
+            grads[name] = mod.weight.grad.detach().float().view(mod.weight.size(0), -1)
+    net.zero_grad()
+    return grads
+
+
+def channel_grad_similarity(
+    net: nn.Module, states: torch.Tensor, device, threshold: float = 0.95, top_k: int = 5
+) -> dict:
+    """Per-conv2d layer: per-channel gradient cosine across a batch.
+
+    Channels whose gradients are near-parallel get pushed together every
+    step ("lockstep" / redundant channels). Flags pairs with sim > threshold.
+    """
+    out = {}
+    for name, g in _per_channel_grads(net, states, device).items():
+        norms = g.norm(dim=1).clamp_min(_EPS)
+        sim = (g / norms[:, None]) @ (g / norms[:, None]).T
+        out[name] = _pairwise_sim_stats(sim, threshold, top_k)
+    return out
+
+
+def channel_grad_degeneracy(net: nn.Module, states: torch.Tensor, device) -> dict:
+    """Per-conv2d layer: gradient degeneracy — dying vs redundant channels.
+
+    ``zero_norm_channels`` = channels with ~zero gradient norm (dying);
+    ``max_pairwise_corr`` near 1.0 = a fully-correlated (redundant) set.
+    """
+    out = {}
+    for name, g in _per_channel_grads(net, states, device).items():
+        norms = g.norm(dim=1)
+        norm_mean = float(norms.mean().item())
+        norm_min = float(norms.min().item())
+        zero_n = int((norms < 1e-8).sum().item())
+        if g.size(0) >= 2:
+            g_n = g / norms.clamp_min(_EPS)[:, None]
+            corr = (g_n @ g_n.T).abs().fill_diagonal_(0.0)
+            max_corr = float(corr.max().item())
+        else:
+            max_corr = float("nan")
+        out[name] = {
+            "n_channels": int(g.size(0)),
+            "zero_norm_channels": zero_n,
+            "grad_norm_mean": round(norm_mean, 6),
+            "grad_norm_min": round(norm_min, 6),
+            "max_pairwise_corr": round(max_corr, 4),
+        }
+    return out
+
+
 def write_activation_jsonl(path: str, iteration: int, epoch: int, step: int, stats: dict) -> None:
     """Append one epoch's layer stats to an activations.jsonl file."""
     parent = os.path.dirname(path)
