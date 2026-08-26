@@ -16,7 +16,6 @@ import numpy as np
 import torch
 import torch.multiprocessing as mp
 
-import benchmark
 import beta_chess
 from beta_chess import (
     ChessNet,
@@ -30,12 +29,13 @@ from beta_chess import (
     set_device,
     train,
 )
-from evaluation import (
+from evaluation import benchmark
+from evaluation.arena import (
     append_promotion_log,
     evaluate_candidate_checkpoints,
     evaluate_candidate_sprt_checkpoints,
 )
-from MCTS import MCTS_self_play
+from search import MCTS_self_play
 
 _FALLBACK_LOG = "pipeline_fallbacks.log"
 _LOG_LEVEL = 0
