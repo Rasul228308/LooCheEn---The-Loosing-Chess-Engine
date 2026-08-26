@@ -13,6 +13,7 @@ import torch
 import beta_chess
 import encoding
 from evaluation import arena as evaluation
+from evaluation.endgame import _wdl_true_classes
 from search import (
     UNKNOWN_TERMINAL_VALUE,
     DummyNode,
@@ -177,11 +178,10 @@ class EvaluationTests(unittest.TestCase):
         )
 
     def test_endgame_wdl_class_mapping_matches_value_head(self):
-        import pipeline
         from beta_chess.loss import scalar_value_to_wdl
 
         values = np.array([-1.0, 0.0, 1.0])
-        true_classes = pipeline._wdl_true_classes(values)
+        true_classes = _wdl_true_classes(values)
         np.testing.assert_array_equal(true_classes, np.array([2, 1, 0]))
 
         t = torch.tensor([-1.0, 0.0, 1.0])
