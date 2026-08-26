@@ -145,7 +145,12 @@ impl UctSearch {
         let policy = out.policy.clone().into_pyarray(py);
         let timings = PyDict::new(py);
         for (name, secs) in &out.timings {
-            timings.set_item(name, secs / 1000.0)?;
+            if name == "inference_count" {
+                // Count, not a millisecond accumulator.
+                timings.set_item(name, *secs)?;
+            } else {
+                timings.set_item(name, secs / 1000.0)?;
+            }
         }
         let best = out.best_action;
         let q = out.q;

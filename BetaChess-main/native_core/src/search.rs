@@ -218,6 +218,7 @@ pub struct Search {
     t_backup: f64,
     t_terminal: f64,
     t_best_move: f64,
+    inference_count: u64,
 }
 
 pub struct SearchOutput {
@@ -250,6 +251,7 @@ impl Search {
             t_backup: 0.0,
             t_terminal: 0.0,
             t_best_move: 0.0,
+            inference_count: 0,
         }
     }
 
@@ -263,10 +265,15 @@ impl Search {
         self.t_backup = 0.0;
         self.t_terminal = 0.0;
         self.t_best_move = 0.0;
+        self.inference_count = 0;
     }
 
     /// Build a fresh root by replaying moves from a start FEN.
     pub fn set_position(&mut self, start_fen: &str, moves: &[String]) -> Result<(), String> {
+        // Position jump (new game / non-retained tree): drop the TT so a long
+        // run cannot accumulate stale positions from previous games. Entries
+        // would still be valid (Zobrist-keyed, path-independent) but unused.
+        self.tt.clear();
         let mut board = Board::from_fen(start_fen)?;
         for s in moves {
             board.push_uci(s)?;
@@ -702,6 +709,7 @@ impl Search {
             let n_obj: Bound<'_, PyAny> = n.into_pyobject(py)?.into_any();
             let args = PyTuple::new(py, [flat_arr.into_any().unbind(), n_obj.unbind()])?;
             let out = self.infer.call1(py, args)?;
+            self.inference_count += n as u64;
             let tuple = out.bind(py).downcast::<PyTuple>()?;
             let priors_py: Bound<'_, numpy::PyArray2<f32>> = tuple.get_item(0)?.extract()?;
             let q_py: Bound<'_, numpy::PyArray1<f32>> = tuple.get_item(1)?.extract()?;
@@ -746,7 +754,10 @@ impl Search {
     /// Run the search from the current root.
     pub fn run(&mut self, py: Python<'_>, num_reads: usize, add_root_noise: bool) -> PyResult<SearchOutput> {
         self.reset_timers();
-        self.tt.clear();
+        // Phase 6: the TT persists across moves (it is a path-independent
+        // eval/prior cache); only the counters reset so per-search stats stay
+        // meaningful. Cleared on position jumps in set_position().
+        self.tt.reset_counters();
         self.nodes[self.root].add_root_noise = add_root_noise;
         self.nodes[self.root].terminal_known = false;
         self.nodes[self.root].terminal = None;
@@ -827,6 +838,7 @@ impl Search {
             ("backup".to_string(), self.t_backup),
             ("terminal_check".to_string(), self.t_terminal),
             ("best_move".to_string(), self.t_best_move),
+            ("inference_count".to_string(), self.inference_count as f64),
         ];
 
         Ok(SearchOutput {

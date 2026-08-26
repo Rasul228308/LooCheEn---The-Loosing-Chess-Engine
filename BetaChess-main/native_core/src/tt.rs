@@ -90,4 +90,18 @@ impl TranspositionTable {
         self.stores = 0;
         self.evictions = 0;
     }
+
+    /// Zero the probe/hit/store counters but keep the cached entries.
+    ///
+    /// Called from ``run()`` per search so per-search TT stats stay
+    /// meaningful while the table persists across moves (Phase 6: TT is a
+    /// path-independent eval/prior cache — entries are never invalid, so the
+    /// per-move clear only destroyed cross-move reuse).
+    pub fn reset_counters(&mut self) {
+        self.probes = 0;
+        self.hits_q = 0;
+        self.hits_policy = 0;
+        self.stores = 0;
+        self.evictions = 0;
+    }
 }
