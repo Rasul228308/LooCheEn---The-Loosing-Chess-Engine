@@ -70,6 +70,9 @@ settings.json → load_config()
 | `evaluation/metrics.py` | Phase 4 metrics — holdout policy/value, anchor scores, value-zeroed delta |
 | `data_generation/book_starts.py` | Optional position diversity via book starts |
 | `data_generation/legacy.py` | Legacy self-play generation (iter0 bootstrap) |
+| `data_generation/importer.py` | Multi-format importer CLI: PGN/PGN.zst/NPZ/FEN → training shards (filters, shard-size, spawn workers) |
+| `data_generation/readers.py` | Streaming readers (zstd-decompressed PGN, NPZ re-shard, FEN/EPD) |
+| `data_generation/writer.py` | Batched NPZ shard writer (human-games schema, uncompressed) |
 | `tools/checkpoint_util.py` | Checkpoint paths + crash-resume state |
 | `tools/startup.py` | Startup banner + GPU/legacy-model info |
 | `tools/play.py` | Play against / self-play a model (root `play.py` CLI shim) |
