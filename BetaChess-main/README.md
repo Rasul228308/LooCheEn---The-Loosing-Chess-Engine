@@ -65,36 +65,51 @@ settings.json → load_config()
 | `search/transposition.py` | Per-search transposition table + eval cache |
 | `evaluation/arena.py` | Candidate vs baseline match, SPRT option |
 | `evaluation/benchmark.py` | Arena benchmarks between checkpoints and search baselines |
+| `evaluation/promotion.py` | Promotion gate — endgame co-filter + arena/SPRT gate |
+| `evaluation/endgame.py` | Solved-val shard loading + WDL accuracy |
+| `evaluation/metrics.py` | Phase 4 metrics — holdout policy/value, anchor scores, value-zeroed delta |
 | `data_generation/book_starts.py` | Optional position diversity via book starts |
+| `data_generation/legacy.py` | Legacy self-play generation (iter0 bootstrap) |
+| `tools/checkpoint_util.py` | Checkpoint paths + crash-resume state |
+| `tools/startup.py` | Startup banner + GPU/legacy-model info |
 | `tools/play.py` | Play against / self-play a model (root `play.py` CLI shim) |
 | `tools/activation_analysis.py` | Neuron activation analysis (root `activation_analysis.py` CLI shim) |
+| `tools/make_holdout.py` | Build the frozen holdout (moves shards out of the training pool) |
+| `tools/plot_metrics.py` | Per-metric line charts from `poc_metrics.jsonl` |
+| `tools/weight_symmetry.py` | Duplicate-filter / lockstep-gradient detector |
+| `tools/reliability.py` | Value-head reliability diagram + Brier |
+| `tools/error_slices.py` | Value error slices by source / phase / side-to-move |
+| `tools/tiny_overfit.py` | Tiny-overfit sanity check (can the model fit 1-2 batches?) |
+| `tools/audit.py` | Phase 4+5 audit orchestrator → `diagnostics/iterN/` |
 | `beta_chess/trainer.py` | Training loop, device management, watchdog, dataset sizing |
 | `beta_chess/model.py` | ChessNet — conv torso + policy/value/moves-left heads |
 | `beta_chess/loss.py` | Weighted multi-head loss (policy CE + value CE + Q MSE + moves-left SmoothL1) |
 | `beta_chess/data_loader.py` | NPZ shard loading, source weighting, quota batch sampler |
 | `beta_chess/curriculum.py` | 4-phase data source scheduling |
 | `beta_chess/checkpoint.py` | Checkpoint save/load, crash-resume |
-| `beta_chess/diagnostics.py` | Activation stats (dead %, participation ratio) |
+| `beta_chess/diagnostics.py` | Activation stats (dead %, participation ratio), filter cosine-sim, channel-grad degeneracy |
 | `encoding.py` | Board → 16-plane tensor; move ↔ 4672-dim action |
 | `config.py` | Typed config + `RuntimeOverrides` |
 
-Standalone tools: `play.py` (play against / watch the model), `benchmark.py` (arena strength benchmarks), `activation_analysis.py` (layer diagnostics).
+Standalone tools (run as `python -m tools.<name>` or via root shims `play.py` / `benchmark.py` / `activation_analysis.py`): `play.py` (play against / watch the model), `benchmark.py` (arena strength benchmarks), `activation_analysis.py` (layer diagnostics), `tools/audit.py` (metrics + diagnostics suite), `tools/make_holdout.py` (frozen holdout), `tools/tiny_overfit.py` (sanity check).
 
 ---
 
 ## Repository Layout
 
 ```
-├── pipeline.py, MCTS.py, encoding.py, evaluation.py   ← engine core
-├── native_search.py, MCTS_legacy.py                   ← MCTS backends (native / legacy fallback)
-├── native_core/                                       ← Rust/PyO3 search crate (betachess_native)
-├── transposition.py, book_starts.py                   ← search support
-├── config.py, settings.json                           ← single config source
-├── beta_chess/                                        ← model, trainer, loss, data, curriculum
-├── tests/                                             ← unittest suite
-├── play.py, benchmark.py, activation_analysis.py      ← standalone tools
-├── datasets/, model_data/                             ← training data + checkpoints (local-only)
-└── _project_support/                                  ← docs, AGENTS.md, old artifacts (gitignored)
+├── pipeline.py, encoding.py                          ← engine core (slim orchestrator + encoding)
+├── search/                                           ← mcts dispatcher, native/legacy backends, transposition
+├── evaluation/                                       ← arena, benchmark, promotion gate, endgame, metrics
+├── data_generation/                                  ← book_starts, legacy bootstrap
+├── tools/                                            ← play, benchmark CLI shims, diagnostics suite
+├── native_core/                                      ← Rust/PyO3 search crate (betachess_native)
+├── config.py, settings.json                          ← single config source
+├── beta_chess/                                       ← model, trainer, loss, data, curriculum, diagnostics
+├── tests/                                            ← unittest suite
+├── play.py, benchmark.py, activation_analysis.py     ← root CLI shims into tools/
+├── datasets/ (incl. holdout/), model_data/           ← training data + checkpoints (local-only)
+└── _project_support/                                 ← docs, AGENTS.md, old artifacts (gitignored)
 ```
 
 ---
@@ -206,6 +221,7 @@ All configuration lives in `settings.json` — the current values:
 | `evaluation.endgame_validation_enabled` | false | WDL regression co-filter (solved_val data has no outcome labels — disabled) |
 | `evaluation.stop_after_consecutive_rejections` | 3 | POC auto-stop |
 | `benchmark.enabled` / `carry_forward_floor` | true / 0.40 | Arena gate |
+| `metrics.enabled` | false | Phase 4 metrics hook per iteration (tracking-only) |
 
 ### Architecture scaling
 
@@ -215,6 +231,34 @@ All configuration lives in `settings.json` — the current values:
 | Medium (prior default) | 12 | 256 | 64 | ~16M |
 | Large | 20 | 320 | 64 | ~40M |
 | Tiny (planned, Phase 8) | 4 | 48 | 12 | ~330k |
+
+---
+
+## Metrics & Diagnostics (Phases 4-5)
+
+Tracking-only metrics system (no gate interaction) plus a diagnostics suite.
+All of it runs on the frozen holdout: 10k lichess + ~5.7k self-play rows
+physically moved out of the training pool into `datasets/holdout/`
+(`tools/make_holdout.py`).
+
+- **Per-iteration metrics** (`metrics.enabled: true` in settings): policy
+  CE/top-1 and value Brier/corr/sign-acc on the holdout, the value-zeroed
+  delta (candidate vs its value-zeroed twin), and quick anchor scores
+  (`score_vs_best5/20` from `model_data/anchors.json`).
+- **Session-end / manual SPRT** (`tools/audit.py --sprt`): SPRT vs the
+  previous-best anchor at reads 200 — reads-50 arenas are all-draws and SPRT
+  LLR cannot move, so decisive-games SPRT only runs at session end.
+- **Charts**: `tools/plot_metrics.py` — one figure per metric
+  (`diagnostics/metrics/`), judged independently, no composite.
+- **Diagnostics suite** (`python -m tools.audit --iter N` →
+  `diagnostics/iterN/`): weight-symmetry/duplicate-neuron detector,
+  gradient-degeneracy, reliability diagram + Brier, error slices by
+  source/phase/side-to-move, and the tiny-overfit sanity check.
+  Captum policy-conductance is deferred (tracked).
+- **Observed so far** (audits on iter13/16/20): the value head is weakly
+  calibrated (Brier ~0.93-1.04, sign-acc ~0.48 ≈ chance), `policy_conv2`
+  carries 20-22/73 zero-gradient channels with near-1.0 pairwise correlation,
+  and endgame-slice value Brier improves across iterations (0.73 → 0.47).
 
 ---
 
