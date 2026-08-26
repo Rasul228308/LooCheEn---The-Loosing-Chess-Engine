@@ -15,7 +15,7 @@ import torch
 
 import beta_chess
 import encoding
-import MCTS
+from search import UCT_search, terminal_value
 
 RESULT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "test_results")
 os.makedirs(RESULT_DIR, exist_ok=True)
@@ -526,9 +526,9 @@ class MiniArena(unittest.TestCase):
             moves_played = []
             move_count = 0
 
-            while MCTS.terminal_value(board) is None and move_count < 80 and list(board.legal_moves):
+            while terminal_value(board) is None and move_count < 80 and list(board.legal_moves):
                 current_net = white_net if board.turn == chess.WHITE else black_net
-                best_move_idx, _ = MCTS.UCT_search(board, 64, current_net, search_mode="eval")
+                best_move_idx, _ = UCT_search(board, 64, current_net, search_mode="eval")
                 decoded_move = encoding.decode_action(best_move_idx, board)
                 node = node.add_variation(decoded_move)
                 moves_played.append(decoded_move.uci())
@@ -626,7 +626,7 @@ class SearchBenefit(unittest.TestCase):
             raw_best_idx = legal_idxs[int(np.argmax(legal_policy))]
             raw_move = encoding.decode_action(raw_best_idx, board)
 
-            search_best_idx, _ = MCTS.UCT_search(board, 64, net, search_mode="eval")
+            search_best_idx, _ = UCT_search(board, 64, net, search_mode="eval")
             search_move = encoding.decode_action(search_best_idx, board)
 
             same = int(raw_best_idx == search_best_idx)

@@ -12,8 +12,17 @@ import torch
 
 import beta_chess
 import encoding
-import evaluation
-import MCTS
+from evaluation import arena as evaluation
+from search import (
+    UNKNOWN_TERMINAL_VALUE,
+    DummyNode,
+    MCTSProfiler,
+    UCT_search,
+    UCTNode,
+    _evaluate_leaf_batch,
+    terminal_value,
+    white_result_value,
+)
 
 
 class UniformNet(torch.nn.Module):
@@ -68,22 +77,22 @@ class EncodingTests(unittest.TestCase):
 class MCTSTests(unittest.TestCase):
     def test_terminal_value_is_side_to_move_perspective(self):
         white_to_move_win = chess.variant.AntichessBoard.empty()
-        self.assertEqual(MCTS.terminal_value(white_to_move_win), 1.0)
-        self.assertEqual(MCTS.white_result_value(white_to_move_win), 1.0)
+        self.assertEqual(terminal_value(white_to_move_win), 1.0)
+        self.assertEqual(white_result_value(white_to_move_win), 1.0)
 
         black_to_move_win = chess.variant.AntichessBoard("8/8/8/8/8/8/P7/8 b - - 0 1")
-        self.assertEqual(MCTS.terminal_value(black_to_move_win), 1.0)
-        self.assertEqual(MCTS.white_result_value(black_to_move_win), -1.0)
+        self.assertEqual(terminal_value(black_to_move_win), 1.0)
+        self.assertEqual(white_result_value(black_to_move_win), -1.0)
 
         stalemate_draw = chess.variant.AntichessBoard("8/8/8/8/8/8/8/K7 w - - 0 1")
-        self.assertEqual(MCTS.terminal_value(stalemate_draw), 0.0)
-        self.assertEqual(MCTS.white_result_value(stalemate_draw), 0.0)
+        self.assertEqual(terminal_value(stalemate_draw), 0.0)
+        self.assertEqual(white_result_value(stalemate_draw), 0.0)
 
     def test_eval_search_can_disable_root_noise(self):
         board = chess.variant.AntichessBoard()
         net = UniformNet()
 
-        _, root = MCTS.UCT_search(board, 1, net, search_mode="eval")
+        _, root = UCT_search(board, 1, net, search_mode="eval")
 
         expected_prior = 1.0 / len(root.action_idxes)
         self.assertTrue(root.is_expanded)
@@ -99,9 +108,9 @@ class MCTSTests(unittest.TestCase):
     def test_mcts_profiler_records_phase_times(self):
         board = chess.variant.AntichessBoard()
         net = UniformNet()
-        profiler = MCTS.MCTSProfiler()
+        profiler = MCTSProfiler()
 
-        MCTS.UCT_search(board, 2, net, search_mode="eval", profiler=profiler)
+        UCT_search(board, 2, net, search_mode="eval", profiler=profiler)
 
         rows = profiler.summary_rows()
         phases = {row["phase"] for row in rows}
@@ -113,16 +122,16 @@ class MCTSTests(unittest.TestCase):
     def test_pending_leaf_batch_deduplicates_network_inputs(self):
         board = chess.variant.AntichessBoard()
         net = CountingUniformNet()
-        profiler = MCTS.MCTSProfiler()
-        root = MCTS.UCTNode(
+        profiler = MCTSProfiler()
+        root = UCTNode(
             board,
             move=None,
-            parent=MCTS.DummyNode(),
+            parent=DummyNode(),
             search_mode="eval",
             profiler=profiler,
         )
 
-        MCTS._evaluate_leaf_batch([root, root, root], net, profiler=profiler)
+        _evaluate_leaf_batch([root, root, root], net, profiler=profiler)
 
         self.assertEqual(net.rows_seen, 1)
         self.assertEqual(profiler.counts["requested_leaf_evaluations"], 3)
@@ -132,10 +141,10 @@ class MCTSTests(unittest.TestCase):
 
     def test_node_terminal_value_is_cached(self):
         board = chess.variant.AntichessBoard.empty()
-        node = MCTS.UCTNode(board, move=None, parent=MCTS.DummyNode())
+        node = UCTNode(board, move=None, parent=DummyNode())
 
         self.assertEqual(node.get_terminal_value(), 1.0)
-        self.assertIsNot(node._terminal_value, MCTS.UNKNOWN_TERMINAL_VALUE)
+        self.assertIsNot(node._terminal_value, UNKNOWN_TERMINAL_VALUE)
         self.assertEqual(node.get_terminal_value(), 1.0)
 
 

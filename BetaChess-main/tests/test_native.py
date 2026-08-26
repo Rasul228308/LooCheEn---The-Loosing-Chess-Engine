@@ -16,7 +16,14 @@ import numpy as np
 import torch
 
 import encoding
-import MCTS
+from search import (
+    MCTS_self_play,
+    UCT_search,
+    _mcts_params,
+    get_policy,
+    mcts_legacy,
+    terminal_value,
+)
 
 try:
     import betachess_native as native
@@ -105,7 +112,7 @@ class MovegenDifferentialTests(unittest.TestCase):
     def test_terminal_value_matches_with_history(self):
         mismatches = []
         for checked, (fen, history, board) in enumerate(_random_playouts(4242)):
-            py_val = MCTS.terminal_value(board)
+            py_val = terminal_value(board)
             rs_val = native.replay_terminal_value(START_FEN, history)
             if py_val != rs_val:
                 mismatches.append((fen, history, py_val, rs_val))
@@ -159,14 +166,12 @@ class EquivalenceTests(unittest.TestCase):
     ]
 
     def test_best_move_agreement(self):
-        import MCTS_legacy
-
         net = self._UniformNet()
         for reads in (8, 20):
             for fen in self.EQUIV_FENS:
                 board = chess.variant.AntichessBoard(fen)
-                lbest, lroot = MCTS_legacy.UCT_search(board, reads, net, root=None, search_mode="eval")
-                nbest, nroot = MCTS.UCT_search(board, reads, net, root=None, search_mode="eval")
+                lbest, lroot = mcts_legacy.UCT_search(board, reads, net, root=None, search_mode="eval")
+                nbest, nroot = UCT_search(board, reads, net, root=None, search_mode="eval")
                 self.assertEqual(
                     lbest,
                     nbest,
@@ -174,15 +179,13 @@ class EquivalenceTests(unittest.TestCase):
                 )
 
     def test_visit_policy_agreement(self):
-        import MCTS_legacy
-
         net = self._UniformNet()
         for fen in self.EQUIV_FENS:
             board = chess.variant.AntichessBoard(fen)
-            _, lroot = MCTS_legacy.UCT_search(board, 16, net, root=None, search_mode="eval")
-            lpol = MCTS_legacy.get_policy(lroot)
-            _, nroot = MCTS.UCT_search(board, 16, net, root=None, search_mode="eval")
-            npol = MCTS.get_policy(nroot)
+            _, lroot = mcts_legacy.UCT_search(board, 16, net, root=None, search_mode="eval")
+            lpol = mcts_legacy.get_policy(lroot)
+            _, nroot = UCT_search(board, 16, net, root=None, search_mode="eval")
+            npol = get_policy(nroot)
             # Both backends should produce the same visit counts with a uniform
             # net and identical parameters.
             np.testing.assert_allclose(npol, lpol, atol=1e-5, err_msg=fen)
@@ -193,14 +196,14 @@ class EquivalenceTests(unittest.TestCase):
         import tempfile
 
         net = self._UniformNet()
-        params = dict(MCTS._mcts_params(None))
+        params = dict(_mcts_params(None))
         params["num_games"] = 1
         params["num_reads"] = 8
         params["game_move_limit"] = 30
         params["dirichlet_epsilon"] = 0.0
         params["subtree_reuse"] = 0.0
         with tempfile.TemporaryDirectory() as out:
-            MCTS.MCTS_self_play(net, 0, 0, output_dir=out, num_games=1)
+            MCTS_self_play(net, 0, 0, output_dir=out, num_games=1)
             self.assertTrue(os.path.exists(os.path.join(out, "_mcts_worker_0_done")))
 
 
