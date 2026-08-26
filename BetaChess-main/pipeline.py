@@ -29,12 +29,7 @@ from beta_chess import (
 )
 from data_generation.legacy import run_legacy_generation
 from evaluation import benchmark
-from evaluation.arena import (
-    append_promotion_log,
-    evaluate_candidate_checkpoints,
-    evaluate_candidate_sprt_checkpoints,
-)
-from evaluation.endgame import ensure_solved_val_data, evaluate_endgame_accuracy
+from evaluation.promotion import apply_promotion_gate
 from search import MCTS_self_play
 from tools.checkpoint_util import (
     checkpoint_path,
@@ -310,130 +305,6 @@ def run_net_training(iteration, cfg=None):
 
     promo = apply_promotion_gate(iteration, net_to_train, save_as)
     return promo, train_metrics
-
-
-def apply_promotion_gate(iteration, baseline_path, candidate_path):
-    if not _eval_enabled():
-        print("Promotion gate disabled; accepting trained candidate")
-        return None
-
-    effective_promotion = _eval_cfg().promotion_score
-
-    if _eval_cfg().endgame_validation_enabled:
-        print("#############################")
-        print("# Endgame validation gate   #")
-        print("#############################")
-        ensure_solved_val_data()
-        cand_acc, n = evaluate_endgame_accuracy(
-            candidate_path, _eval_cfg().solved_val_dir, _eval_cfg().endgame_val_sample_size
-        )
-        base_acc, _ = evaluate_endgame_accuracy(
-            baseline_path, _eval_cfg().solved_val_dir, _eval_cfg().endgame_val_sample_size
-        )
-
-        if cand_acc is not None and base_acc is not None and n > 0:
-            delta = cand_acc - base_acc
-            print(
-                f"Endgame WDL accuracy: candidate={cand_acc:.3f}, baseline={base_acc:.3f}, delta={delta:+.3f} ({n} positions)"
-            )
-
-            if delta < -_eval_cfg().endgame_regression_threshold:
-                print(
-                    f"Endgame regression {delta:+.3f} exceeds threshold {-_eval_cfg().endgame_regression_threshold}; REJECTING candidate"
-                )
-                shutil.copy2(baseline_path, candidate_path)
-                results = {
-                    "iteration": iteration,
-                    "promoted": False,
-                    "rejection_reason": "endgame_regression",
-                    "candidate_accuracy": float(cand_acc),
-                    "baseline_accuracy": float(base_acc),
-                    "endgame_delta": float(delta),
-                }
-                append_promotion_log(_eval_cfg().promotion_log, results)
-                return results
-            elif delta < 0:
-                effective_promotion = _eval_cfg().promotion_score + 0.03
-                print(
-                    f"Minor endgame regression {delta:+.3f}; raising promotion bar {_eval_cfg().promotion_score:.2f} -> {effective_promotion:.2f}"
-                )
-            else:
-                print(
-                    f"Endgame accuracy stable or improved (delta={delta:+.3f}); normal promotion bar ({effective_promotion:.2f})"
-                )
-        else:
-            print("No solved validation data; skipping endgame check")
-
-    print("#############################")
-    print("# Candidate evaluation gate #")
-    print("#############################")
-    print(f"Baseline: {baseline_path}")
-    print(f"Candidate: {candidate_path}")
-    if effective_promotion != _eval_cfg().promotion_score:
-        print(
-            f"Promotion score raised: {_eval_cfg().promotion_score:.2f} -> {effective_promotion:.2f} (endgame regression)"
-        )
-
-    pgn_dir = "eval_pgns" if _eval_enabled() else None
-
-    if _eval_cfg().use_sprt:
-        if _eval_cfg().sprt_min_games <= 0:
-            print("SPRT enabled but min_games <= 0; accepting trained candidate")
-            return {"promoted": True, "games": 0, "candidate_score_rate": 1.0}
-        results = evaluate_candidate_sprt_checkpoints(
-            candidate_path,
-            baseline_path,
-            min_games=_eval_cfg().sprt_min_games,
-            max_games=_eval_cfg().num_games,
-            num_reads=_eval_cfg().num_reads,
-            max_fullmoves=_eval_cfg().max_fullmoves,
-            alpha=_eval_cfg().sprt_alpha,
-            beta=_eval_cfg().sprt_beta,
-            elo1=_eval_cfg().sprt_elo1,
-            promotion_score=effective_promotion,
-            verbose=False,
-            pgn_dir=pgn_dir,
-            iteration=iteration,
-        )
-    else:
-        if _eval_cfg().num_games <= 0:
-            print("Promotion gate enabled but num_games <= 0; accepting trained candidate")
-            return {"promoted": True, "games": 0, "candidate_score_rate": 1.0}
-        results = evaluate_candidate_checkpoints(
-            candidate_path,
-            baseline_path,
-            num_games=_eval_cfg().num_games,
-            num_reads=_eval_cfg().num_reads,
-            max_fullmoves=_eval_cfg().max_fullmoves,
-            promotion_score=effective_promotion,
-            verbose=False,
-            pgn_dir=pgn_dir,
-            iteration=iteration,
-        )
-
-    results["iteration"] = iteration
-    if _eval_cfg().endgame_validation_enabled and cand_acc is not None:
-        results["endgame_candidate_accuracy"] = round(float(cand_acc), 4)
-        results["endgame_baseline_accuracy"] = round(float(base_acc), 4)
-        results["endgame_delta"] = round(float(delta), 4)
-    append_promotion_log(_eval_cfg().promotion_log, results)
-
-    print(
-        f"Candidate score: {results['candidate_score_rate']:.3f} ({results['candidate_score']:.1f}/{results['games']})"
-    )
-    print(
-        f"W/D/L from candidate perspective: {results['candidate_wins']}/{results['draws']}/{results['baseline_wins']}"
-    )
-    if _eval_cfg().use_sprt:
-        print(f"SPRT stop reason: {results.get('sprt_stop_reason', 'N/A')}")
-
-    if results["promoted"]:
-        print("Candidate promoted")
-        return results
-
-    print("Candidate rejected; carrying forward baseline checkpoint")
-    shutil.copy2(baseline_path, candidate_path)
-    return results
 
 
 def _poc_stop_reason(iteration, promo, train_metrics):
