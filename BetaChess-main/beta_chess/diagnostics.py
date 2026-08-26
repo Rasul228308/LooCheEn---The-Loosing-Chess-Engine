@@ -111,10 +111,9 @@ def sample_layer_stats(net: nn.Module, states: torch.Tensor, device) -> dict:
     return stats
 
 
-def grads_by_layer(net: nn.Module, states: torch.Tensor, targets, device) -> dict:
+def grads_by_layer(net: nn.Module, states: torch.Tensor, device) -> dict:
     """Backward one batch and return per-module weight gradient L2 norms.
 
-    `targets` must match net(states) outputs: (policy, value, moves_left).
     Loss is a plain summed MSE on value + policy so gradients are well-defined
     regardless of the configured loss weights.
     """

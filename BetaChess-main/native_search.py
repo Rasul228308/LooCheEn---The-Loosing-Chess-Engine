@@ -113,7 +113,6 @@ class NativeSearchHandle:
     def __init__(self, net, params):
         import betachess_native as native
 
-        self._net = net
         self._params = dict(params)
         self._backend = native.UctSearch(self._params, _make_infer(net), seed=0)
         self._game_start_fen = None
@@ -149,9 +148,6 @@ class NativeSearchHandle:
     @property
     def number_visits(self):
         return self._root_visits
-
-    def set_start_fen(self, fen):
-        self._game_start_fen = fen
 
     def search(self, board, num_reads, add_root_noise, search_mode, profiler=None):
         if self._game_start_fen is None:

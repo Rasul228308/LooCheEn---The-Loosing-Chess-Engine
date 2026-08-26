@@ -120,7 +120,7 @@ def main():
         net = load_net_from_checkpoint(ckpt)
         acts = collect_activations(net, states_l)
         stats = {n: diag.activation_stats(torch.from_numpy(a)) for n, a in acts.items()}
-        grads = diag.grads_by_layer(net, states_l[: min(len(states_l), 256)], None, DEVICE)
+        grads = diag.grads_by_layer(net, states_l[: min(len(states_l), 256)], DEVICE)
         grads = {short_name(n): v for n, v in grads.items()}
         wns = {short_name(n): v for n, v in diag.param_norms(net).items() if v > 0}
         df = {short_name(n): v for n, v in diag.dead_filters(net).items()}

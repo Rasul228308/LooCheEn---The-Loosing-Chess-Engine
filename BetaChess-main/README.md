@@ -179,8 +179,9 @@ All configuration lives in `settings.json` — the current values:
 | `general.num_processes` | 4 | MCTS self-play workers |
 | `general.num_iterations` | 60 | Training loop iterations |
 | `general.skip_mcts_until_iter` | 0 | Self-play starts from this iteration |
-| `mcts.num_games` | 200 | Self-play games per iteration |
-| `mcts.num_reads` | 200 | Search visits per move |
+| `mcts.num_games` | 300 | Self-play games per iteration |
+| `mcts.num_reads` | 200 → 350 | Search visits per move (scheduler: starts 200, ramps +15/iter to max 350) |
+| `mcts.backend` | native | Rust search (betachess_native) is primary; legacy fallback |
 | `mcts.inference_batch_size` | 128 | Leaves per NN batch |
 | `mcts.c_puct` | 1.5 | Exploration/exploitation balance |
 | `mcts.fpu_reduction` | 0.2 | First-play-urgency reduction |
@@ -190,25 +191,27 @@ All configuration lives in `settings.json` — the current values:
 | `mcts.self_play_temperature` / `temperature_moves` | 1.0 / 12 | Exploration for first N moves |
 | `mcts.eval_temperature` | 0.0 | Deterministic (argmax) evaluation |
 | `mcts.selfplay_value_weight_*` | 0.30 / 0.02 / 1.0 | Value-target trust ramp |
-| `training.num_residual_blocks` / `conv_channels` | 12 / 256 | Model size |
+| `training.num_residual_blocks` / `conv_channels` | 8 / 128 | Model size |
 | `training.learning_rate` / `weight_decay` | 0.002 / 0.01 | AdamW |
-| `training.batch_size` / `num_epochs` | 256 / 256 | Training loop |
-| `training.patience` | 32 | EMA early stopping |
+| `training.batch_size` / `num_epochs` | 256 / 24 | Training loop |
+| `training.patience` | 8 | EMA early stopping |
+| `training.max_train_positions` / `max_replay_positions` | 120000 / 15000 | Train / replay caps |
 | `training.lr_scheduler` / `warmup_epochs` | cosine / 5 | LR schedule |
 | `training.policy/value/q/moves_left_loss_weight` | 1.5 / 0.5 / 0.25 / 0.2 | Loss blending |
 | `evaluation.promotion_score` | 0.55 | Promotion threshold |
 | `evaluation.num_games` / `num_reads` | 10 / 100 | Gate match size |
-| `evaluation.endgame_validation_enabled` | false | WDL regression co-filter |
+| `evaluation.endgame_validation_enabled` | false | WDL regression co-filter (solved_val data has no outcome labels — disabled) |
 | `evaluation.stop_after_consecutive_rejections` | 3 | POC auto-stop |
-| `benchmark.enabled` / `carry_forward_floor` | true / 0.45 | Arena gate |
+| `benchmark.enabled` / `carry_forward_floor` | true / 0.40 | Arena gate |
 
 ### Architecture scaling
 
 | Scale | Blocks | Channels | SE | Params |
 |-------|--------|----------|-----|--------|
-| Medium (default) | 12 | 256 | 64 | ~16M |
-| Small | 8 | 128 | 16 | ~2.5M |
+| Small (default) | 8 | 128 | 16 | ~2.5M |
+| Medium (prior default) | 12 | 256 | 64 | ~16M |
 | Large | 20 | 320 | 64 | ~40M |
+| Tiny (planned, Phase 8) | 4 | 48 | 12 | ~330k |
 
 ---
 

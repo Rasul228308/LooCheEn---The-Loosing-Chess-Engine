@@ -277,7 +277,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     pin_memory=pin_memory,
                 )
     else:
-        train_loader, actual_nw = _safe_create_loader(train_set, True, t.batch_size, nw, pin_memory)
+        train_loader, _ = _safe_create_loader(train_set, True, t.batch_size, nw, pin_memory)
 
     val_loader, _ = _safe_create_loader(val_set, False, t.batch_size, nw, pin_memory)
 

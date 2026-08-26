@@ -383,17 +383,16 @@ class TrainingDataTests(unittest.TestCase):
         for idx in legal_indices:
             policy[idx] = 1.0 / len(legal_indices)
         original_sum = float(policy.sum())
-        flipped = encoding.flip_policy_lr(encoding.encode_board(board), policy)
+        flipped = encoding.flip_policy_lr(policy)
         self.assertAlmostEqual(float(flipped.sum()), original_sum, places=5)
 
     def test_flip_policy_lr_legal_moves_match(self):
         board = chess.variant.AntichessBoard()
-        encoded = encoding.encode_board(board)
         policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
         legal_indices = encoding.legal_action_indices(board)
         for idx in legal_indices:
             policy[idx] = 1.0 / len(legal_indices)
-        flipped = encoding.flip_policy_lr(encoded, policy)
+        flipped = encoding.flip_policy_lr(policy)
 
         # Verify: for each original legal action, the mirrored action
         # appears in the flipped policy, and vice versa.

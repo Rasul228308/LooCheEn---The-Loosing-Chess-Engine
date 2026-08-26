@@ -230,7 +230,7 @@ def flip_board_lr(encoded):
     return result
 
 
-def flip_policy_lr(encoded_board, policy):
+def flip_policy_lr(policy):
     """
     Transform a policy vector (4672,) to match an L/R-flipped board.
     After mirroring and colour swapping the board, the side-to-move's pieces

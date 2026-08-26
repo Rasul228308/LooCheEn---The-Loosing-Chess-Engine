@@ -84,9 +84,6 @@
     "lichess_value_weight": 0.5,
     "opening_book_policy_weight": 0.0,
     "opening_book_value_weight": 0.8,
-    "legacy_policy_weight": 0.5,
-    "legacy_value_weight": 0.3,
-    "legacy_moves_left_weight": 0.3,
     "unknown_policy_weight": 1.0,
     "unknown_value_weight": 1.0,
     "human_data_dir": "datasets/human_antichess_strict",
@@ -279,8 +276,7 @@
     "gpu_max_temp_c": 80,
     "ram_max_mb": 0,
     "cpu_max_usage_pct": 95,
-    "consecutive_checks": 2,
-    "cooldown_minutes": 5
+    "consecutive_checks": 2
   },
   "_comment_benchmark": "Per-iteration arena benchmark: after each training iteration, candidate vs previous-best. If the candidate scores below carry_forward_floor, the baseline checkpoint is carried forward instead (prevents the no-gate collapse seen on iter6). Benchmark cost ~5-15 min/iter at reads 50 on 4 workers.",
   "benchmark": {

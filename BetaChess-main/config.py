@@ -111,9 +111,6 @@ class DataSettings:
     lichess_value_weight: float = 0.5
     opening_book_policy_weight: float = 0.0
     opening_book_value_weight: float = 0.8
-    legacy_policy_weight: float = 0.5
-    legacy_value_weight: float = 0.3
-    legacy_moves_left_weight: float = 0.3
     unknown_policy_weight: float = 1.0
     unknown_value_weight: float = 1.0
     human_data_dir: str = "datasets/human_antichess_strict"
@@ -195,7 +192,6 @@ class WatchdogSettings:
     ram_max_mb: int = 0
     cpu_max_usage_pct: int = 95
     consecutive_checks: int = 2
-    cooldown_minutes: int = 5
 
 
 @dataclass

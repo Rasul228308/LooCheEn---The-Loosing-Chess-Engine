@@ -680,7 +680,7 @@ def _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench=None
         out.write(json.dumps(row, sort_keys=True) + "\n")
 
 
-def _handle_interrupt(signum, frame):
+def _handle_interrupt(*_):
     raise KeyboardInterrupt
 
 
@@ -834,7 +834,6 @@ if __name__ == "__main__":
         epilog="""
 Examples:
   python pipeline.py                        Normal run
-  python pipeline.py --dry-run              Audit only, no training
   python pipeline.py --num-workers 0        Force single-process DataLoader
   python pipeline.py --max-positions 50000  Limit training dataset size
   python pipeline.py --profile              Enable memory/GPU profiling
@@ -843,13 +842,6 @@ Examples:
   python pipeline.py --resume               Resume from last checkpoint
   python pipeline.py --device cpu           Force CPU training
         """,
-    )
-    parser.add_argument(
-        "--dry-run",
-        "--audit",
-        dest="dry_run",
-        action="store_true",
-        help="Run pre-flight audit and exit (no training)",
     )
     parser.add_argument(
         "--num-workers",
@@ -915,11 +907,6 @@ Examples:
     _compile_model = args.compile_model
     _compile_mode = args.compile_mode
     _no_legacy = args.no_legacy
-
-    if args.dry_run:
-        print("[PIPELINE] --dry-run: audit module moved to _project_support/extensions/eval/")
-        print("[PIPELINE] Run manually: python _project_support/extensions/eval/analysis_tools.py")
-        sys.exit(0)
 
     signal.signal(signal.SIGINT, _handle_interrupt)
     signal.signal(signal.SIGTERM, _handle_interrupt)

@@ -262,7 +262,7 @@ def _rows_from_npz(path, fallback_source):
         policy_weights = shard.get("policy_weights", None)
         value_weights = shard.get("value_weights", None)
 
-        spw, svw, smw = _source_weights(fallback_source)
+        spw, svw, _ = _source_weights(fallback_source)
         for idx in range(len(states)):
             policy = _coerce_policy(policies_or_moves[idx])
             val = float(values[idx])
@@ -560,7 +560,7 @@ class BoardData:
 
         if self.augment_symmetry and random.random() < 0.5:
             flipped_state = encoding.flip_board_lr(state_raw)
-            policy = encoding.flip_policy_lr(state_raw, policy)
+            policy = encoding.flip_policy_lr(policy)
             state_raw = flipped_state
 
         state = np.ascontiguousarray(state_raw.transpose(2, 0, 1))

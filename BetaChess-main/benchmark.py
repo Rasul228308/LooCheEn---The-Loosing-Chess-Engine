@@ -187,13 +187,6 @@ def _profile_games(net, reads, games, max_fullmoves, out):
     return report
 
 
-def quick_benchmark(candidate_path, baseline_path, games, reads, max_fullmoves):
-    """Single candidate-vs-baseline matchup (used by the pipeline per iteration)."""
-    return play_matchup(
-        {"a": candidate_path, "b": baseline_path, "games": games, "reads": reads, "max_fullmoves": max_fullmoves}
-    )
-
-
 def run_matchup_subprocess(spec):
     """Run one matchup in an isolated spawn subprocess.
 
