@@ -195,6 +195,29 @@ class WatchdogSettings:
 
 
 @dataclass
+class MetricsSettings:
+    """Phase 4 metrics system — tracking-only, no gate interaction.
+
+    ``enabled`` gates the per-iteration hook in pipeline.py (default off;
+    manual runs via tools/audit.py always work). Anchors are the promoted
+    checkpoints from back_spacings iterations ago, tracked in
+    ``model_data/anchors.json``. SPRT-vs-anchors is a session-end / manual
+    run (reads 200+); the per-iteration quick mode uses ``quick_reads``.
+    """
+
+    enabled: bool = False
+    holdout_dir: str = "datasets/holdout"
+    holdout_lichess_rows: int = 10000
+    holdout_selfplay_rows: int = 5000
+    anchor_back_spacings: list[int] = field(default_factory=lambda: [5, 20])
+    quick_reads: int = 50
+    quick_games: int = 20
+    sprt_reads: int = 200
+    sprt_min_games: int = 20
+    sprt_max_games: int = 60
+
+
+@dataclass
 class BenchmarkSettings:
     enabled: bool = False
     games: int = 60
@@ -238,6 +261,7 @@ class Config:
     legacy_generation: LegacyGenerationSettings = field(default_factory=LegacyGenerationSettings)
     diagnostics: DiagnosticsSettings = field(default_factory=DiagnosticsSettings)
     watchdog: WatchdogSettings = field(default_factory=WatchdogSettings)
+    metrics: MetricsSettings = field(default_factory=MetricsSettings)
     benchmark: BenchmarkSettings = field(default_factory=BenchmarkSettings)
     runtime: RuntimeOverrides = field(default_factory=RuntimeOverrides)
 
@@ -281,6 +305,7 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
         diagnostics=DiagnosticsSettings(**_filter_for_dataclass(DiagnosticsSettings, raw.get("diagnostics", {}))),
         benchmark=BenchmarkSettings(**_filter_for_dataclass(BenchmarkSettings, raw.get("benchmark", {}))),
         watchdog=WatchdogSettings(**_filter_for_dataclass(WatchdogSettings, raw.get("watchdog", {}))),
+        metrics=MetricsSettings(**_filter_for_dataclass(MetricsSettings, raw.get("metrics", {}))),
     )
 
     import encoding

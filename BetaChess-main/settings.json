@@ -285,5 +285,18 @@
     "reads": 50,
     "max_fullmoves": 120,
     "carry_forward_floor": 0.4
+  },
+  "_comment_metrics": "Phase 4 metrics (tracking-only, default off): frozen holdout policy/value metrics + quick anchor scores per iteration; SPRT-vs-anchors at reads 200 is a session-end/manual run via tools/audit.py (reads 50 arenas are all-draws and SPRT LLR cannot move). Anchor spacing: promoted checkpoints N iterations back, tracked in model_data/anchors.json.",
+  "metrics": {
+    "enabled": false,
+    "holdout_dir": "datasets/holdout",
+    "holdout_lichess_rows": 10000,
+    "holdout_selfplay_rows": 5000,
+    "anchor_back_spacings": [5, 20],
+    "quick_reads": 50,
+    "quick_games": 20,
+    "sprt_reads": 200,
+    "sprt_min_games": 20,
+    "sprt_max_games": 60
   }
 }

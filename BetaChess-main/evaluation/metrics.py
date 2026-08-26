@@ -1,0 +1,293 @@
+"""Phase 4 metrics runner — frozen holdout + anchor-comparison metrics.
+
+Tracking-only (no gate interaction). Two modes:
+
+- ``quick`` (per-iteration, pipeline hook when ``metrics.enabled``): policy
+  CE/top-1 and value Brier/corr/sign-acc on the frozen holdout, the
+  value-zeroed delta (candidate vs its value-zeroed twin), and score vs the
+  best-5/best-20 anchor checkpoints at ``quick_reads``.
+- ``sprt`` (session-end / manual via tools/audit.py): SPRT vs the
+  previous-best anchor at ``sprt_reads`` (reads-50 arenas are all-draws and
+  SPRT LLR cannot move; reads >= 200 give decisive games).
+
+Anchors are promoted checkpoints tracked in ``model_data/anchors.json``
+(appended on promotion by the pipeline hook).
+"""
+
+import json
+import os
+
+import numpy as np
+import torch
+
+from beta_chess import (
+    ChessNet,
+    _iter_shard_files,
+    _load_training_shard,
+    get_device,
+    load_model_checkpoint,
+)
+from evaluation import benchmark
+from evaluation.arena import evaluate_candidate_checkpoints, evaluate_candidate_sprt_checkpoints
+
+ANCHORS_PATH = "model_data/anchors.json"
+
+
+def load_holdout_rows(holdout_dir, source=None):
+    """Load holdout rows as [state, policy, value, q, pw, vw, src, moves_left].
+
+    The file prefix (``lichess_`` / ``selfplay_``) is authoritative for the
+    source tag, so the value metrics can slice the lichess-outcome rows.
+    """
+    rows = []
+    for path in _iter_shard_files(holdout_dir):
+        name = os.path.basename(path)
+        fallback = "lichess" if name.startswith("lichess_") else "selfplay"
+        if source is not None and fallback != source:
+            continue
+        try:
+            shard_rows = _load_training_shard(path, fallback)
+            for row in shard_rows:
+                row[6] = fallback
+            rows.extend(shard_rows)
+        except Exception as exc:
+            print(f"[metrics] skip holdout shard {path}: {exc}")
+    return rows
+
+
+def _net_from_checkpoint(path):
+    device = get_device()
+    net = ChessNet()
+    net.to(device)
+    net.eval()
+    if not load_model_checkpoint(net, path, strict=True):
+        raise RuntimeError(f"Could not load {path}")
+    return net
+
+
+def _state_batches(rows, batch):
+    for i in range(0, len(rows), batch):
+        chunk = rows[i : i + batch]
+        states = np.stack([np.asarray(r[0], dtype=np.float32) for r in chunk])
+        yield torch.from_numpy(states).permute(0, 3, 1, 2)
+
+
+def holdout_policy_metrics(net, rows, device, batch=256):
+    """Policy CE + top-1 accuracy vs the recorded move (all holdout rows)."""
+    ces = []
+    preds, targets = [], []
+    with torch.no_grad():
+        for i in range(0, len(rows), batch):
+            chunk = rows[i : i + batch]
+            states = np.stack([np.asarray(r[0], dtype=np.float32) for r in chunk])
+            tgt = np.stack([np.asarray(r[1], dtype=np.float32) for r in chunk])
+            policy, _, _ = net(torch.from_numpy(states).permute(0, 3, 1, 2).to(device))
+            p = policy.cpu().numpy()
+            ces.append(float(-np.sum(tgt * np.log(np.clip(p, 1e-8, 1.0)), axis=1).mean()))
+            preds.append(p.argmax(1))
+            targets.append(tgt.argmax(1))
+    preds = np.concatenate(preds)
+    targets = np.concatenate(targets)
+    return {
+        "policy_loss_holdout": round(float(np.mean(ces)), 6),
+        "policy_top1_holdout": round(float((preds == targets).mean()), 4),
+    }
+
+
+def holdout_value_metrics(net, lichess_rows, device, batch=256):
+    """Brier + Pearson corr + sign-acc on the lichess-outcome slice.
+
+    q = value[:,0] - value[:,2]; y = clipped outcome target.
+    """
+    qs, ys = [], []
+    with torch.no_grad():
+        for i in range(0, len(lichess_rows), batch):
+            chunk = lichess_rows[i : i + batch]
+            states = np.stack([np.asarray(r[0], dtype=np.float32) for r in chunk])
+            vals = np.array([float(r[2]) for r in chunk])
+            _, value, _ = net(torch.from_numpy(states).permute(0, 3, 1, 2).to(device))
+            qs.append((value[:, 0] - value[:, 2]).cpu().numpy())
+            ys.append(np.clip(vals, -1.0, 1.0))
+    q = np.concatenate(qs)
+    y = np.concatenate(ys)
+    brier = float(np.mean((q - y) ** 2))
+    corr = float(np.corrcoef(q, y)[0, 1]) if len(q) > 1 else 0.0
+    sign_acc = float(np.mean(np.sign(q) == np.sign(y)))
+    return {
+        "value_brier_holdout": round(brier, 4),
+        "value_corr_holdout": round(corr, 4),
+        "value_sign_acc_holdout": round(sign_acc, 4),
+    }
+
+
+def load_anchors(path=ANCHORS_PATH):
+    if os.path.exists(path):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except (json.JSONDecodeError, OSError):
+            print(f"[metrics] corrupt anchors file at {path}; reinitializing")
+    return {"history": []}
+
+
+def update_anchors_on_promotion(iteration, candidate_path, path=ANCHORS_PATH):
+    """Record a promotion so best-N-back anchors can be resolved later."""
+    anchors = load_anchors(path)
+    anchors.setdefault("history", []).append({"iteration": iteration, "path": candidate_path})
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(anchors, f, indent=2)
+    print(f"[metrics] anchors updated: iteration {iteration} -> {candidate_path}")
+
+
+def anchor_paths(iteration, spacings, path=ANCHORS_PATH):
+    """Resolve {prev, bestN...} anchor paths from the promotion history.
+
+    prev = most recent promotion strictly before ``iteration``; bestN = most
+    recent promotion at or before ``iteration - N`` (None when unavailable —
+    the runner then skips that anchor).
+    """
+    history = load_anchors(path).get("history", [])
+    out = {}
+    prev = next((rec["path"] for rec in reversed(history) if rec["iteration"] < iteration), None)
+    if prev is not None:
+        out["prev"] = prev
+    for n in spacings:
+        pick = next((rec["path"] for rec in reversed(history) if rec["iteration"] <= iteration - n), None)
+        if pick is not None:
+            out[n] = pick
+    return out
+
+
+def quick_anchor_scores(candidate_path, anchors, num_reads=50, num_games=20, iteration=0):
+    """Score vs each anchor via the arena harness at quick reads."""
+    out = {}
+    for spacing, path in anchors.items():
+        try:
+            r = evaluate_candidate_checkpoints(
+                candidate_path,
+                path,
+                num_games=num_games,
+                num_reads=num_reads,
+                verbose=False,
+                iteration=iteration,
+            )
+            out[spacing] = round(float(r["candidate_score_rate"]), 3)
+        except Exception as exc:
+            print(f"[metrics] quick score vs anchor {spacing} failed: {exc}")
+    return out
+
+
+def sprt_anchor_scores(candidate_path, anchors, num_reads=200, min_games=20, max_games=60, iteration=0):
+    """SPRT vs each anchor at decisive reads (session-end runs)."""
+    out = {}
+    for spacing, path in anchors.items():
+        try:
+            r = evaluate_candidate_sprt_checkpoints(
+                candidate_path,
+                path,
+                min_games=min_games,
+                max_games=max_games,
+                num_reads=num_reads,
+                verbose=False,
+                iteration=iteration,
+            )
+            out[spacing] = {
+                "sprt_stop_reason": r.get("sprt_stop_reason"),
+                "games": r.get("games"),
+                "score_rate": round(float(r.get("candidate_score_rate", 0.0)), 3),
+            }
+        except Exception as exc:
+            print(f"[metrics] SPRT vs anchor {spacing} failed: {exc}")
+    return out
+
+
+def value_zeroed_delta(candidate_path, num_games=20, num_reads=50):
+    """Candidate score rate vs its value-zeroed twin (isolates value-head gain)."""
+    r = benchmark.play_matchup(
+        {
+            "a": candidate_path,
+            "b": f"zeroed:{candidate_path}",
+            "games": num_games,
+            "reads": num_reads,
+            "max_fullmoves": 120,
+        }
+    )
+    return round(float(r["score_rate"]), 3)
+
+
+def run_iteration_metrics(iteration, candidate_path, cfg=None, sprt=False):
+    """Compute the metrics row (fields mirror the poc_metrics.jsonl schema)."""
+    if cfg is None:
+        from config import load_config
+
+        cfg = load_config()
+    m = cfg.metrics
+    device = get_device()
+    row = {"iteration": iteration}
+
+    rows = load_holdout_rows(m.holdout_dir)
+    lichess_rows = [r for r in rows if r[6] == "lichess"]
+    if not rows:
+        print(f"[metrics] no holdout rows in {m.holdout_dir}; skipping holdout metrics")
+    else:
+        net = _net_from_checkpoint(candidate_path)
+        row.update(holdout_policy_metrics(net, rows, device))
+        if lichess_rows:
+            row.update(holdout_value_metrics(net, lichess_rows, device))
+        else:
+            print("[metrics] no lichess-outcome rows in holdout; skipping value metrics")
+        del net
+
+    anchors = anchor_paths(iteration, m.anchor_back_spacings)
+    if sprt:
+        scores = sprt_anchor_scores(
+            candidate_path,
+            {k: v for k, v in anchors.items() if k != "prev"},
+            num_reads=m.sprt_reads,
+            min_games=m.sprt_min_games,
+            max_games=m.sprt_max_games,
+            iteration=iteration,
+        )
+        prev = sprt_anchor_scores(
+            candidate_path,
+            {"prev": anchors["prev"]} if anchors.get("prev") else {},
+            num_reads=m.sprt_reads,
+            min_games=m.sprt_min_games,
+            max_games=m.sprt_max_games,
+            iteration=iteration,
+        )
+        if prev.get("prev"):
+            row["sprt_result"] = prev["prev"]["sprt_stop_reason"]
+            row["sprt_games"] = prev["prev"]["games"]
+            row["score_vs_prev"] = prev["prev"]["score_rate"]
+        for spacing, s in scores.items():
+            row[f"sprt_result_best{spacing}"] = s["sprt_stop_reason"]
+            row[f"sprt_games_best{spacing}"] = s["games"]
+            row[f"score_vs_best{spacing}"] = s["score_rate"]
+    else:
+        quick = quick_anchor_scores(
+            candidate_path,
+            {k: v for k, v in anchors.items() if k != "prev"},
+            num_reads=m.quick_reads,
+            num_games=m.quick_games,
+            iteration=iteration,
+        )
+        if anchors.get("prev"):
+            quick["prev"] = quick_anchor_scores(
+                candidate_path,
+                {"prev": anchors["prev"]},
+                num_reads=m.quick_reads,
+                num_games=m.quick_games,
+                iteration=iteration,
+            ).get("prev")
+        for spacing, score in quick.items():
+            key = "score_vs_prev" if spacing == "prev" else f"score_vs_best{spacing}"
+            row[key] = score
+
+    try:
+        row["value_zeroed_delta"] = value_zeroed_delta(candidate_path, m.quick_games, m.quick_reads)
+    except Exception as exc:
+        print(f"[metrics] value-zeroed matchup failed: {exc}")
+
+    return row

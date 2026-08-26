@@ -29,6 +29,7 @@ from beta_chess import (
 )
 from data_generation.legacy import run_legacy_generation
 from evaluation import benchmark
+from evaluation.metrics import run_iteration_metrics, update_anchors_on_promotion
 from evaluation.promotion import apply_promotion_gate
 from search import MCTS_self_play
 from tools.checkpoint_util import (
@@ -119,6 +120,10 @@ def _eval_cfg():
 
 def _bench_cfg():
     return _resolved()["cfg"].benchmark
+
+
+def _metrics_cfg():
+    return _resolved()["cfg"].metrics
 
 
 def _scheduled_reads(iteration):
@@ -353,7 +358,7 @@ def _poc_stop_reason(iteration, promo, train_metrics):
     return None
 
 
-def _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench=None):
+def _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench=None, metrics_row=None):
     row = {"iteration": iteration}
     for key in ("final_train_loss", "best_val_loss", "epochs", "overfit", "nan"):
         row[key] = train_metrics.get(key)
@@ -368,6 +373,26 @@ def _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench=None
         row["bench_games"] = bench.get("games")
         row["bench_opponent"] = bench.get("b")
         row["bench_carried"] = bench.get("carried_forward", False)
+    if metrics_row:
+        for key in (
+            "sprt_result",
+            "sprt_games",
+            "sprt_result_best5",
+            "sprt_games_best5",
+            "sprt_result_best20",
+            "sprt_games_best20",
+            "score_vs_prev",
+            "score_vs_best5",
+            "score_vs_best20",
+            "policy_top1_holdout",
+            "policy_loss_holdout",
+            "value_brier_holdout",
+            "value_corr_holdout",
+            "value_sign_acc_holdout",
+            "value_zeroed_delta",
+        ):
+            if metrics_row.get(key) is not None:
+                row[key] = metrics_row[key]
     row["consecutive_rejections"] = _POC_REJECTIONS
     row["stop_reason"] = stop_reason
     with open("poc_metrics.jsonl", "a", encoding="utf-8") as out:
@@ -639,8 +664,17 @@ Examples:
                 else:
                     promo, train_metrics = None, {}
                     bench = None
+                metrics_row = {}
+                if _metrics_cfg().enabled and not _NO_TRAIN:
+                    try:
+                        if promo and promo.get("promoted"):
+                            update_anchors_on_promotion(iteration, checkpoint_path(iteration + 1))
+                        metrics_row = run_iteration_metrics(iteration, checkpoint_path(iteration + 1), cfg)
+                        print(f"[METRICS] {metrics_row}")
+                    except Exception as exc:
+                        print(f"[METRICS] failed: {exc}")
                 stop_reason = _poc_stop_reason(iteration, promo, train_metrics)
-                _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench)
+                _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench, metrics_row)
                 if stop_reason is not None:
                     print(f"\n[POC] Stop condition hit: {stop_reason}")
                     save_checkpoint(iteration, status=stop_reason)
