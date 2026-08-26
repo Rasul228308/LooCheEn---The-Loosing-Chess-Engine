@@ -36,7 +36,7 @@ Three layers:
 
 ```
 PIPELINE     →  pipeline.py — CLI, iteration loop, dispatch, checkpoints, evaluation gate
-MODEL/MCTS   →  MCTS.py (search + self-play) + beta_chess/ (trainer, model, loss, data_loader, curriculum)
+MODEL/MCTS   →  search/ (mcts dispatcher + native/legacy backends) + beta_chess/ (trainer, model, loss, data_loader, curriculum)
 CONFIG       →  config.py (typed dataclasses) + settings.json (values) — single source of truth
 ```
 
@@ -58,10 +58,16 @@ settings.json → load_config()
 | Module | Role |
 |--------|------|
 | `pipeline.py` | Orchestrator: CLI, iteration loop, phase config, promotion gate, POC auto-stop |
-| `MCTS.py` | Dispatcher — routes search to the native Rust core or the legacy fallback (`MCTS_legacy.py`); self-play game orchestration, NPZ saving |
-| `native_search.py` | Native backend facade: persistent `UctSearch` handle, batched NN callback, backend resolution |
+| `search/mcts.py` | Dispatcher — routes search to the native Rust core or the legacy fallback; self-play game orchestration, NPZ saving |
+| `search/native_search.py` | Native backend facade: persistent `UctSearch` handle, batched NN callback, backend resolution |
 | `native_core/` | Rust/PyO3 crate (`betachess_native`) — board/movegen, 8×8×73 action encoding, 16-plane encode, terminal detection, UCT search, Zobrist TT |
-| `MCTS_legacy.py` | Pure-Python MCTS (legacy fallback backend) — UCTNode, batched evaluation, transposition |
+| `search/mcts_legacy.py` | Pure-Python MCTS (legacy fallback backend) — UCTNode, batched evaluation, transposition |
+| `search/transposition.py` | Per-search transposition table + eval cache |
+| `evaluation/arena.py` | Candidate vs baseline match, SPRT option |
+| `evaluation/benchmark.py` | Arena benchmarks between checkpoints and search baselines |
+| `data_generation/book_starts.py` | Optional position diversity via book starts |
+| `tools/play.py` | Play against / self-play a model (root `play.py` CLI shim) |
+| `tools/activation_analysis.py` | Neuron activation analysis (root `activation_analysis.py` CLI shim) |
 | `beta_chess/trainer.py` | Training loop, device management, watchdog, dataset sizing |
 | `beta_chess/model.py` | ChessNet — conv torso + policy/value/moves-left heads |
 | `beta_chess/loss.py` | Weighted multi-head loss (policy CE + value CE + Q MSE + moves-left SmoothL1) |
@@ -70,9 +76,6 @@ settings.json → load_config()
 | `beta_chess/checkpoint.py` | Checkpoint save/load, crash-resume |
 | `beta_chess/diagnostics.py` | Activation stats (dead %, participation ratio) |
 | `encoding.py` | Board → 16-plane tensor; move ↔ 4672-dim action |
-| `evaluation.py` | Candidate vs baseline match, SPRT option |
-| `transposition.py` | Per-search transposition table + eval cache |
-| `book_starts.py` | Optional position diversity via book starts |
 | `config.py` | Typed config + `RuntimeOverrides` |
 
 Standalone tools: `play.py` (play against / watch the model), `benchmark.py` (arena strength benchmarks), `activation_analysis.py` (layer diagnostics).
