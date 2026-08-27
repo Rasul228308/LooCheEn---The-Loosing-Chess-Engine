@@ -233,7 +233,7 @@ All configuration lives in `settings.json` — the current values:
 | Small (default) | 8 | 128 | 16 | ~2.5M |
 | Medium (prior default) | 12 | 256 | 64 | ~16M |
 | Large | 20 | 320 | 64 | ~40M |
-| Tiny (planned, Phase 8) | 4 | 48 | 12 | ~330k |
+| Tiny (proven Phase 8: 4-iter pipeline proof) | 4 | 48 | 12 | ~332k |
 
 ---
 
@@ -258,10 +258,12 @@ physically moved out of the training pool into `datasets/holdout/`
   gradient-degeneracy, reliability diagram + Brier, error slices by
   source/phase/side-to-move, and the tiny-overfit sanity check.
   Captum policy-conductance is deferred (tracked).
-- **Observed so far** (audits on iter13/16/20): the value head is weakly
-  calibrated (Brier ~0.93-1.04, sign-acc ~0.48 ≈ chance), `policy_conv2`
-  carries 20-22/73 zero-gradient channels with near-1.0 pairwise correlation,
-  and endgame-slice value Brier improves across iterations (0.73 → 0.47).
+- **Observed so far**: the value head is weakly calibrated (Brier ~0.93-1.04,
+  sign-acc ~0.48 ≈ chance) across both b8c128 (iter13/16/20) and the b4c48
+  proof run; `policy_conv2` carries 20-22/73 zero-gradient channels (12/73 on
+  b4c48) with near-1.0 pairwise correlation; endgame-slice value Brier
+  improves across iterations. The b4c48 tiny proof (Phase 8) ran 4 iterations
+  crash-free on native with 12 self-play shards/iter and clean metrics rows.
 
 ---
 
