@@ -78,25 +78,43 @@ def _state_batches(cd, batch):
 
 
 def holdout_policy_metrics(net, cd, device, batch=256):
-    """Policy CE + top-1 accuracy vs the recorded move (all holdout rows)."""
+    """Policy CE + top-1 accuracy vs the recorded move (all holdout rows).
+
+    Targets are the CSR sparse triple; CE uses the same gather/segment-sum
+    as the training loss (sparse_policy_ce), top-1 compares the predicted
+    argmax against the max-mass target index per row.
+    """
+    from beta_chess.loss import sparse_policy_ce
+
     ces = []
     preds, targets = [], []
     with torch.no_grad():
         for i in range(0, len(cd), batch):
             states = cd.states[i : i + batch]
-            tgt = cd.policies[i : i + batch]
+            s, e = int(cd.policy_row_ptr[i]), int(cd.policy_row_ptr[i + batch])
+            indices = torch.from_numpy(cd.policy_indices[s:e]).to(device)
+            probs = torch.from_numpy(cd.policy_probs[s:e]).float().to(device)
+            row_ptr = torch.from_numpy(cd.policy_row_ptr[i : i + batch + 1] - cd.policy_row_ptr[i]).to(device)
             policy, _, _ = net(
                 torch.from_numpy(np.ascontiguousarray(states.transpose(0, 3, 1, 2))).to(device)
             )
-            p = policy.cpu().numpy()
-            ces.append(float(-np.sum(tgt * np.log(np.clip(p, 1e-8, 1.0)), axis=1).mean()))
-            preds.append(p.argmax(1))
-            targets.append(tgt.argmax(1))
+            ce = sparse_policy_ce((indices, probs, row_ptr), policy)
+            ces.append(float(ce.mean().item()))
+            preds.append(policy.cpu().numpy().argmax(1))
+            # Per-row max-mass target index (k=0 -> -1).
+            k = (row_ptr[1:] - row_ptr[:-1]).cpu().numpy()
+            targets_row = np.full(len(cd[i : i + batch]), -1, dtype=np.int64)
+            for r in range(len(k)):
+                if k[r] > 0:
+                    seg = slice(int(row_ptr[r]), int(row_ptr[r + 1]))
+                    targets_row[r] = int(indices[seg][probs[seg].argmax()])
+            targets.append(targets_row)
     preds = np.concatenate(preds)
     targets = np.concatenate(targets)
+    valid = targets >= 0
     return {
         "policy_loss_holdout": round(float(np.mean(ces)), 6),
-        "policy_top1_holdout": round(float((preds == targets).mean()), 4),
+        "policy_top1_holdout": round(float((preds[valid] == targets[valid]).mean()), 4),
     }
 
 

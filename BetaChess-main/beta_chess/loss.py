@@ -4,6 +4,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from encoding import MOVE_REPRESENTATION_SIZE
+
 
 def scalar_value_to_wdl(value):
     value = value.view(-1)
@@ -42,6 +44,33 @@ def get_q_loss_weight(iteration):
         return Q_LOSS_WEIGHT
 
 
+def sparse_policy_ce(target_policy, policy_pred):
+    """Sparse policy cross-entropy: -(Σ π(a) log p(a)) over the target support.
+
+    ``target_policy`` is the CSR triple (indices (Σk,) int64, probs (Σk,) f32,
+    row_ptr (B+1,) int64). The dense path computes the same objective over the
+    full (B, 4672) matrix; entries with π = 0 contribute exactly 0, so this is
+    mathematically identical and numerically equal within floating-point
+    summation order (~1e-6). The gather happens BEFORE the log, so no full
+    N x 4672 log tensor is allocated per step. Rows with k = 0 contribute 0.
+    """
+    indices, probs, row_ptr = target_policy
+    batch = len(policy_pred)
+    k = row_ptr[1:] - row_ptr[:-1]
+    row_ce = torch.zeros(batch, device=policy_pred.device, dtype=policy_pred.dtype)
+    if int(k.sum()) == 0:
+        return row_ce
+    row_ids = torch.repeat_interleave(torch.arange(batch, device=row_ptr.device), k)
+    flat_idx = row_ids * MOVE_REPRESENTATION_SIZE + indices
+    gathered = policy_pred.reshape(-1)[flat_idx].clamp_min(1e-8).log()
+    return row_ce.index_add_(0, row_ids, -(gathered * probs))
+
+
+def dense_policy_ce(target_policy, policy_pred):
+    """Dense policy cross-entropy (compat path for tests/standalone use)."""
+    return -(target_policy.float() * policy_pred.clamp_min(1e-8).log()).sum(dim=1)
+
+
 class ChessLoss(nn.Module):
     def __init__(self):
         super().__init__()
@@ -61,10 +90,14 @@ class ChessLoss(nn.Module):
     ):
         POLICY_LOSS_WEIGHT, VALUE_LOSS_WEIGHT, _, MOVES_LEFT_LOSS_WEIGHT = _get_loss_defaults()
 
-        policy_pred = policy_pred.clamp_min(1e-8)
         value_pred = value_pred.clamp_min(1e-8)
 
-        policy_error = -(target_policy.float() * policy_pred.log()).sum(dim=1)
+        # Policy targets are a CSR sparse triple on the train path; a dense
+        # (B, 4672) tensor is accepted for direct/test calls.
+        if isinstance(target_policy, (tuple, list)):
+            policy_error = sparse_policy_ce(target_policy, policy_pred)
+        else:
+            policy_error = dense_policy_ce(target_policy, policy_pred)
         target_wdl = scalar_value_to_wdl(target_value.float())
         value_error = -(target_wdl * value_pred.log()).sum(dim=1)
         policy_weight = torch.ones_like(policy_error) if policy_weight is None else policy_weight.float().view(-1)

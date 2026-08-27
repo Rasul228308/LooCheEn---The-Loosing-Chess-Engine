@@ -107,7 +107,7 @@
     "max_solved_fraction": 0.1,
     "max_legacy_fraction": 0.3,
     "max_opening_book_fraction": 0.05,
-    "_comment_augment": "OFF: the LR-flip policy remap (encoding.flip_policy_lr) is broken - real moves flip to illegal destinations (e.g. b7b5->g2g8q). Was corrupting ~half of policy targets. Re-enable only after a board-based symmetry fix.",
+    "_comment_augment": "OFF: the LR-flip policy remap (encoding.flip_policy_lr) is broken - real moves flip to illegal destinations (e.g. b7b5->g2g8q). Was corrupting ~half of policy targets. Re-enable only after a board-based symmetry fix. Note: policy targets are now a sparse (indices, probs) CSR triple, so the fix should REMAP the target indices (per-move square mirroring) instead of flipping a dense 4672-vector; the BoardData augment branch raises NotImplementedError until then.",
     "augment_symmetry": false,
     "per_batch_source_quotas": true,
     "source_batch_quotas": {

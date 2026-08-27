@@ -276,10 +276,13 @@ class TrainingDataTests(unittest.TestCase):
         dataset = beta_chess.BoardData(np.array(rows, dtype=object))
         sample = dataset[0]
 
-        self.assertEqual(len(sample), 8)
+        # Sparse-policy 10-tuple: X, indices, probs, local ptr, value, q,
+        # pw, vw, source, moves_left.
+        self.assertEqual(len(sample), 10)
         self.assertEqual(sample[0].shape, (encoding.INPUT_CHANNELS, 8, 8))
-        self.assertEqual(sample[1].shape, (encoding.MOVE_REPRESENTATION_SIZE,))
-        self.assertEqual(sample[6], "selfplay")
+        self.assertEqual(len(sample[1]), 1)  # one-hot row -> k=1 target
+        np.testing.assert_array_equal(sample[3], np.array([0, 1], dtype=np.int64))
+        self.assertEqual(sample[8], "selfplay")
 
     def test_chess_loss_respects_zero_value_weight(self):
         criterion = beta_chess.ChessLoss()

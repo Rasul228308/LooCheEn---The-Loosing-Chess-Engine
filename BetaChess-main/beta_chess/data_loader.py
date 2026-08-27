@@ -9,7 +9,6 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-import encoding
 from encoding import INPUT_CHANNELS, MOVE_REPRESENTATION_SIZE
 
 
@@ -96,10 +95,20 @@ class ColumnarData:
     Field layout mirrors the row contract [state, policy, value, q_value,
     policy_weight, value_weight, source, moves_left] so the columnar path is
     drop-in equivalent to the legacy row path everywhere a row list was used.
+
+    Policy targets are stored as a CSR-style sparse triple instead of the
+    dense (N, 4672) float32 matrix (18.7 KB/row -> ~175 MB at 400k rows vs
+    ~7.5 GB dense):
+      policy_indices  (Σk,) int64   move indices with nonzero target mass
+      policy_probs    (Σk,) float32 π(a) at those indices
+      policy_row_ptr  (N+1,) int64  row boundaries (row i = [ptr[i], ptr[i+1)))
+    k = 1 for single-move external data, ~20-50 for MCTS visit policies.
     """
 
     states: np.ndarray  # (N, 8, 8, 16) float32, HWC like the row path
-    policies: np.ndarray  # (N, 4672) float32
+    policy_indices: np.ndarray  # (Σk,) int64
+    policy_probs: np.ndarray  # (Σk,) float32
+    policy_row_ptr: np.ndarray  # (N+1,) int64
     values: np.ndarray  # (N,) float32
     q_values: np.ndarray  # (N,) float32
     policy_weights: np.ndarray  # (N,) float32
@@ -115,19 +124,39 @@ class ColumnarData:
         return len(self.states) > 0
 
 
-def _one_hot_policies(move_indices):
-    """Vectorized one-hot for (N,) scalar move indices -> (N, 4672) float32.
+def dense_to_sparse(policies):
+    """Dense (N, 4672) policy matrix -> (indices, probs, row_ptr) CSR triple.
 
-    Replaces the per-row _one_hot_policy loop (N x np.zeros + setitem).
-    Same output as the legacy path, one allocation, ~1-2 s at 235k rows.
+    Vectorized support extraction — no per-row Python loop. The inverse is
+    _dense_reconstruct (used by tests to compare against the dense path).
     """
-    move_indices = np.asarray(move_indices, dtype=np.int64)
-    bad = (move_indices < 0) | (move_indices >= MOVE_REPRESENTATION_SIZE)
-    if np.any(bad):
-        raise ValueError(f"move indices outside policy range: {move_indices[bad][:5]}")
-    policies = np.zeros((len(move_indices), MOVE_REPRESENTATION_SIZE), dtype=np.float32)
-    policies[np.arange(len(move_indices)), move_indices] = 1.0
-    return policies
+    n = len(policies)
+    idx_flat = np.flatnonzero(policies)
+    k = np.count_nonzero(policies, axis=1)
+    row_ptr = np.concatenate([[0], np.cumsum(k)]).astype(np.int64)
+    if n == 0 or idx_flat.size == 0:
+        return (
+            np.zeros(0, dtype=np.int64),
+            np.zeros(0, dtype=np.float32),
+            np.zeros(n + 1, dtype=np.int64),
+        )
+    row_ids = np.repeat(np.arange(n), k)
+    indices = (idx_flat - row_ids * MOVE_REPRESENTATION_SIZE).astype(np.int64)
+    probs = policies.ravel()[idx_flat].astype(np.float32)
+    return indices, probs, row_ptr
+
+
+def _dense_reconstruct(indices, probs, row_ptr, n):
+    """Inverse of dense_to_sparse: (indices, probs, row_ptr) -> (N, 4672) f32.
+
+    Test helper for equivalence checks against the legacy dense path.
+    """
+    out = np.zeros((n, MOVE_REPRESENTATION_SIZE), dtype=np.float32)
+    if len(indices) == 0:
+        return out
+    row_ids = np.repeat(np.arange(n), np.diff(row_ptr))
+    out[row_ids, indices] = probs
+    return out
 
 
 def _one_hot_policy(move_index):
@@ -430,10 +459,11 @@ def _rows_from_npz_columnar(path, fallback_source):
     the file. Returns None when the shard is not in the columnar schema so
     callers can fall back to the legacy row path.
 
-    Handles the three policy variants written across the repo:
-      policies     (N, 4672) full policies          — self-play shards
-      moves        (N,) scalar move indices         — importer human schema
-      move_indices (N,) scalar indices              — legacy solved shards
+    Handles the four policy-target variants written across the repo:
+      policy_indices/probs/row_ptr  (Σk,) CSR triple — new sparse schema
+      policies          (N, 4672) full dense policies — pre-sparse shards
+      moves             (N,) scalar move indices     — importer human schema
+      move_indices      (N,) scalar indices          — legacy solved shards
     """
     with np.load(path, allow_pickle=True, encoding="latin1") as shard:
         if "rows" in shard or "states" not in shard:
@@ -444,12 +474,32 @@ def _rows_from_npz_columnar(path, fallback_source):
         if n == 0:
             return None
 
-        if "policies" in shard:
-            policies = np.asarray(shard["policies"], dtype=np.float32)
+        if "policy_indices" in shard and "policy_probs" in shard and "policy_row_ptr" in shard:
+            row_ptr = np.asarray(shard["policy_row_ptr"], dtype=np.int64)
+            indices = np.asarray(shard["policy_indices"], dtype=np.int64)
+            probs = np.asarray(shard["policy_probs"], dtype=np.float32)
+            # Validate the CSR invariant (len(ptr) == n+1, ptr[-1] == k);
+            # a malformed sparse shard falls back to the dense column if
+            # present instead of mis-indexing rows.
+            if not (len(row_ptr) == n + 1 and row_ptr[-1] == len(indices) and len(indices) == len(probs)):
+                row_ptr = indices = probs = None
+            if indices is None:
+                if "policies" in shard:
+                    indices, probs, row_ptr = dense_to_sparse(
+                        np.asarray(shard["policies"], dtype=np.float32)
+                    )
+                else:
+                    return None
+        elif "policies" in shard:
+            indices, probs, row_ptr = dense_to_sparse(np.asarray(shard["policies"], dtype=np.float32))
         elif "moves" in shard:
-            policies = _one_hot_policies(shard["moves"])
+            indices = np.asarray(shard["moves"], dtype=np.int64)
+            probs = np.ones(n, dtype=np.float32)
+            row_ptr = np.arange(n + 1, dtype=np.int64)
         elif "move_indices" in shard:
-            policies = _one_hot_policies(shard["move_indices"])
+            indices = np.asarray(shard["move_indices"], dtype=np.int64)
+            probs = np.ones(n, dtype=np.float32)
+            row_ptr = np.arange(n + 1, dtype=np.int64)
         else:
             return None
 
@@ -493,7 +543,9 @@ def _rows_from_npz_columnar(path, fallback_source):
 
         return ColumnarData(
             states=np.asarray(states, dtype=np.float32),
-            policies=policies,
+            policy_indices=indices,
+            policy_probs=probs,
+            policy_row_ptr=row_ptr,
             values=values,
             q_values=q_values,
             policy_weights=policy_weights,
@@ -513,7 +565,12 @@ def rows_to_columnar(rows):
     if not rows:
         return None
     states = np.stack([np.asarray(r[0], dtype=np.float32) for r in rows])
-    policies = np.stack([np.asarray(r[1], dtype=np.float32) for r in rows])
+    # Legacy rows carry dense policies (one-hot or soft visit distributions);
+    # sparse-ify once here so every downstream consumer sees the same CSR
+    # representation.
+    indices, probs, row_ptr = dense_to_sparse(
+        np.stack([np.asarray(r[1], dtype=np.float32) for r in rows])
+    )
     values = np.asarray([float(r[2]) for r in rows], dtype=np.float32)
     q_values = np.asarray([float(r[3]) for r in rows], dtype=np.float32)
     policy_weights = np.asarray([float(r[4]) for r in rows], dtype=np.float32)
@@ -524,7 +581,9 @@ def rows_to_columnar(rows):
     )
     return ColumnarData(
         states=states,
-        policies=policies,
+        policy_indices=indices,
+        policy_probs=probs,
+        policy_row_ptr=row_ptr,
         values=values,
         q_values=q_values,
         policy_weights=policy_weights,
@@ -835,15 +894,57 @@ def _cap_rows(rows, limit):
 
 
 def _slice_columnar(cd, idx):
-    """Index a ColumnarData by an integer array or a slice.
+    """Index a ColumnarData by a slice or an integer array.
 
-    Shared by cap / dedup / fraction-limiting / train-val splits. Integer
-    arrays fancy-index (copies); slices keep views (zero-copy, used by the
-    train/val split so the two sets share one allocation).
+    Shared by cap / dedup / fraction-limiting / train-val splits.
+
+    - ``slice`` (train/val split): dense fields stay zero-copy views; the
+      sparse triple keeps its arrays and only re-bases row_ptr
+      (``ptr[start:end+1] - ptr[start]``).
+    - integer array (shuffle/dedup/cap): the CSR triple must be permuted in
+      the new row order — a vectorized stable-argsort over the per-element
+      row ids (no per-row Python loop; equal to concatenating each row's
+      segment in the new order).
     """
+    if isinstance(idx, slice):
+        start, stop, step = idx.indices(len(cd))
+        if step != 1 or stop <= start:
+            # Non-contiguous slice: fall back to the permutation path.
+            return _slice_columnar(cd, np.arange(len(cd))[idx])
+        sel = slice(start, stop)
+        ptr = cd.policy_row_ptr
+        return ColumnarData(
+            states=cd.states[sel],
+            policy_indices=cd.policy_indices[ptr[start] : ptr[stop]],
+            policy_probs=cd.policy_probs[ptr[start] : ptr[stop]],
+            policy_row_ptr=ptr[start : stop + 1] - ptr[start],
+            values=cd.values[sel],
+            q_values=cd.q_values[sel],
+            policy_weights=cd.policy_weights[sel],
+            value_weights=cd.value_weights[sel],
+            sources=cd.sources[sel],
+            moves_left=cd.moves_left[sel],
+        )
+
+    idx = np.asarray(idx, dtype=np.int64)
+    # CSR reordering: each flat element belongs to a source row; map every
+    # row to its output position (selected rows -> 0..len(idx)-1, others ->
+    # -1), then stable-sort the selected elements by that position so row
+    # ``idx[i]``'s segment lands contiguously with its within-row order
+    # intact. Works for both full permutations and row subsets.
+    n = len(cd)
+    row_ids = np.repeat(np.arange(n), np.diff(cd.policy_row_ptr))
+    pos = np.full(n, -1, dtype=np.int64)
+    pos[idx] = np.arange(len(idx))
+    element_pos = pos[row_ids]
+    keep_elems = element_pos >= 0
+    order = np.argsort(element_pos[keep_elems], kind="stable")
+    new_ptr = np.concatenate([[0], np.cumsum(np.diff(cd.policy_row_ptr)[idx])]).astype(np.int64)
     return ColumnarData(
         states=cd.states[idx],
-        policies=cd.policies[idx],
+        policy_indices=cd.policy_indices[keep_elems][order],
+        policy_probs=cd.policy_probs[keep_elems][order],
+        policy_row_ptr=new_ptr,
         values=cd.values[idx],
         q_values=cd.q_values[idx],
         policy_weights=cd.policy_weights[idx],
@@ -858,16 +959,27 @@ def _concat_columnar(shards):
 
     Returns None when every input is empty/None — callers treat None the
     same way they treated an empty row list. Shards are single allocations,
-    so this is one copy per field per call (no per-row work).
+    so this is one copy per field per call (no per-row work). The sparse
+    triples concatenate with row_ptr offset by each shard's total k.
     """
     shards = [s for s in shards if s is not None and len(s) > 0]
     if not shards:
         return None
     if len(shards) == 1:
         return shards[0]
+    ks = [s.policy_row_ptr[-1] for s in shards]
+    offsets = np.cumsum([0] + ks[:-1])
+    # Concat the row_ptr arrays, dropping each shard's leading boundary
+    # element (ptr_i[-1] + off_i == ptr_{i+1}[0] + off_{i+1}); keeping both
+    # would add a spurious zero-length row per boundary.
+    ptr_parts = [shards[0].policy_row_ptr]
+    for s, off in zip(shards[1:], offsets[1:], strict=True):
+        ptr_parts.append(s.policy_row_ptr[1:] + off)
     return ColumnarData(
         states=np.concatenate([s.states for s in shards]),
-        policies=np.concatenate([s.policies for s in shards]),
+        policy_indices=np.concatenate([s.policy_indices for s in shards]),
+        policy_probs=np.concatenate([s.policy_probs for s in shards]),
+        policy_row_ptr=np.concatenate(ptr_parts),
         values=np.concatenate([s.values for s in shards]),
         q_values=np.concatenate([s.q_values for s in shards]),
         policy_weights=np.concatenate([s.policy_weights for s in shards]),
@@ -887,7 +999,9 @@ def _estimate_columnar_memory(cd):
         return 0
     return int(
         cd.states.nbytes
-        + cd.policies.nbytes
+        + cd.policy_indices.nbytes
+        + cd.policy_probs.nbytes
+        + cd.policy_row_ptr.nbytes
         + cd.values.nbytes
         + cd.q_values.nbytes
         + cd.policy_weights.nbytes
@@ -1021,7 +1135,13 @@ class BoardData:
         # transpose vectorized to (N, C, H, W).
         states = np.stack(dataset[:, 0]).transpose(0, 3, 1, 2)
         self.X = torch.from_numpy(np.ascontiguousarray(states)).float()
-        self.y_p = torch.from_numpy(np.stack(dataset[:, 1]).astype(np.float32))
+        # Legacy rows carry dense policies — convert to the sparse triple so
+        # BoardData has ONE policy representation regardless of construction
+        # path (the dense branch in ChessLoss remains only for direct calls).
+        idx, probs, ptr = dense_to_sparse(np.stack(dataset[:, 1]).astype(np.float32))
+        self.policy_indices = torch.from_numpy(idx)
+        self.policy_probs = torch.from_numpy(probs)
+        self.policy_row_ptr = torch.from_numpy(ptr)
         self.y_v = torch.from_numpy(np.asarray(dataset[:, 2], dtype=np.float32))
         self.y_q = torch.from_numpy(np.asarray(dataset[:, 3], dtype=np.float32))
         self.policy_weights = torch.from_numpy(np.asarray(dataset[:, 4], dtype=np.float32))
@@ -1047,7 +1167,9 @@ class BoardData:
         # torch when the arrays are already f32-contiguous (npz default).
         self = cls.__new__(cls)
         self.X = torch.from_numpy(np.ascontiguousarray(cd.states.transpose(0, 3, 1, 2))).float()
-        self.y_p = torch.from_numpy(np.ascontiguousarray(cd.policies)).float()
+        self.policy_indices = torch.from_numpy(np.ascontiguousarray(cd.policy_indices))
+        self.policy_probs = torch.from_numpy(np.ascontiguousarray(cd.policy_probs)).float()
+        self.policy_row_ptr = torch.from_numpy(np.ascontiguousarray(cd.policy_row_ptr))
         self.y_v = torch.from_numpy(np.ascontiguousarray(cd.values)).float()
         self.y_q = torch.from_numpy(np.ascontiguousarray(cd.q_values)).float()
         self.policy_weights = torch.from_numpy(np.ascontiguousarray(cd.policy_weights)).float()
@@ -1064,25 +1186,23 @@ class BoardData:
         return len(self.X)
 
     def __getitem__(self, idx):
+        # Sparse policy segment for row idx: [ptr[idx], ptr[idx+1]).
+        s, e = int(self.policy_row_ptr[idx]), int(self.policy_row_ptr[idx + 1])
         if self.augment_symmetry and random.random() < 0.5:
-            # Rare path (disabled by default; policy-flip mapping is broken
-            # per settings.json note) — operate via numpy on CPU tensors.
-            state_hwc = self.X[idx].numpy().transpose(1, 2, 0)
-            flipped_state = encoding.flip_board_lr(state_hwc)
-            flipped_policy = encoding.flip_policy_lr(self.y_p[idx].numpy())
-            return (
-                torch.from_numpy(np.ascontiguousarray(flipped_state.transpose(2, 0, 1))),
-                torch.from_numpy(flipped_policy),
-                self.y_v[idx],
-                self.y_q[idx],
-                self.policy_weights[idx],
-                self.value_weights[idx],
-                self.sources[idx],
-                self.moves_left[idx],
+            # Rare path (disabled by default; flip_policy_lr is a broken
+            # dense remap per settings.json note). With sparse targets the
+            # correct fix is an INDEX remap, not a vector flip — implement
+            # that when the flip is re-enabled; until then, guard loudly so
+            # this branch cannot silently produce wrong data.
+            raise NotImplementedError(
+                "augment_symmetry requires a sparse policy index remap "
+                "(flip_policy_lr is broken); re-enable after implementing the remap"
             )
         return (
             self.X[idx],
-            self.y_p[idx],
+            self.policy_indices[s:e],
+            self.policy_probs[s:e],
+            torch.tensor([0, e - s], dtype=torch.int64),
             self.y_v[idx],
             self.y_q[idx],
             self.policy_weights[idx],
@@ -1093,6 +1213,28 @@ class BoardData:
 
     def source_counts(self):
         return Counter(source for source in self.sources)
+
+
+def collate_sparse_batch(batch):
+    """DataLoader collate_fn for BoardData's sparse-policy 10-tuples.
+
+    Vectorized batch assembly — no per-row Python loop: dense fields stack,
+    the sparse triples concatenate via torch.cat and the batch row_ptr is
+    re-based from the per-sample lengths with a single cumsum. This is what
+    keeps ragged CSR batching O(batch nnz) instead of O(rows) Python.
+    """
+    xs = torch.stack([b[0] for b in batch])
+    ks = torch.tensor([len(b[1]) for b in batch], dtype=torch.int64)
+    indices = torch.cat([b[1] for b in batch])
+    probs = torch.cat([b[2] for b in batch])
+    row_ptr = torch.cat([torch.zeros(1, dtype=torch.int64), torch.cumsum(ks, 0)])
+    y_v = torch.stack([b[4] for b in batch])
+    y_q = torch.stack([b[5] for b in batch])
+    policy_weights = torch.stack([b[6] for b in batch])
+    value_weights = torch.stack([b[7] for b in batch])
+    sources = [b[8] for b in batch]
+    moves_left = torch.stack([b[9] for b in batch])
+    return xs, indices, probs, row_ptr, y_v, y_q, policy_weights, value_weights, sources, moves_left
 
 
 class SourceQuotaBatchSampler:

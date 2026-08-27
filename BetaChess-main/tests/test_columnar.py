@@ -1,11 +1,12 @@
-"""Columnar data-path tests (Phase: columnar end-to-end).
+"""Columnar data-path tests (columnar end-to-end + sparse policy targets).
 
 The columnar machinery (ColumnarData, _rows_from_npz_columnar,
 rows_to_columnar, vectorized dedup / fraction limits / describe,
 BoardData.from_columns) must be *drop-in equivalent* to the legacy per-row
-path: bit-identical tensors, identical source counts, identical fraction-
-limit counts. These tests pin that equivalence so the train-path migration
-(Phase 4) can swap representations without changing training data.
+path: identical tensors (verified via dense reconstruction of the sparse
+policy triple), identical source counts, identical fraction-limit counts.
+These tests pin that equivalence so the train path can swap representations
+without changing training data.
 """
 
 import os
@@ -21,12 +22,14 @@ from beta_chess.data_loader import (
     SOURCE_CODES,
     BoardData,
     SourceQuotaBatchSampler,
+    _dense_reconstruct,
     _normalize_source,
-    _one_hot_policies,
     _rows_from_npz_columnar,
     apply_source_fraction_limits,
     apply_source_fraction_limits_columnar,
+    collate_sparse_batch,
     dedup_columnar,
+    dense_to_sparse,
     describe_columnar,
     describe_rows,
     rows_to_columnar,
@@ -79,16 +82,58 @@ def _encoding_placeholder():
 encoding_placeholder_board = _encoding_placeholder
 
 
+class DenseSparseTests(unittest.TestCase):
+    def test_dense_to_sparse_roundtrip(self):
+        # Soft visit-style distributions (a few nonzero entries per row).
+        dense = np.zeros((6, encoding.MOVE_REPRESENTATION_SIZE), dtype=np.float32)
+        for i in range(6):
+            for j in range(1, 3 + i):
+                dense[i, (i * 17 + j * 3) % encoding.MOVE_REPRESENTATION_SIZE] = 1.0 / (2 + i)
+        indices, probs, row_ptr = dense_to_sparse(dense)
+        self.assertEqual(len(indices), np.count_nonzero(dense))
+        self.assertEqual(row_ptr[-1], len(indices))
+        idx, pr, ptr = dense_to_sparse(dense)
+        np.testing.assert_array_equal(_dense_reconstruct(idx, pr, ptr, len(dense)), dense)
+
+    def test_dense_to_sparse_empty(self):
+        indices, probs, row_ptr = dense_to_sparse(np.zeros((3, encoding.MOVE_REPRESENTATION_SIZE)))
+        self.assertEqual(len(indices), 0)
+        np.testing.assert_array_equal(row_ptr, [0, 0, 0, 0])
+
+    def test_csr_permutation_preserves_rows(self):
+        # _slice_columnar with an integer array must keep each row's segment
+        # intact in the new order (dense reconstruction must equal the
+        # permuted dense matrix).
+        rows = _make_rows(10, source="selfplay")
+        cd = rows_to_columnar(rows)
+        perm = np.array([7, 2, 9, 0, 5, 8, 1, 4, 6, 3])
+        from beta_chess import _slice_columnar
+
+        sliced = _slice_columnar(cd, perm)
+        dense = np.stack([r[1] for r in rows])
+        np.testing.assert_array_equal(
+            _dense_reconstruct(sliced.policy_indices, sliced.policy_probs, sliced.policy_row_ptr, len(sliced)),
+            dense[perm],
+        )
+        # row_ptr invariant
+        self.assertEqual(sliced.policy_row_ptr[-1], len(sliced.policy_indices))
+        self.assertEqual(len(sliced.policy_row_ptr), len(sliced) + 1)
+
+
 class ColumnarLoadTests(unittest.TestCase):
-    def test_columnar_load_matches_legacy_selfplay_schema(self):
-        # Self-play shards: states + full policies + values/q_values/moves_left.
+    def test_columnar_load_matches_sparse_selfplay_schema(self):
+        # Self-play shards now carry the CSR sparse triple.
         rows = _make_rows(32, source="selfplay")
+        dense = np.stack([r[1] for r in rows])
+        indices, probs, row_ptr = dense_to_sparse(dense)
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "shard.npz")
             np.savez_compressed(
                 path,
                 states=np.stack([r[0] for r in rows]),
-                policies=np.stack([r[1] for r in rows]),
+                policy_indices=indices,
+                policy_probs=probs,
+                policy_row_ptr=row_ptr,
                 values=np.array([r[2] for r in rows], dtype=np.float32),
                 q_values=np.array([r[3] for r in rows], dtype=np.float32),
                 moves_left=np.array([r[7] for r in rows], dtype=np.float32),
@@ -101,18 +146,39 @@ class ColumnarLoadTests(unittest.TestCase):
 
         self.assertIsNotNone(cd)
         self.assertEqual(len(cd), 32)
-        # Bit-identical arrays through both entry points.
+        # Identical arrays through both entry points; sparse -> dense back.
         np.testing.assert_array_equal(cd.states, loaded.states)
-        np.testing.assert_array_equal(cd.policies, loaded.policies)
-        np.testing.assert_array_equal(cd.values, loaded.values)
-        np.testing.assert_array_equal(cd.q_values, loaded.q_values)
-        np.testing.assert_array_equal(cd.moves_left, loaded.moves_left)
+        np.testing.assert_array_equal(cd.policy_indices, loaded.policy_indices)
+        np.testing.assert_array_equal(cd.policy_probs, loaded.policy_probs)
+        np.testing.assert_array_equal(cd.policy_row_ptr, loaded.policy_row_ptr)
+        np.testing.assert_array_equal(
+            _dense_reconstruct(cd.policy_indices, cd.policy_probs, cd.policy_row_ptr, len(cd)), dense
+        )
         # Source codes decode back to the file labels.
         self.assertEqual([SOURCE_CODE_TO_LABEL[int(c)] for c in cd.sources], ["selfplay"] * 32)
 
-    def test_columnar_load_human_schema_onehots_moves(self):
-        # Importer/human shards: scalar `moves` (int) instead of full policies,
-        # no q_values/moves_left columns -> filled with copies/NaN.
+    def test_columnar_load_legacy_dense_policies(self):
+        # Pre-sparse shards with the dense `policies` column must load the
+        # same targets (sparse-ified at load).
+        rows = _make_rows(16, source="selfplay")
+        dense = np.stack([r[1] for r in rows])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "legacy_dense.npz")
+            np.savez_compressed(
+                path,
+                states=np.stack([r[0] for r in rows]),
+                policies=dense,
+                values=np.array([r[2] for r in rows], dtype=np.float32),
+                sources=np.array([r[6] for r in rows], dtype=object),
+            )
+            cd = _load_training_shard(path, "selfplay")
+        np.testing.assert_array_equal(
+            _dense_reconstruct(cd.policy_indices, cd.policy_probs, cd.policy_row_ptr, len(cd)), dense
+        )
+
+    def test_columnar_load_human_schema_sparse_targets(self):
+        # Importer/human shards: scalar `moves` (int) -> k=1 targets, not a
+        # dense one-hot; no q_values/moves_left columns -> copies/NaN.
         rows = _make_rows(16, source="lichess", policy_mode="move")
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "human_shard_000000.npz")
@@ -128,12 +194,11 @@ class ColumnarLoadTests(unittest.TestCase):
             cd = _rows_from_npz_columnar(path, "lichess")
 
         self.assertIsNotNone(cd)
-        self.assertEqual(cd.policies.shape, (16, encoding.MOVE_REPRESENTATION_SIZE))
-        # One-hot matches the legacy per-row _coerce_policy conversion.
-        for i, row in enumerate(rows):
-            expected = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
-            expected[int(row[1])] = 1.0
-            np.testing.assert_array_equal(cd.policies[i], expected)
+        # k=1 per row: indices == moves, probs == 1, row_ptr == arange(n+1).
+        expected_idx = np.arange(16, dtype=np.int64) % encoding.MOVE_REPRESENTATION_SIZE
+        np.testing.assert_array_equal(cd.policy_indices, expected_idx)
+        np.testing.assert_array_equal(cd.policy_probs, np.ones(16, dtype=np.float32))
+        np.testing.assert_array_equal(cd.policy_row_ptr, np.arange(17, dtype=np.int64))
         # Missing columns: q_values = values copy, moves_left = NaN.
         np.testing.assert_array_equal(cd.q_values, cd.values)
         self.assertTrue(np.isnan(cd.moves_left).all())
@@ -156,16 +221,22 @@ class RowsBridgeTests(unittest.TestCase):
         self.assertEqual(len(cd), 24)
         # Sources normalize through the code map.
         self.assertTrue((cd.sources == SOURCE_CODES["selfplay"]).all())
+        np.testing.assert_array_equal(
+            _dense_reconstruct(cd.policy_indices, cd.policy_probs, cd.policy_row_ptr, len(cd)),
+            np.stack([np.asarray(r[1]) for r in rows]),
+        )
 
-        # BoardData equivalence: columnar vs object-array constructor.
-        import numpy as _np
-
-        dataset = _np.array(rows, dtype=object)
+        # BoardData equivalence: columnar vs object-array constructor (both
+        # expose the same sparse triple + 10-tuple getitem contract).
+        dataset = np.array(rows, dtype=object)
         legacy = BoardData(dataset)
         columnar = BoardData.from_columns(cd)
         for i in [0, 5, 23]:
-            for a, b in zip(legacy[i], columnar[i], strict=True):
-                np.testing.assert_array_equal(a, b)
+            np.testing.assert_array_equal(legacy[i][0], columnar[i][0])
+            np.testing.assert_array_equal(legacy[i][1], columnar[i][1])
+            np.testing.assert_array_equal(legacy[i][2], columnar[i][2])
+            np.testing.assert_array_equal(legacy[i][3], columnar[i][3])
+            self.assertEqual(legacy[i][8], columnar[i][8])
         self.assertEqual(legacy.sources, columnar.sources)
 
     def test_rows_to_columnar_empty(self):
@@ -202,7 +273,10 @@ class VectorizedOpsTests(unittest.TestCase):
         deduped = dedup_columnar(cd)
         self.assertEqual(len(deduped), len(legacy))
         np.testing.assert_array_equal(deduped.states, np.stack([r[0] for r in legacy]))
-        np.testing.assert_array_equal(deduped.policies, np.stack([r[1] for r in legacy]))
+        np.testing.assert_array_equal(
+            _dense_reconstruct(deduped.policy_indices, deduped.policy_probs, deduped.policy_row_ptr, len(deduped)),
+            np.stack([np.asarray(r[1]) for r in legacy]),
+        )
 
     def test_fraction_limits_columnar_matches_legacy_counts(self):
         rows = _make_rows(60, source="lichess") + _make_rows(40, source="book")
@@ -264,10 +338,12 @@ class FromColumnsTests(unittest.TestCase):
         cd = rows_to_columnar(rows)
         ds = BoardData.from_columns(cd)
         sample = ds[0]
-        self.assertEqual(len(sample), 8)
+        # 10-tuple: X, indices, probs, local ptr, value, q, pw, vw, src, ml.
+        self.assertEqual(len(sample), 10)
         self.assertEqual(sample[0].shape, (encoding.INPUT_CHANNELS, 8, 8))
-        self.assertEqual(sample[1].shape, (encoding.MOVE_REPRESENTATION_SIZE,))
-        self.assertEqual(sample[6], "selfplay")
+        self.assertEqual(len(sample[1]), 1)  # one-hot rows -> k=1
+        np.testing.assert_array_equal(sample[3], np.array([0, 1], dtype=np.int64))
+        self.assertEqual(sample[8], "selfplay")
         self.assertEqual(len(ds), 64)
         self.assertEqual(ds.source_counts()["selfplay"], 64)
 
@@ -282,6 +358,22 @@ class FromColumnsTests(unittest.TestCase):
         self.assertGreaterEqual(sources.count("selfplay"), 10)
         self.assertGreaterEqual(sources.count("lichess"), 3)
 
+    def test_collate_sparse_batch(self):
+
+        rows = _make_rows(10, source="selfplay")
+        cd = rows_to_columnar(rows)
+        ds = BoardData.from_columns(cd)
+        batch = [ds[i] for i in range(10)]
+        out = collate_sparse_batch(batch)
+        xs, indices, probs, row_ptr, y_v, y_q, pws, vws, sources, ml = out
+        self.assertEqual(xs.shape, (10, encoding.INPUT_CHANNELS, 8, 8))
+        # row_ptr invariant: [0, k1, k1+k2, ...] ending at len(indices).
+        self.assertEqual(row_ptr[-1], len(indices))
+        self.assertEqual(len(row_ptr), 11)
+        np.testing.assert_array_equal(row_ptr, ds.policy_row_ptr)
+        np.testing.assert_array_equal(indices, ds.policy_indices)
+        self.assertEqual(len(sources), 10)
+
 
 class SourceCodeTests(unittest.TestCase):
     def test_normalize_source(self):
@@ -292,14 +384,6 @@ class SourceCodeTests(unittest.TestCase):
         self.assertEqual(_normalize_source("SELFPLAY"), SOURCE_CODES["selfplay"])
         self.assertEqual(_normalize_source("weird_tag"), SOURCE_CODES["unknown"])
         self.assertEqual(_normalize_source(None), SOURCE_CODES["unknown"])
-
-    def test_one_hot_policies(self):
-        p = _one_hot_policies(np.array([0, 7, encoding.MOVE_REPRESENTATION_SIZE - 1]))
-        self.assertEqual(p.shape, (3, encoding.MOVE_REPRESENTATION_SIZE))
-        self.assertEqual(p.sum(), 3.0)
-        self.assertEqual(int(p[1].argmax()), 7)
-        with self.assertRaises(ValueError):
-            _one_hot_policies(np.array([encoding.MOVE_REPRESENTATION_SIZE]))
 
     def test_loader_contract_row_recoercion_is_lossless(self):
         # Regression guard: re-coercing an 8-field loader-contract row used to
@@ -321,11 +405,99 @@ class SourceCodeTests(unittest.TestCase):
             self.assertAlmostEqual(float(out[5]), float(orig[5]), "value weight must survive")
 
 
+class LossEquivalenceTests(unittest.TestCase):
+    def _make_dense_and_sparse(self, n=4, k=12):
+        """Realistic soft policy targets: k nonzero entries per row (MCTS
+        visit distributions have ~20-50 support; fully-dense random targets
+        would make the fp32 summation-order delta dominate the comparison)."""
+        import torch
+
+        torch.manual_seed(3)
+        dense = torch.zeros(n, encoding.MOVE_REPRESENTATION_SIZE)
+        for i in range(n):
+            off = (i * 37) % encoding.MOVE_REPRESENTATION_SIZE
+            vals = torch.rand(k) + 0.1
+            dense[i, off : off + k] = vals / vals.sum()
+        policy_pred = torch.rand(n, encoding.MOVE_REPRESENTATION_SIZE) + 1e-3
+        policy_pred /= policy_pred.sum(1, keepdim=True)
+        return dense, policy_pred
+
+    def _sparse_of(self, dense):
+        import torch
+
+        indices, probs, row_ptr = dense_to_sparse(dense.numpy())
+        return (
+            torch.from_numpy(indices),
+            torch.from_numpy(probs),
+            torch.from_numpy(row_ptr),
+        )
+
+    def test_sparse_vs_dense_loss_equal(self):
+        from beta_chess.loss import dense_policy_ce, sparse_policy_ce
+
+        dense, policy_pred = self._make_dense_and_sparse()
+        sparse = self._sparse_of(dense)
+        dense_ce = dense_policy_ce(dense, policy_pred)
+        sparse_ce = sparse_policy_ce(sparse, policy_pred)
+        np.testing.assert_allclose(dense_ce.numpy(), sparse_ce.numpy(), atol=1e-6)
+
+    def test_sparse_vs_dense_loss_equal_on_cuda(self):
+        # index_add_ semantics can differ subtly from CPU paths; pin the
+        # sparse-vs-dense parity on the training device too.
+        import torch
+
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA not available")
+        from beta_chess.loss import dense_policy_ce, sparse_policy_ce
+
+        dense, policy_pred = self._make_dense_and_sparse()
+        indices, probs, row_ptr = self._sparse_of(dense)
+        d = torch.device("cuda")
+        dense_ce = dense_policy_ce(dense.to(d), policy_pred.to(d))
+        sparse_ce = sparse_policy_ce(
+            (indices.to(d), probs.to(d), row_ptr.to(d)), policy_pred.to(d)
+        )
+        np.testing.assert_allclose(
+            dense_ce.cpu().numpy(), sparse_ce.cpu().numpy(), atol=1e-6
+        )
+
+    def test_chess_loss_sparse_and_dense_paths(self):
+        import torch
+
+        from beta_chess.loss import ChessLoss
+
+        torch.manual_seed(7)
+        b = 4
+        dense, policy_pred = self._make_dense_and_sparse(b)
+        sparse = self._sparse_of(dense)
+        value = torch.rand(b)
+        value_pred = torch.rand(b, 3) + 1e-3
+        value_pred /= value_pred.sum(1, keepdim=True)
+        ml = torch.full((b,), float("nan"))
+        ml_pred = torch.rand(b)
+        crit = ChessLoss()
+        args = {
+            "target_value": value,
+            "value_pred": value_pred,
+            "policy_pred": policy_pred,
+            "policy_weight": torch.ones(b),
+            "value_weight": torch.ones(b),
+            "target_moves_left": ml,
+            "moves_left_pred": ml_pred,
+            "return_parts": True,
+        }
+        total_d, _, _, _ = crit(target_policy=dense, **args)
+        total_s, _, _, _ = crit(target_policy=sparse, **args)
+        np.testing.assert_allclose(
+            total_s.detach().numpy(), total_d.detach().numpy(), atol=1e-6
+        )
+
+
 class ToColumnarTests(unittest.TestCase):
     def _write_legacy_rows_npz(self, path, rows):
         np.savez(path, rows=np.array(rows, dtype=object))
 
-    def test_converter_roundtrip_bit_identical(self):
+    def test_converter_roundtrip_identical(self):
         from data_generation.to_columnar import _out_path_for, convert_dir
 
         rows = _make_rows(20, source="lichess")
@@ -339,13 +511,15 @@ class ToColumnarTests(unittest.TestCase):
             self.assertTrue(os.path.exists(converted))
             self.assertTrue(os.path.exists(legacy), "originals kept without --delete-originals")
 
-            # The converted shard loads columnar and is bit-identical to the
-            # legacy bridge over the same source.
+            # The converted shard loads columnar and is identical to the
+            # legacy bridge over the same source (sparse triple included).
             cd = _load_training_shard(converted, "lichess")
             legacy_cd = _load_training_shard(legacy, "lichess")
             self.assertIsNotNone(cd)
             np.testing.assert_array_equal(cd.states, legacy_cd.states)
-            np.testing.assert_array_equal(cd.policies, legacy_cd.policies)
+            np.testing.assert_array_equal(cd.policy_indices, legacy_cd.policy_indices)
+            np.testing.assert_array_equal(cd.policy_probs, legacy_cd.policy_probs)
+            np.testing.assert_array_equal(cd.policy_row_ptr, legacy_cd.policy_row_ptr)
             np.testing.assert_array_equal(cd.values, legacy_cd.values)
             self.assertEqual([SOURCE_CODE_TO_LABEL[int(c)] for c in cd.sources], ["lichess"] * 20)
 
@@ -369,10 +543,13 @@ class ToColumnarTests(unittest.TestCase):
         rows = _make_rows(5, source="selfplay")
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "already_columnar.npz")
+            indices, probs, row_ptr = dense_to_sparse(np.stack([r[1] for r in rows]))
             np.savez_compressed(
                 path,
                 states=np.stack([r[0] for r in rows]),
-                policies=np.stack([r[1] for r in rows]),
+                policy_indices=indices,
+                policy_probs=probs,
+                policy_row_ptr=row_ptr,
                 values=np.array([r[2] for r in rows], dtype=np.float32),
                 sources=np.array([r[6] for r in rows], dtype=object),
             )

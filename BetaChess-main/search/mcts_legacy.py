@@ -785,21 +785,44 @@ def save_as_npz(all_games, cpu, iteration, source="selfplay", output_dir=None, s
     if not rows:
         return ""
     states = []
-    policies = []
+    policy_indices_list = []
+    policy_probs_list = []
+    k_list = []
     values = []
     q_values = []
     moves_left_list = []
     for row in rows:
         states.append(np.asarray(row["state"], dtype=np.float32))
-        policies.append(np.asarray(row["policy"], dtype=np.float32))
+        # The dense visit policy (kept in memory for move selection by
+        # get_policy / select_action_by_temperature) is written to disk as a
+        # CSR sparse triple — only the ~20-50 nonzero entries per row are
+        # stored (18.7 KB dense -> ~200 B sparse per row).
+        policy = np.asarray(row["policy"], dtype=np.float32)
+        idx = np.flatnonzero(policy)
+        policy_indices_list.append(idx)
+        policy_probs_list.append(policy[idx])
+        k_list.append(len(idx))
         values.append(float(row["value"]))
         q_values.append(float(row["q_value"]))
         moves_left_list.append(float(row.get("moves_left", float("nan"))))
+    policy_indices = (
+        np.concatenate(policy_indices_list).astype(np.int64)
+        if policy_indices_list
+        else np.zeros(0, np.int64)
+    )
+    policy_probs = (
+        np.concatenate(policy_probs_list).astype(np.float32)
+        if policy_probs_list
+        else np.zeros(0, np.float32)
+    )
+    policy_row_ptr = np.concatenate([[0], np.cumsum(k_list)]).astype(np.int64)
     path = os.path.join(folder, f"dataset_cpu{cpu}{suffix}.npz")
     np.savez_compressed(
         path,
         states=np.asarray(states, dtype=np.float32),
-        policies=np.asarray(policies, dtype=np.float32),
+        policy_indices=policy_indices,
+        policy_probs=policy_probs,
+        policy_row_ptr=policy_row_ptr,
         values=np.asarray(values, dtype=np.float32),
         q_values=np.asarray(q_values, dtype=np.float32),
         moves_left=np.asarray(moves_left_list, dtype=np.float32),

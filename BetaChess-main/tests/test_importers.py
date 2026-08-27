@@ -89,8 +89,12 @@ class ImporterTests(unittest.TestCase):
         self.assertIsNotNone(cd)
         self.assertEqual(len(cd), expected_rows)
         self.assertEqual(cd.states.shape, (expected_rows, 8, 8, 16))
-        self.assertEqual(cd.policies.shape, (expected_rows, encoding.MOVE_REPRESENTATION_SIZE))
-        np.testing.assert_allclose(cd.policies.sum(axis=1), 1.0, atol=1e-4)
+        # Importer shards write scalar `moves` -> k=1 sparse targets.
+        self.assertEqual(len(cd.policy_indices), expected_rows)
+        self.assertEqual(len(cd.policy_probs), expected_rows)
+        self.assertEqual(len(cd.policy_row_ptr), expected_rows + 1)
+        np.testing.assert_allclose(cd.policy_probs, 1.0)
+        np.testing.assert_array_equal(cd.policy_row_ptr, np.arange(expected_rows + 1))
         self.assertTrue(np.isin(cd.values, (-1.0, 0.0, 1.0)).all())
 
     def test_imported_moves_decode_legal(self):
@@ -106,8 +110,8 @@ class ImporterTests(unittest.TestCase):
             for mv in moves:
                 if idx >= len(cd):
                     break
-                policy = cd.policies[idx]
-                decoded = encoding.decode_action(int(policy.argmax()), board)
+                target = int(cd.policy_indices[idx])
+                decoded = encoding.decode_action(target, board)
                 self.assertIn(decoded, board.legal_moves)
                 idx += 1
                 board.push(mv)

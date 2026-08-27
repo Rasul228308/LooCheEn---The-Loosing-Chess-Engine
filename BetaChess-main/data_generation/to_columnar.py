@@ -48,7 +48,9 @@ def _write_columnar(path, cd):
     np.savez(
         path,
         states=np.ascontiguousarray(cd.states),
-        policies=np.ascontiguousarray(cd.policies),
+        policy_indices=np.ascontiguousarray(cd.policy_indices),
+        policy_probs=np.ascontiguousarray(cd.policy_probs),
+        policy_row_ptr=np.ascontiguousarray(cd.policy_row_ptr),
         values=np.ascontiguousarray(cd.values),
         q_values=np.ascontiguousarray(cd.q_values),
         moves_left=np.ascontiguousarray(cd.moves_left),

@@ -41,6 +41,7 @@ from beta_chess.data_loader import (
     _estimate_columnar_memory,
     _slice_columnar,
     apply_source_fraction_limits_columnar,
+    collate_sparse_batch,
     dedup_columnar,
     describe_columnar,
     load_external_training_rows,
@@ -289,7 +290,9 @@ def train(net, dataset, iteration=0, cfg=None):
             f"(effective {batch_size * accum_steps}) from VRAM calibration"
         )
 
-    # Wrapper to safely create DataLoader with fallback
+    # Wrapper to safely create DataLoader with fallback. BoardData samples
+    # carry a ragged sparse-policy triple, so every loader must use the
+    # vectorized collate_fn (collate_sparse_batch).
     def _safe_create_loader(dataset_obj, shuffle, batch_size, nw, pin_memory):
         persistent = nw > 0
         try:
@@ -301,6 +304,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 pin_memory=pin_memory,
                 prefetch_factor=4 if nw > 0 else None,
                 persistent_workers=persistent,
+                collate_fn=collate_sparse_batch,
             )
             if nw > 0:
                 _ = next(iter(loader))
@@ -317,6 +321,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     shuffle=shuffle,
                     num_workers=0,
                     pin_memory=pin_memory,
+                    collate_fn=collate_sparse_batch,
                 ),
                 0,
             )
@@ -336,6 +341,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     pin_memory=pin_memory,
                     prefetch_factor=4 if nw > 0 else None,
                     persistent_workers=nw > 0,
+                    collate_fn=collate_sparse_batch,
                 )
             except (MemoryError, RuntimeError) as e:
                 print(
@@ -347,6 +353,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     batch_sampler=batch_sampler,
                     num_workers=0,
                     pin_memory=pin_memory,
+                    collate_fn=collate_sparse_batch,
                 )
     else:
         train_loader, _ = _safe_create_loader(train_set, True, batch_size, nw, pin_memory)
@@ -435,7 +442,9 @@ def train(net, dataset, iteration=0, cfg=None):
                     t0 = batch_start
                 (
                     state,
-                    policy,
+                    policy_indices,
+                    policy_probs,
+                    policy_row_ptr,
                     z_value,
                     q_value,
                     policy_weight,
@@ -444,7 +453,9 @@ def train(net, dataset, iteration=0, cfg=None):
                     moves_left,
                 ) = data
                 state = state.to(DEVICE, non_blocking=True).float()
-                policy = policy.to(DEVICE, non_blocking=True).float()
+                policy_indices = policy_indices.to(DEVICE, non_blocking=True)
+                policy_probs = policy_probs.to(DEVICE, non_blocking=True).float()
+                policy_row_ptr = policy_row_ptr.to(DEVICE, non_blocking=True)
                 z_value = z_value.to(DEVICE, non_blocking=True).float()
                 q_value = q_value.to(DEVICE, non_blocking=True).float()
                 value = (1.0 - q_loss_weight) * z_value + q_loss_weight * q_value
@@ -459,7 +470,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     loss, policy_loss, value_loss, moves_left_loss = criterion(
                         value,
                         value_pred,
-                        policy,
+                        (policy_indices, policy_probs, policy_row_ptr),
                         policy_pred,
                         policy_weight,
                         value_weight,
@@ -505,7 +516,14 @@ def train(net, dataset, iteration=0, cfg=None):
                         f"Loss parts: policy={total_train_policy_loss / (i + 1):.6f}, "
                         f"value={total_train_value_loss / (i + 1):.6f}"
                     )
-                    print(f"Policy: target={policy[0].argmax().item()}, pred={policy_pred[0].argmax().item()}")
+                    # Target: the index with the max target mass in row 0
+                    # (sparse triple; k=0 -> -1).
+                    t0_s, t0_e = int(policy_row_ptr[0]), int(policy_row_ptr[1])
+                    if t0_e > t0_s:
+                        target_argmax = int(policy_indices[t0_s : t0_e][policy_probs[t0_s : t0_e].argmax()])
+                    else:
+                        target_argmax = -1
+                    print(f"Policy: target={target_argmax}, pred={policy_pred[0].argmax().item()}")
                     print(f"Value: target={value[0].item()}, pred_q={q_pred:.4f}")
 
             if epoch % 4 == 3 or epoch == t.num_epochs - 1:
@@ -519,7 +537,9 @@ def train(net, dataset, iteration=0, cfg=None):
                     for _i, data in enumerate(val_loader, 0):
                         (
                             state,
-                            policy,
+                            policy_indices,
+                            policy_probs,
+                            policy_row_ptr,
                             z_value,
                             q_value,
                             policy_weight,
@@ -528,7 +548,9 @@ def train(net, dataset, iteration=0, cfg=None):
                             moves_left,
                         ) = data
                         state = state.to(DEVICE, non_blocking=True).float()
-                        policy = policy.to(DEVICE, non_blocking=True).float()
+                        policy_indices = policy_indices.to(DEVICE, non_blocking=True)
+                        policy_probs = policy_probs.to(DEVICE, non_blocking=True).float()
+                        policy_row_ptr = policy_row_ptr.to(DEVICE, non_blocking=True)
                         z_value = z_value.to(DEVICE, non_blocking=True).float()
                         q_value = q_value.to(DEVICE, non_blocking=True).float()
                         value = (1.0 - q_loss_weight) * z_value + q_loss_weight * q_value
@@ -540,7 +562,7 @@ def train(net, dataset, iteration=0, cfg=None):
                         loss, policy_loss, value_loss, moves_left_loss = criterion(
                             value,
                             value_pred,
-                            policy,
+                            (policy_indices, policy_probs, policy_row_ptr),
                             policy_pred,
                             policy_weight,
                             value_weight,
@@ -1165,25 +1187,6 @@ def _check_watchdog(consecutive_violations, cfg=None):
         if consecutive_violations > 0:
             print(f"{msg} -- recovered (violations cleared)")
         return True, 0, msg
-
-
-def _estimate_dataset_memory(rows):
-    """Estimate total memory footprint of a list of training rows."""
-    if not rows:
-        return 0
-    try:
-        import numpy as np
-
-        sample = rows[0]
-        state_bytes = np.asarray(sample[0]).nbytes if sample[0] is not None else 4096
-        policy_bytes = np.asarray(sample[1]).nbytes if sample[1] is not None else 18688
-        per_row_raw = state_bytes + policy_bytes + 256
-        list_overhead = len(rows) * 72
-        np_overhead = len(rows) * 8
-        total = len(rows) * per_row_raw + list_overhead + np_overhead
-        return int(total)
-    except Exception:
-        return len(rows) * 25000
 
 
 def _safe_num_workers(dataset_size_bytes, max_workers=4, safety=0.55, overhead_factor=1.3):

@@ -133,7 +133,7 @@ def _bench_loader(dataset, batch_size, nw, pin_memory=True, max_batches=None, so
     train_set = BoardData.from_columns(dataset)
     prefetch = 4 if nw > 0 else None
     if source_quotas is not None:
-        from beta_chess.data_loader import SourceQuotaBatchSampler
+        from beta_chess.data_loader import SourceQuotaBatchSampler, collate_sparse_batch
 
         batch_sampler = SourceQuotaBatchSampler(train_set, batch_size, source_quotas)
         loader = DataLoader(
@@ -143,9 +143,12 @@ def _bench_loader(dataset, batch_size, nw, pin_memory=True, max_batches=None, so
             pin_memory=pin_memory,
             prefetch_factor=prefetch,
             persistent_workers=nw > 0,
+            collate_fn=collate_sparse_batch,
         )
         batches = len(batch_sampler)
     else:
+        from beta_chess.data_loader import collate_sparse_batch
+
         loader = DataLoader(
             train_set,
             batch_size=batch_size,
@@ -154,6 +157,7 @@ def _bench_loader(dataset, batch_size, nw, pin_memory=True, max_batches=None, so
             pin_memory=pin_memory,
             prefetch_factor=prefetch,
             persistent_workers=nw > 0,
+            collate_fn=collate_sparse_batch,
         )
         batches = max(1, (len(train_set) + batch_size - 1) // batch_size)
     if nw > 0:
@@ -198,6 +202,17 @@ def main():
           f"{cd.states[0].nbytes / 1024:.0f}KB state / sample")
     results["rows"] = len(cd)
     results["dedup_s"] = round(dedup_s, 2)
+    # Sparse policy memory (CSR triple) vs the dense 18.7 KB/row it replaces.
+    policy_bytes = (
+        cd.policy_indices.nbytes + cd.policy_probs.nbytes + cd.policy_row_ptr.nbytes
+    )
+    dense_bytes = len(cd) * 4672 * 4
+    results["policy_sparse_bytes"] = policy_bytes
+    results["policy_dense_bytes"] = dense_bytes
+    print(
+        f"[bench] policy targets: {policy_bytes / 1024 ** 2:.1f}MB sparse "
+        f"vs {dense_bytes / 1024 ** 2:.1f}MB dense ({dense_bytes / max(1, policy_bytes):.0f}x)"
+    )
 
     cd = _slice_shuffle(cd)
     getitem_ms = _bench_getitem(cd)
