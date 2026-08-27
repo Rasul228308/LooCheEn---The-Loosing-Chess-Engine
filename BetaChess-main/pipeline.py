@@ -78,7 +78,11 @@ DEVICE = get_device()
 
 
 def _resolved():
-    """Resolve pipeline runtime values: settings + CLI runtime overrides."""
+    """Resolve pipeline runtime values: settings + CLI runtime overrides.
+
+    In resource_mode=auto the hardware plan (resources.get_plan) provides
+    num_processes; explicit CLI/runtime overrides still win.
+    """
     from config import load_config
 
     cfg = load_config()
@@ -88,10 +92,19 @@ def _resolved():
     num_iterations = rt.num_iterations if rt.num_iterations is not None else g.num_iterations
     skip_mcts_until = g.num_iterations + 1 if rt.skip_mcts else g.skip_mcts_until_iter
     eval_enabled = rt.eval_enabled if rt.eval_enabled is not None else e.enabled
+    num_processes = g.num_processes
+    try:
+        from resources import get_plan
+
+        plan = get_plan(cfg)
+        if plan is not None:
+            num_processes = plan.num_processes
+    except Exception:
+        pass
     return {
         "cfg": cfg,
         "e": e,
-        "num_processes": g.num_processes,
+        "num_processes": num_processes,
         "num_iterations": num_iterations,
         "skip_mcts_until": skip_mcts_until,
         "eval_enabled": eval_enabled,
@@ -128,17 +141,55 @@ def _metrics_cfg():
 
 def _scheduled_reads(iteration):
     """Per-iteration self-play reads: ramps num_reads_start -> num_reads_max
-    across iterations since the run started (_RUN_BASE_ITER)."""
+    across iterations since the run started (_RUN_BASE_ITER). In auto mode the
+    calibration-derived ceiling (plan.reads_max) bounds the ramp so the whole
+    MCTS phase fits the time budget."""
     from config import load_config
 
     m = load_config().mcts
     ramp_iters = max(0, int(iteration) - _RUN_BASE_ITER)
-    return min(int(m.num_reads_max), int(m.num_reads_start) + int(m.num_reads_ramp_per_iter) * ramp_iters)
+    reads = min(int(m.num_reads_max), int(m.num_reads_start) + int(m.num_reads_ramp_per_iter) * ramp_iters)
+    try:
+        from resources import get_plan
+
+        plan = get_plan()
+        if plan is not None and plan.reads_max is not None:
+            reads = min(reads, int(plan.reads_max))
+    except Exception:
+        pass
+    return reads
+
+
+def _auto_game_budget():
+    """Self-play games/worker from the plan (auto mode, calibration-driven)."""
+    try:
+        from resources import get_plan
+
+        plan = get_plan()
+        if plan is not None and plan.num_games_budget is not None:
+            return int(plan.num_games_budget)
+    except Exception:
+        pass
+    return None
+
+
+def _mcts_threads():
+    """torch threads per worker in the main process (informational only —
+    spawned workers set their own threads in MCTS_self_play)."""
+    try:
+        from resources import get_plan
+
+        plan = get_plan()
+        if plan is not None:
+            return max(1, int(plan.threads_per_worker))
+    except Exception:
+        pass
+    return 2
 
 
 def run_MCTS(iteration, override_games=None):
     mp.set_start_method("spawn", force=True)
-    torch.set_num_threads(2)
+    torch.set_num_threads(_mcts_threads())
     try:
         torch.set_num_interop_threads(1)
     except RuntimeError:
@@ -150,7 +201,12 @@ def run_MCTS(iteration, override_games=None):
         mcts_per_worker = max(1, override_games // _num_processes())
         print(f"MCTS game override: {override_games} total -> {mcts_per_worker} per worker")
     else:
-        mcts_per_worker = None
+        budget = _auto_game_budget()
+        if budget is not None:
+            mcts_per_worker = max(1, budget // _num_processes())
+            print(f"[RESOURCE] MCTS game budget: {budget} total -> {mcts_per_worker} per worker (auto plan)")
+        else:
+            mcts_per_worker = None
 
     print("#############################")
     print(f"# MCTS using {DEVICE} #")
@@ -555,6 +611,23 @@ Examples:
     DEVICE = get_device()
 
     ensure_checkpoint(0)
+
+    # Adaptive resource mode: calibrate per-step overhead with the small
+    # model, then build the hardware plan before the iteration loop.
+    try:
+        import resources
+
+        if resources.auto_enabled(cfg) and cfg.general.calibrate_resources:
+            from tools.calibrate import calibrate
+
+            calib = calibrate(cfg=cfg, device=DEVICE)
+            resources.set_calibration(calib)
+        hw = resources.detect_hardware(DEVICE)
+        plan = resources.plan_resources(hw, cfg=cfg, calib=resources.get_calibration())
+        resources.set_plan(plan)
+        resources.print_plan_banner(cfg)
+    except Exception as exc:
+        print(f"[RESOURCE] adaptive planning skipped ({type(exc).__name__}: {exc}); using settings.json values")
 
     checkpoint = load_checkpoint()
     start_iteration = 0

@@ -347,9 +347,17 @@ def _ram_safe_lichess_shards(cfg=None):
     if not _ram_aware:
         return _max_shards
     try:
-        import psutil
+        free_ram_mb = None
+        try:
+            from resources import get_hardware
 
-        free_ram_mb = psutil.virtual_memory().available / (1024 * 1024)
+            free_ram_mb = get_hardware().ram_available_mb or None
+        except Exception:
+            free_ram_mb = None
+        if not free_ram_mb:
+            import psutil
+
+            free_ram_mb = psutil.virtual_memory().available / (1024 * 1024)
         safe_for_lichess_mb = free_ram_mb * 0.5
         max_shards = max(8, min(_max_shards, int(safe_for_lichess_mb)))
         return max_shards

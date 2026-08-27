@@ -108,10 +108,26 @@ def train(net, dataset, iteration=0, cfg=None):
     max_train_auto = (
         rt.max_train_positions_auto if rt.max_train_positions_auto is not None else t.max_train_positions_auto
     )
-    if max_train_auto:
+    plan = None
+    try:
+        from resources import auto_enabled, get_plan
+
+        if auto_enabled(cfg):
+            plan = get_plan(cfg)
+    except Exception:
+        plan = None
+    if rt.max_train_positions is not None:
+        max_train = rt.max_train_positions
+    elif plan is not None:
+        max_train = plan.max_train_positions
+        print(f"[RESOURCE] max_train_positions={max_train} (auto plan)")
+    elif max_train_auto:
         max_train = detect_optimal_dataset_sizes()[0]
     else:
-        max_train = rt.max_train_positions if rt.max_train_positions is not None else t.max_train_positions
+        max_train = t.max_train_positions
+    if plan is not None:
+        cfg.data.max_external_positions = plan.max_external_positions
+        cfg.data.max_replay_positions = plan.max_replay_positions
 
     rows = _cap_rows(_coerce_dataset_rows(dataset), max_train)
     _t0 = time.time()
@@ -170,7 +186,10 @@ def train(net, dataset, iteration=0, cfg=None):
 
     net.to(DEVICE)
     net.train()
-    torch.set_num_threads(min(8, os.cpu_count() or 4))
+    if plan is not None:
+        torch.set_num_threads(plan.training_threads)
+    else:
+        torch.set_num_threads(min(8, os.cpu_count() or 4))
 
     criterion = ChessLoss().to(DEVICE)
     optimizer = optim.AdamW(
@@ -212,10 +231,25 @@ def train(net, dataset, iteration=0, cfg=None):
         nw = force_num_workers
         print(f"[DataLoader] Forced num_workers={nw} (CLI override)")
     else:
-        nw = _safe_num_workers(est_bytes, max_workers=min(4, os.cpu_count() or 2))
+        max_nw = plan.dataloader_max_workers if plan is not None else min(4, os.cpu_count() or 2)
+        nw = _safe_num_workers(est_bytes, max_workers=max_nw, safety=0.6, overhead_factor=0.35)
+        if plan is not None:
+            print(f"[RESOURCE] DataLoader num_workers={nw} (auto plan, max {max_nw})")
 
     if nw == 0:
         print("[DataLoader] Using num_workers=0 (main process only) — slower but safe")
+
+    # Training batch size / gradient accumulation: plan (auto mode) may scale
+    # them from VRAM; the effective batch (physical * accum) grows with it.
+    batch_size = t.batch_size
+    accum_steps = t.gradient_accumulation_steps
+    if plan is not None and plan.train_batch_size is not None:
+        batch_size = plan.train_batch_size
+        accum_steps = plan.gradient_accumulation_steps or 1
+        print(
+            f"[RESOURCE] train batch={batch_size} x accum={accum_steps} "
+            f"(effective {batch_size * accum_steps}) from VRAM calibration"
+        )
 
     # Wrapper to safely create DataLoader with fallback
     def _safe_create_loader(dataset_obj, shuffle, batch_size, nw, pin_memory):
@@ -253,9 +287,9 @@ def train(net, dataset, iteration=0, cfg=None):
         train_sources = set(train_set.sources)
         quota_sources_available = train_sources & set(batch_quotas.keys())
         if not quota_sources_available:
-            train_loader, _ = _safe_create_loader(train_set, True, t.batch_size, nw, pin_memory)
+            train_loader, _ = _safe_create_loader(train_set, True, batch_size, nw, pin_memory)
         else:
-            batch_sampler = SourceQuotaBatchSampler(train_set, t.batch_size, batch_quotas)
+            batch_sampler = SourceQuotaBatchSampler(train_set, batch_size, batch_quotas)
             try:
                 train_loader = DataLoader(
                     train_set,
@@ -277,9 +311,9 @@ def train(net, dataset, iteration=0, cfg=None):
                     pin_memory=pin_memory,
                 )
     else:
-        train_loader, _ = _safe_create_loader(train_set, True, t.batch_size, nw, pin_memory)
+        train_loader, _ = _safe_create_loader(train_set, True, batch_size, nw, pin_memory)
 
-    val_loader, _ = _safe_create_loader(val_set, False, t.batch_size, nw, pin_memory)
+    val_loader, _ = _safe_create_loader(val_set, False, batch_size, nw, pin_memory)
 
     _log_memory_light("Post-DataLoader creation")
 
@@ -388,7 +422,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     t2 = time.perf_counter()
 
                 scaler.scale(loss).backward()
-                if (i + 1) % t.gradient_accumulation_steps == 0:
+                if (i + 1) % accum_steps == 0:
                     scaler.unscale_(optimizer)
                     torch.nn.utils.clip_grad_norm_(net.parameters(), t.grad_clip_norm)
                     scaler.step(optimizer)
@@ -409,7 +443,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     q_pred = wdl_to_q(value_pred[0]).item()
                     print(
                         f"Process ID: {os.getpid()} [Epoch: {epoch + 1}, "
-                        f"{(i + 1) * t.batch_size}/{len(train_set)} points] "
+                        f"{(i + 1) * batch_size}/{len(train_set)} points] "
                         f"average loss per batch: {total_train_loss / (i + 1):.6f}"
                     )
                     print(
@@ -610,7 +644,7 @@ def train(net, dataset, iteration=0, cfg=None):
             fig.suptitle(
                 f"Iteration {iteration} — Training Curves\n"
                 f"Model: {t.num_residual_blocks} blocks × {t.conv_channels} ch | "
-                f"Device: {DEVICE} | Batch: {t.batch_size}×{t.gradient_accumulation_steps}",
+                f"Device: {DEVICE} | Batch: {batch_size}×{accum_steps}",
                 fontsize=12,
                 fontweight="bold",
             )
@@ -1095,8 +1129,12 @@ def _estimate_dataset_memory(rows):
         return len(rows) * 25000
 
 
-def _safe_num_workers(dataset_size_bytes, max_workers=4):
-    """Determine safe num_workers for DataLoader based on available RAM."""
+def _safe_num_workers(dataset_size_bytes, max_workers=4, safety=0.55, overhead_factor=1.3):
+    """Determine safe num_workers for DataLoader based on available RAM.
+
+    Each spawn worker duplicates the dataset (Windows spawn semantics), so
+    workers are only allowed while ``dataset + n * overhead < safety * avail``.
+    """
     try:
         import psutil
 
@@ -1105,10 +1143,10 @@ def _safe_num_workers(dataset_size_bytes, max_workers=4):
         print("[DataLoader] psutil not available; defaulting to num_workers=0")
         return 0
 
-    overhead_per_worker = int(dataset_size_bytes * 1.3)
+    overhead_per_worker = int(dataset_size_bytes * overhead_factor)
     for nw in range(max_workers, -1, -1):
         total_est = dataset_size_bytes + nw * overhead_per_worker
-        if total_est < 0.55 * avail:
+        if total_est < safety * avail:
             if nw == 0:
                 print(
                     f"[DataLoader] Low memory: dataset={dataset_size_bytes / 1024**2:.0f}MB, "

@@ -205,13 +205,26 @@ def _short(path):
     return os.path.splitext(os.path.basename(path))[0]
 
 
+def _default_workers():
+    """Workers default: hardware plan in auto mode, else 4."""
+    try:
+        from resources import get_plan
+
+        plan = get_plan()
+        if plan is not None:
+            return max(1, plan.num_processes)
+    except Exception:
+        pass
+    return 4
+
+
 def main():
     parser = argparse.ArgumentParser(description="Arena benchmarks between checkpoints and baselines.")
     parser.add_argument("--ckpts", nargs="+", required=True)
     parser.add_argument("--games", type=int, default=DEFAULT_GAMES)
     parser.add_argument("--reads", type=int, default=DEFAULT_READS)
     parser.add_argument("--max-fullmoves", type=int, default=DEFAULT_MAX_FULLMOVES)
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--workers", type=int, default=_default_workers())
     parser.add_argument("--only-vs-baseline", action="store_true")
     parser.add_argument("--out", default="benchmark_results.jsonl")
     parser.add_argument("--profile-mcts", action="store_true", help="Profile MCTS phases instead of arena")

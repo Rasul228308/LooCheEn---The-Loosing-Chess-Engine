@@ -26,15 +26,36 @@ def _mcts_params(cfg=None):
 
     cfg=None -> read module globals (backward compat for existing callers).
     cfg given -> read cfg.mcts (+ cfg.runtime.profile_resources override).
+
+    In resource_mode=auto the hardware plan (resources.get_plan) overrides
+    inference_batch_size / tt_capacity / threads_per_worker; spawned workers
+    recompute the deterministic plan on demand (no state to inherit).
     """
     if cfg is None:
         from config import load_config
 
         cfg = load_config()
     m = cfg.mcts
+    g = cfg.general
     profile = cfg.runtime.profile_resources
     if profile is None:
         profile = cfg.general.profile_resources
+    plan = None
+    try:
+        from resources import auto_enabled, get_plan
+
+        if auto_enabled(cfg):
+            plan = get_plan(cfg)
+    except Exception:
+        plan = None
+    if plan is not None:
+        batch_size = plan.inference_batch_size
+        tt_capacity = plan.tt_capacity
+        threads_per_worker = plan.threads_per_worker
+    else:
+        batch_size = m.inference_batch_size
+        tt_capacity = m.tt_capacity or 100_000
+        threads_per_worker = g.threads_per_worker or 2
     return {
         "c_puct": m.c_puct,
         "fpu_reduction": m.fpu_reduction,
@@ -42,8 +63,10 @@ def _mcts_params(cfg=None):
         "dirichlet_alpha": m.dirichlet_alpha,
         "dirichlet_epsilon": m.dirichlet_epsilon,
         "dirichlet_alpha_decay": m.dirichlet_alpha_decay,
-        "inference_batch_size": m.inference_batch_size,
+        "inference_batch_size": batch_size,
         "enable_batching": m.enable_inference_batching,
+        "tt_capacity": tt_capacity,
+        "threads_per_worker": threads_per_worker,
         "add_root_noise": m.add_root_noise,
         "search_mode": m.mode,
         "subtree_reuse": m.probability_of_subtree_reuse,

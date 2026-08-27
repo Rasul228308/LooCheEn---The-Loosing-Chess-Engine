@@ -13,6 +13,7 @@ import os
 
 import chess
 import chess.variant
+import torch
 
 import encoding
 from data_generation import book_starts
@@ -102,6 +103,8 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
     legacy backend; the game orchestration, temperature sampling, and NPZ
     saving are shared and backend-agnostic."""
     params = _mcts_params(cfg)
+    torch_threads = int(params.get("threads_per_worker", 2))
+    torch.set_num_threads(max(1, torch_threads))
 
     white_wins = 0
     black_wins = 0

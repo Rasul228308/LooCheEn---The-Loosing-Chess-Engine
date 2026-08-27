@@ -1,5 +1,8 @@
 {
   "general": {
+    "_comment_resource": "resource_mode: 'auto' (default) — hardware-driven plan (workers, threads, batch size, TT size, RAM caps) computed from the local machine and overrides the values below; 'manual' restores settings.json-only behavior. CLI overrides always win.",
+    "resource_mode": "auto",
+    "calibrate_resources": true,
     "num_processes": 4,
     "num_iterations": 60,
     "device": "auto",
@@ -20,6 +23,10 @@
     "probability_of_subtree_reuse": 0.25,
     "inference_batch_size": 128,
     "enable_inference_batching": true,
+    "_comment_tt": "tt_capacity: Rust transposition-table entries per worker. null = auto-sized from RAM (resource_mode=auto).",
+    "tt_capacity": null,
+    "_comment_time_budget": "time_budget_minutes: calibration-derived self-play budget — drives the reads ramp ceiling and game count when resource_mode=auto",
+    "time_budget_minutes": 20,
     "c_puct": 1.5,
     "fpu_reduction": 0.2,
     "dirichlet_alpha": 0.3,

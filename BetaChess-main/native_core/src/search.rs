@@ -32,6 +32,8 @@ pub struct SearchParams {
     pub dirichlet_epsilon: f32,
     pub inference_batch_size: usize,
     pub enable_batching: bool,
+    #[allow(dead_code)]
+    pub tt_capacity: usize,
     pub add_root_noise: bool,
     #[allow(dead_code)]
     pub search_mode: String,
@@ -85,6 +87,7 @@ impl SearchParams {
             dirichlet_epsilon: get("dirichlet_epsilon", 0.25)?,
             inference_batch_size: get_usize("inference_batch_size", 64)?,
             enable_batching: get_bool("enable_batching", true)?,
+            tt_capacity: get_usize("tt_capacity", 100_000)?,
             add_root_noise: get_bool("add_root_noise", true)?,
             search_mode: get_str("search_mode", "selfplay")?,
             subtree_reuse: get("subtree_reuse", 0.25)?,
@@ -239,7 +242,7 @@ impl Search {
             root_visits: 0.0,
             root_total: 0.0,
             rng: Rng::new(seed),
-            tt: TranspositionTable::new(100_000),
+            tt: TranspositionTable::new(params.tt_capacity),
             infer,
             params,
             t_select_leaf: 0.0,

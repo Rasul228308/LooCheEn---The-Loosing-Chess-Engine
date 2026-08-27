@@ -33,6 +33,9 @@ class GeneralSettings:
     device: str = "auto"
     profile_resources: bool = False
     skip_mcts_until_iter: int = 1
+    resource_mode: str = "auto"
+    calibrate_resources: bool = True
+    threads_per_worker: int | None = None
 
 
 @dataclass
@@ -48,6 +51,8 @@ class MCTSSettings:
     probability_of_subtree_reuse: float = 0.25
     inference_batch_size: int = 64
     enable_inference_batching: bool = True
+    tt_capacity: int | None = None
+    time_budget_minutes: float = 20.0
     c_puct: float = 1.5
     fpu_reduction: float = 0.2
     dirichlet_alpha: float = 0.3
