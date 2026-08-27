@@ -5,6 +5,7 @@ import json
 import os
 import random
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 
 import numpy as np
 import torch
@@ -42,6 +43,92 @@ def _source_weights(source, cfg=None):
     }
     pw, vw, mw = sw.get(source, sw["unknown"])
     return pw, vw, mw
+
+
+# ---------------------------------------------------------------------------
+# Columnar training-data representation (Phase: columnar end-to-end)
+#
+# The on-disk NPZ shards are already columnar (states / policies|moves /
+# values / sources / weights as typed (N, ...) arrays). The legacy loader
+# (_rows_from_npz) took those arrays apart into ~8 per-row Python objects
+# (np.asarray, .astype, float() boxings, str()) — ~400k rows x 8 allocations
+# of build + teardown churn, measured at ~1100 s/iteration in the perf pass.
+# The columnar path below keeps the data as typed contiguous arrays for the
+# whole pipeline (load -> dedup -> fraction limits -> BoardData tensors).
+# The per-row path survives only as the legacy fallback for old .pkl /
+# "rows"-key .npz shards, bridged by rows_to_columnar.
+# ---------------------------------------------------------------------------
+
+# Source labels -> integer codes. Codes (int8) replace str()-per-row tags on
+# the hot path while staying small enough for np.bincount / boolean masks.
+SOURCE_CODES = {
+    "selfplay": 0,
+    "lichess": 1,
+    "book": 2,
+    "solved": 3,
+    "legacy": 4,
+    "opening_book": 5,
+    "human": 6,
+    "unknown": 7,
+}
+SOURCE_CODE_TO_LABEL = {code: label for label, code in SOURCE_CODES.items()}
+
+
+def _normalize_source(label):
+    """Canonicalize any source tag to one of SOURCE_CODES.
+
+    Handles bytes (older latin1 pickles), case, and the "self_play" replay-
+    loader fallback tag. Pre-fix, "self_play" rows fell through
+    _source_weights' label dict to the *unknown* weights — a silent
+    weighting bug the columnar path fixes by canonicalizing to "selfplay".
+    """
+    if isinstance(label, bytes):
+        label = label.decode("latin1")
+    label = str(label or "unknown").strip().lower().replace("-", "_")
+    if label == "self_play":
+        label = "selfplay"
+    return SOURCE_CODES.get(label, SOURCE_CODES["unknown"])
+
+
+@dataclass
+class ColumnarData:
+    """One shard's training data as typed columnar arrays (no per-row objects).
+
+    Field layout mirrors the row contract [state, policy, value, q_value,
+    policy_weight, value_weight, source, moves_left] so the columnar path is
+    drop-in equivalent to the legacy row path everywhere a row list was used.
+    """
+
+    states: np.ndarray  # (N, 8, 8, 16) float32, HWC like the row path
+    policies: np.ndarray  # (N, 4672) float32
+    values: np.ndarray  # (N,) float32
+    q_values: np.ndarray  # (N,) float32
+    policy_weights: np.ndarray  # (N,) float32
+    value_weights: np.ndarray  # (N,) float32
+    sources: np.ndarray  # (N,) int8 codes (see SOURCE_CODES)
+    moves_left: np.ndarray  # (N,) float32 (NaN where unknown)
+
+    def __len__(self):
+        return len(self.states)
+
+    def __bool__(self):
+        # Truthiness = "has rows", so `if cd:` works like `if rows:` did.
+        return len(self.states) > 0
+
+
+def _one_hot_policies(move_indices):
+    """Vectorized one-hot for (N,) scalar move indices -> (N, 4672) float32.
+
+    Replaces the per-row _one_hot_policy loop (N x np.zeros + setitem).
+    Same output as the legacy path, one allocation, ~1-2 s at 235k rows.
+    """
+    move_indices = np.asarray(move_indices, dtype=np.int64)
+    bad = (move_indices < 0) | (move_indices >= MOVE_REPRESENTATION_SIZE)
+    if np.any(bad):
+        raise ValueError(f"move indices outside policy range: {move_indices[bad][:5]}")
+    policies = np.zeros((len(move_indices), MOVE_REPRESENTATION_SIZE), dtype=np.float32)
+    policies[np.arange(len(move_indices)), move_indices] = 1.0
+    return policies
 
 
 def _one_hot_policy(move_index):
@@ -205,6 +292,28 @@ def describe_rows(rows, label):
         )
 
 
+def describe_columnar(cd, label):
+    """describe_rows twin over ColumnarData (np.bincount, no per-row loop).
+
+    Counts and weight sums are computed per source code with masks — the
+    legacy version walked every row and str()-tagged it per call.
+    """
+    if cd is None or len(cd) == 0:
+        print(f"{label}: no compatible rows")
+        return
+
+    print(f"{label}: {len(cd)} compatible rows")
+    codes, counts = np.unique(cd.sources, return_counts=True)
+    for code, count in zip(codes, counts, strict=True):
+        src = SOURCE_CODE_TO_LABEL.get(int(code), "unknown")
+        mask = cd.sources == code
+        print(
+            f"  {src}: count={int(count)}, "
+            f"policy_weight_sum={float(cd.policy_weights[mask].sum()):.2f}, "
+            f"value_weight_sum={float(cd.value_weights[mask].sum()):.2f}"
+        )
+
+
 def _iter_shard_files(folder):
     if not folder or not os.path.isdir(folder):
         return []
@@ -286,6 +395,120 @@ def _rows_from_npz(path, fallback_source):
             )
 
     return rows
+
+
+def _rows_from_npz_columnar(path, fallback_source):
+    """Load a columnar NPZ shard straight into ColumnarData (no per-row objects).
+
+    This is the fix for the measured ~1100 s/iteration "per-row Python object
+    tax": _rows_from_npz rebuilt ~8 Python objects per row (np.asarray /
+    .astype copies, float() boxings, str()) and then train() tore them down
+    again under memory pressure. Here the typed arrays come straight out of
+    the file. Returns None when the shard is not in the columnar schema so
+    callers can fall back to the legacy row path.
+
+    Handles the three policy variants written across the repo:
+      policies     (N, 4672) full policies          — self-play shards
+      moves        (N,) scalar move indices         — importer human schema
+      move_indices (N,) scalar indices              — legacy solved shards
+    """
+    with np.load(path, allow_pickle=True, encoding="latin1") as shard:
+        if "rows" in shard or "states" not in shard:
+            return None
+
+        states = shard["states"]
+        n = len(states)
+        if n == 0:
+            return None
+
+        if "policies" in shard:
+            policies = np.asarray(shard["policies"], dtype=np.float32)
+        elif "moves" in shard:
+            policies = _one_hot_policies(shard["moves"])
+        elif "move_indices" in shard:
+            policies = _one_hot_policies(shard["move_indices"])
+        else:
+            return None
+
+        values = (
+            np.asarray(shard["values"], dtype=np.float32)
+            if "values" in shard
+            else np.zeros(n, dtype=np.float32)
+        )
+        q_values = (
+            np.asarray(shard["q_values"], dtype=np.float32) if "q_values" in shard else values.copy()
+        )
+        moves_left = (
+            np.asarray(shard["moves_left"], dtype=np.float32)
+            if "moves_left" in shard
+            else np.full(n, np.nan, dtype=np.float32)
+        )
+        # Weight defaults mirror the legacy loader: fallback-source config.
+        spw, svw, _ = _source_weights(fallback_source)
+        policy_weights = (
+            np.asarray(shard["policy_weights"], dtype=np.float32)
+            if "policy_weights" in shard
+            else np.full(n, spw, dtype=np.float32)
+        )
+        value_weights = (
+            np.asarray(shard["value_weights"], dtype=np.float32)
+            if "value_weights" in shard
+            else np.full(n, svw, dtype=np.float32)
+        )
+        # Sources: object column of labels (or a scalar fallback) -> int8
+        # codes. The per-item normalize loop is O(N) cheap string work
+        # (~0.1 s at 235k) — NOT the allocation-heavy tax the columnar path
+        # removes (those were 8 numpy objects per row, reallocated twice).
+        if "sources" in shard:
+            raw_sources = shard["sources"]
+            if raw_sources.ndim == 0:
+                sources = np.full(n, _normalize_source(raw_sources.item()), dtype=np.int8)
+            else:
+                sources = np.array([_normalize_source(s) for s in raw_sources], dtype=np.int8)
+        else:
+            sources = np.full(n, _normalize_source(fallback_source), dtype=np.int8)
+
+        return ColumnarData(
+            states=np.asarray(states, dtype=np.float32),
+            policies=policies,
+            values=values,
+            q_values=q_values,
+            policy_weights=policy_weights,
+            value_weights=value_weights,
+            sources=sources,
+            moves_left=moves_left,
+        )
+
+
+def rows_to_columnar(rows):
+    """Stack the legacy per-row representation into ColumnarData.
+
+    Bridge for legacy .pkl / "rows"-key .npz shards and for any caller that
+    still builds rows. One-time cost; once every shard is columnar this path
+    only sees genuinely legacy data (see data_generation/to_columnar.py).
+    """
+    if not rows:
+        return None
+    states = np.stack([np.asarray(r[0], dtype=np.float32) for r in rows])
+    policies = np.stack([np.asarray(r[1], dtype=np.float32) for r in rows])
+    values = np.asarray([float(r[2]) for r in rows], dtype=np.float32)
+    q_values = np.asarray([float(r[3]) for r in rows], dtype=np.float32)
+    policy_weights = np.asarray([float(r[4]) for r in rows], dtype=np.float32)
+    value_weights = np.asarray([float(r[5]) for r in rows], dtype=np.float32)
+    sources = np.asarray([_normalize_source(r[6]) for r in rows], dtype=np.int8)
+    moves_left = np.asarray(
+        [float(r[7]) if len(r) > 7 else float("nan") for r in rows], dtype=np.float32
+    )
+    return ColumnarData(
+        states=states,
+        policies=policies,
+        values=values,
+        q_values=q_values,
+        policy_weights=policy_weights,
+        value_weights=value_weights,
+        sources=sources,
+        moves_left=moves_left,
+    )
 
 
 def _load_training_shard(path, fallback_source):
@@ -487,10 +710,106 @@ def apply_source_fraction_limits(rows, fraction_limits=None):
     return kept
 
 
+def apply_source_fraction_limits_columnar(cd, fraction_limits=None):
+    """Vectorized source-fraction limiting (int codes + boolean masks).
+
+    The legacy apply_source_fraction_limits rescans the (shrinking) kept
+    rows per source with str(row[6]) comparisons — O(sources x N) Python
+    work. Here each source is one code mask on the kept set, and dropping is
+    a single np.random.choice of indices. Drop amounts match the legacy
+    semantics exactly (progressive per-source filtering); only the RNG
+    differs (numpy vs the random module), so the *sets* differ but the
+    per-source counts and total are identical.
+    """
+    if cd is None or len(cd) == 0:
+        return cd
+
+    if fraction_limits is None:
+        d = _get_data_defaults()
+        fraction_limits = {
+            "lichess": d.max_lichess_fraction,
+            "book": d.max_book_fraction,
+            "solved": d.max_solved_fraction,
+            "legacy": d.max_legacy_fraction,
+            "opening_book": d.max_opening_book_fraction,
+        }
+
+    keep = np.ones(len(cd), dtype=bool)
+    for source, limit in fraction_limits.items():
+        code = SOURCE_CODES.get(source)
+        if code is None or limit >= 1.0:
+            continue
+        kept_pos = np.flatnonzero(keep)
+        mask = cd.sources[kept_pos] == code
+        count = int(mask.sum())
+        if count == 0:
+            continue
+        if limit <= 0.0:
+            keep[kept_pos[mask]] = False
+            continue
+        max_source_rows = int(limit * len(cd))
+        if count > max_source_rows:
+            drop_rel = np.random.choice(np.flatnonzero(mask), count - max_source_rows, replace=False)
+            keep[kept_pos[drop_rel]] = False
+
+    if keep.all():
+        return cd
+    return _slice_columnar(cd, np.flatnonzero(keep))
+
+
 def _cap_rows(rows, limit):
     if limit <= 0 or len(rows) <= limit:
         return rows
     return random.sample(rows, limit)
+
+
+def _slice_columnar(cd, idx):
+    """Index a ColumnarData by an integer array.
+
+    Shared by cap / dedup / fraction-limiting. Fancy indexing copies the
+    selected rows into fresh contiguous arrays — the same semantics as
+    slicing the legacy row list.
+    """
+    return ColumnarData(
+        states=cd.states[idx],
+        policies=cd.policies[idx],
+        values=cd.values[idx],
+        q_values=cd.q_values[idx],
+        policy_weights=cd.policy_weights[idx],
+        value_weights=cd.value_weights[idx],
+        sources=cd.sources[idx],
+        moves_left=cd.moves_left[idx],
+    )
+
+
+def _cap_columnar(cd, limit):
+    """Cap a ColumnarData by random row selection (index slice, no row objects).
+
+    Legacy _cap_rows does random.sample over the row list; the columnar twin
+    samples positions and slices the arrays.
+    """
+    if limit <= 0 or len(cd) <= limit:
+        return cd
+    idx = np.sort(random.sample(range(len(cd)), limit))
+    return _slice_columnar(cd, idx)
+
+
+def dedup_columnar(cd):
+    """Deduplicate by exact state bytes, order-preserving, vectorized.
+
+    Legacy dedup hashed np.asarray(row[0]).tobytes() per row (~26 s at 165k
+    rows). Viewing the stacked states as uint8 rows lets np.unique hash the
+    whole block in one call; sorting the first-occurrence indices restores
+    the legacy set()-like order. Transient copy is ~1-4 GB at 235k rows.
+    """
+    if cd is None or len(cd) < 2:
+        return cd
+    view = np.ascontiguousarray(cd.states).view(np.uint8).reshape(len(cd), -1)
+    _, first_idx = np.unique(view, axis=0, return_index=True)
+    first_idx.sort()
+    if len(first_idx) == len(cd):
+        return cd
+    return _slice_columnar(cd, first_idx)
 
 
 def load_some_previous_games(iteration):
@@ -541,10 +860,17 @@ def load_some_previous_games(iteration):
 
 
 class BoardData:
-    """PyTorch Dataset wrapping a numpy object array of training positions.
+    """PyTorch Dataset wrapping training positions as contiguous tensors.
 
-    The object array is converted once, vectorized, into contiguous float32
-    tensors in __init__; __getitem__ is pure tensor indexing. (Per-sample
+    Two construction paths:
+      - ``BoardData(dataset)``: legacy — numpy *object* array of per-row
+        lists, stacked once in __init__ (kept for tests + legacy callers).
+      - ``BoardData.from_columns(cd)``: columnar — receives a ColumnarData of
+        already-stacked typed arrays and skips the intermediate object
+        representation entirely (the fix for the ~1100 s/iter per-row object
+        tax measured in the perf pass).
+
+    __getitem__ is pure tensor indexing in both cases. (Per-sample
     conversion in __getitem__ measured 0.006 ms/sample pre-vectorization —
     the loader cost was dominated by numpy->torch collation, ~37 ms/batch at
     256 on the dev box.)
@@ -566,6 +892,33 @@ class BoardData:
         # Free the object-array wrappers (raw numpy arrays are kept alive by
         # the tensors above, so this releases only row objects).
         del dataset
+
+    @classmethod
+    def from_columns(cls, cd, augment_symmetry=False):
+        """Build BoardData from a ColumnarData without per-row objects.
+
+        The legacy __init__ takes a numpy object array and stacks it; this
+        path receives already-stacked typed arrays (straight from the NPZ
+        shards via _rows_from_npz_columnar) and only does the HWC -> CHW
+        transpose. `cls.__new__` skips the object-array init so no per-row
+        Python object is ever materialized.
+        """
+        # (N, 8, 8, 16) HWC -> (N, 16, 8, 8) CHW, contiguous, zero-copy into
+        # torch when the arrays are already f32-contiguous (npz default).
+        self = cls.__new__(cls)
+        self.X = torch.from_numpy(np.ascontiguousarray(cd.states.transpose(0, 3, 1, 2))).float()
+        self.y_p = torch.from_numpy(np.ascontiguousarray(cd.policies)).float()
+        self.y_v = torch.from_numpy(np.ascontiguousarray(cd.values)).float()
+        self.y_q = torch.from_numpy(np.ascontiguousarray(cd.q_values)).float()
+        self.policy_weights = torch.from_numpy(np.ascontiguousarray(cd.policy_weights)).float()
+        self.value_weights = torch.from_numpy(np.ascontiguousarray(cd.value_weights)).float()
+        # Source labels as a plain list (built once, ~30 ms at 235k): the
+        # sampler and tests key off strings; codes stay the canonical int8
+        # form on the data path.
+        self.sources = [SOURCE_CODE_TO_LABEL.get(int(c), "unknown") for c in cd.sources.tolist()]
+        self.moves_left = torch.from_numpy(np.ascontiguousarray(cd.moves_left)).float()
+        self.augment_symmetry = augment_symmetry
+        return self
 
     def __len__(self):
         return len(self.X)
