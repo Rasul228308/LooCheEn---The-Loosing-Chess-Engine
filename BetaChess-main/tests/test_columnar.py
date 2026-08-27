@@ -97,16 +97,16 @@ class ColumnarLoadTests(unittest.TestCase):
                 value_weights=np.array([r[5] for r in rows], dtype=np.float32),
             )
             cd = _rows_from_npz_columnar(path, "selfplay")
-            legacy = _load_training_shard(path, "selfplay")
+            loaded = _load_training_shard(path, "selfplay")  # same columnar path
 
         self.assertIsNotNone(cd)
         self.assertEqual(len(cd), 32)
-        # Bit-identical arrays vs the legacy per-row path.
-        np.testing.assert_array_equal(cd.states, np.stack([r[0] for r in legacy]))
-        np.testing.assert_array_equal(cd.policies, np.stack([r[1] for r in legacy]))
-        np.testing.assert_array_equal(cd.values, np.array([r[2] for r in legacy]))
-        np.testing.assert_array_equal(cd.q_values, np.array([r[3] for r in legacy]))
-        np.testing.assert_array_equal(cd.moves_left, np.array([r[7] for r in legacy]))
+        # Bit-identical arrays through both entry points.
+        np.testing.assert_array_equal(cd.states, loaded.states)
+        np.testing.assert_array_equal(cd.policies, loaded.policies)
+        np.testing.assert_array_equal(cd.values, loaded.values)
+        np.testing.assert_array_equal(cd.q_values, loaded.q_values)
+        np.testing.assert_array_equal(cd.moves_left, loaded.moves_left)
         # Source codes decode back to the file labels.
         self.assertEqual([SOURCE_CODE_TO_LABEL[int(c)] for c in cd.sources], ["selfplay"] * 32)
 
@@ -300,6 +300,83 @@ class SourceCodeTests(unittest.TestCase):
         self.assertEqual(int(p[1].argmax()), 7)
         with self.assertRaises(ValueError):
             _one_hot_policies(np.array([encoding.MOVE_REPRESENTATION_SIZE]))
+
+    def test_loader_contract_row_recoercion_is_lossless(self):
+        # Regression guard: re-coercing an 8-field loader-contract row used to
+        # silently reset source -> selfplay, q_value -> value and moves_left
+        # -> NaN (the old short-row branch only read the source from 3/4).
+        from beta_chess.data_loader import _coerce_dataset_rows
+
+        rows = _make_rows(3, source="lichess")
+        for i, r in enumerate(rows):
+            r[3] = 0.7 + i * 0.1  # distinct q_value
+            r[7] = 0.5 - i * 0.1  # distinct moves_left
+        recoerced = _coerce_dataset_rows(rows)
+        self.assertEqual(len(recoerced), 3)
+        for orig, out in zip(rows, recoerced, strict=True):
+            self.assertEqual(out[6], orig[6], "source must survive re-coercion")
+            self.assertAlmostEqual(float(out[3]), float(orig[3]), "q_value must survive")
+            self.assertAlmostEqual(float(out[7]), float(orig[7]), "moves_left must survive")
+            self.assertAlmostEqual(float(out[4]), float(orig[4]), "policy weight must survive")
+            self.assertAlmostEqual(float(out[5]), float(orig[5]), "value weight must survive")
+
+
+class ToColumnarTests(unittest.TestCase):
+    def _write_legacy_rows_npz(self, path, rows):
+        np.savez(path, rows=np.array(rows, dtype=object))
+
+    def test_converter_roundtrip_bit_identical(self):
+        from data_generation.to_columnar import _out_path_for, convert_dir
+
+        rows = _make_rows(20, source="lichess")
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy = os.path.join(tmp, "legacy_rows.npz")
+            self._write_legacy_rows_npz(legacy, rows)
+            # Source is rows-key -> converted to .columnar.npz, original kept.
+            self.assertEqual(_out_path_for(legacy), os.path.join(tmp, "legacy_rows.columnar.npz"))
+            convert_dir(tmp)
+            converted = os.path.join(tmp, "legacy_rows.columnar.npz")
+            self.assertTrue(os.path.exists(converted))
+            self.assertTrue(os.path.exists(legacy), "originals kept without --delete-originals")
+
+            # The converted shard loads columnar and is bit-identical to the
+            # legacy bridge over the same source.
+            cd = _load_training_shard(converted, "lichess")
+            legacy_cd = _load_training_shard(legacy, "lichess")
+            self.assertIsNotNone(cd)
+            np.testing.assert_array_equal(cd.states, legacy_cd.states)
+            np.testing.assert_array_equal(cd.policies, legacy_cd.policies)
+            np.testing.assert_array_equal(cd.values, legacy_cd.values)
+            self.assertEqual([SOURCE_CODE_TO_LABEL[int(c)] for c in cd.sources], ["lichess"] * 20)
+
+    def test_converter_dry_run_writes_nothing(self):
+        from data_generation.to_columnar import convert_dir
+
+        rows = _make_rows(5, source="book")
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy = os.path.join(tmp, "rows.pkl")
+            with open(legacy, "wb") as f:
+                import pickle
+
+                pickle.dump(rows, f)
+            planned = convert_dir(tmp, dry_run=True)
+            self.assertEqual(len(planned), 1)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "rows.npz")))
+
+    def test_converter_skips_columnar_shards(self):
+        from data_generation.to_columnar import convert_dir
+
+        rows = _make_rows(5, source="selfplay")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "already_columnar.npz")
+            np.savez_compressed(
+                path,
+                states=np.stack([r[0] for r in rows]),
+                policies=np.stack([r[1] for r in rows]),
+                values=np.array([r[2] for r in rows], dtype=np.float32),
+                sources=np.array([r[6] for r in rows], dtype=object),
+            )
+            self.assertEqual(convert_dir(tmp), [])
 
 
 if __name__ == "__main__":

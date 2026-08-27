@@ -320,28 +320,33 @@ class TrainingDataTests(unittest.TestCase):
                 policy_weights=np.asarray([0.15], dtype=np.float32),
                 value_weights=np.asarray([0.0], dtype=np.float32),
             )
-            rows = beta_chess._load_training_shard(shard_path, "lichess")
+            cd = beta_chess._load_training_shard(shard_path, "lichess")
 
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0][6], "lichess")
-        self.assertAlmostEqual(rows[0][4], 0.15)
-        self.assertAlmostEqual(rows[0][5], 0.0)
+        self.assertIsNotNone(cd)
+        self.assertEqual(len(cd), 1)
+        self.assertEqual(beta_chess.SOURCE_CODE_TO_LABEL[int(cd.sources[0])], "lichess")
+        self.assertAlmostEqual(float(cd.policy_weights[0]), 0.15)
+        self.assertAlmostEqual(float(cd.value_weights[0]), 0.0)
 
         selfplay_rows = [[state, move_index, 0.0, "selfplay", 1.0] for _ in range(10)]
         lichess_rows = [[state, move_index, 0.0, "lichess", 0.15, 0.0] for _ in range(100)]
-        combined = beta_chess._coerce_dataset_rows(selfplay_rows + lichess_rows)
+        combined_cd = beta_chess.rows_to_columnar(beta_chess._coerce_dataset_rows(selfplay_rows + lichess_rows))
         fraction_limits = {"lichess": 0.2}
-        limited = beta_chess.apply_source_fraction_limits(combined, fraction_limits=fraction_limits)
-        lichess_count = sum(1 for row in limited if row[6] == "lichess")
-        self.assertLessEqual(lichess_count, int(0.2 * len(combined)))
-        self.assertEqual(len(limited) - lichess_count, 10)
+        limited = beta_chess.apply_source_fraction_limits_columnar(combined_cd, fraction_limits=fraction_limits)
+        lichess_mask = limited.sources == beta_chess.SOURCE_CODES["lichess"]
+        self.assertLessEqual(int(lichess_mask.sum()), int(0.2 * len(combined_cd)))
+        self.assertEqual(len(limited) - int(lichess_mask.sum()), 10)
 
-        only_lichess = beta_chess._coerce_dataset_rows(
-            [[state, move_index, 0.0, "lichess", 0.15, 0.0] for _ in range(100)]
+        only_lichess_cd = beta_chess.rows_to_columnar(
+            beta_chess._coerce_dataset_rows(
+                [[state, move_index, 0.0, "lichess", 0.15, 0.0] for _ in range(100)]
+            )
         )
-        limited_single = beta_chess.apply_source_fraction_limits(only_lichess, fraction_limits=fraction_limits)
+        limited_single = beta_chess.apply_source_fraction_limits_columnar(
+            only_lichess_cd, fraction_limits=fraction_limits
+        )
         self.assertGreater(len(limited_single), 0)
-        self.assertLessEqual(len(limited_single), int(0.2 * len(only_lichess)))
+        self.assertLessEqual(len(limited_single), int(0.2 * len(only_lichess_cd)))
 
     def test_external_pickle_rows_use_directory_fallback_source(self):
         board = chess.variant.AntichessBoard()
@@ -353,10 +358,12 @@ class TrainingDataTests(unittest.TestCase):
             path = os.path.join(tmpdir, "legacy_rows.pkl")
             with open(path, "wb") as out:
                 pickle.dump([[state, policy, 0.0]], out)
-            rows = beta_chess._load_training_shard(path, "lichess")
+            cd = beta_chess._load_training_shard(path, "lichess")
 
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0][6], "lichess")
+        self.assertIsNotNone(cd)
+        self.assertEqual(len(cd), 1)
+        # Fallback source normalized to the lichess code.
+        self.assertEqual(int(cd.sources[0]), beta_chess.SOURCE_CODES["lichess"])
 
     def test_flip_board_lr_roundtrip(self):
         board = chess.variant.AntichessBoard()

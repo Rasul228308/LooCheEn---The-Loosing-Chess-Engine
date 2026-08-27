@@ -32,13 +32,20 @@ from beta_chess.checkpoint import (
 from beta_chess.curriculum import get_curriculum_fraction_limits
 from beta_chess.data_loader import (
     BoardData,
+    ColumnarData,
     SourceQuotaBatchSampler,
+    _cap_columnar,
     _cap_rows,
     _coerce_dataset_rows,
-    apply_source_fraction_limits,
-    describe_rows,
+    _concat_columnar,
+    _estimate_columnar_memory,
+    _slice_columnar,
+    apply_source_fraction_limits_columnar,
+    dedup_columnar,
+    describe_columnar,
     load_external_training_rows,
     load_some_previous_games,
+    rows_to_columnar,
 )
 from beta_chess.loss import ChessLoss, get_q_loss_weight, wdl_to_q
 from beta_chess.model import ChessNet
@@ -129,54 +136,16 @@ def train(net, dataset, iteration=0, cfg=None):
         cfg.data.max_external_positions = plan.max_external_positions
         cfg.data.max_replay_positions = plan.max_replay_positions
 
-    rows = _cap_rows(_coerce_dataset_rows(dataset), max_train)
-    _t0 = time.time()
-    previous_games = load_some_previous_games(iteration - 1)
-    if len(previous_games) > 0:
-        rows.extend(previous_games.tolist())
-        rows = _cap_rows(rows, max_train)
-    print(f"[TIMING] load_some_previous_games = {time.time() - _t0:.1f}s, {len(previous_games)} rows")
-
-    _t0 = time.time()
-    external_rows, lichess_exhausted = load_external_training_rows()
-    if external_rows:
-        rows.extend(external_rows)
-        curriculum_limits = get_curriculum_fraction_limits(iteration, lichess_exhausted)
-        rows = apply_source_fraction_limits(rows, fraction_limits=curriculum_limits)
-        rows = _cap_rows(rows, max_train)
-    if lichess_exhausted:
-        print(
-            f"[Data] iteration {iteration}: all lichess shards consumed, cycling with floor={d.lichess_exhausted_floor}"
-        )
-    print(
-        f"[TIMING] load_external_training_rows = {time.time() - _t0:.1f}s, {len(external_rows) if external_rows else 0} rows"
-    )
-    # external_rows and previous_games share row objects with ``rows``; once
-    # ``rows`` has been extended, both are only needed for the prints above.
-    # Free them so their ~200k per-row Python objects are not torn down at
-    # train() return (measured 1.5-20 min under memory pressure).
-    if "external_rows" in locals():
-        del external_rows
-    if "previous_games" in locals():
-        del previous_games
-
-    describe_rows(rows, "combined training data")
-
-    # Deduplicate by state tensor (same FEN = same state bytes)
-    seen = set()
-    deduped = []
-    for row in rows:
-        key = np.asarray(row[0]).tobytes()
-        if key not in seen:
-            seen.add(key)
-            deduped.append(row)
-    if len(deduped) < len(rows):
-        print(f"Deduplication: {len(rows)} -> {len(deduped)} ({len(rows) - len(deduped)} duplicates removed)")
-        rows = deduped
-
-    _log_memory_light("Post-dedup (before array conversion)")
-
-    if len(rows) < 2:
+    # Columnar end-to-end: the dataset arrives as a ColumnarData (train
+    # path) or a legacy row list (defensive fallback, bridged once). No
+    # per-row Python object is ever materialized on the columnar path —
+    # this is the fix for the ~1100 s/iter object tax measured in the perf
+    # pass (per-row arrays were built at load, then torn down at return).
+    if isinstance(dataset, ColumnarData):
+        cd = _cap_columnar(dataset, max_train)
+    else:
+        cd = rows_to_columnar(_cap_rows(_coerce_dataset_rows(dataset), max_train))
+    if cd is None:
         print("Not enough compatible training rows; skipping training")
         return None, {
             "final_train_loss": None,
@@ -186,11 +155,61 @@ def train(net, dataset, iteration=0, cfg=None):
             "nan": False,
         }
 
-    dataset = np.array(rows, dtype=object)
-    _log_memory_light(f"After np.array(dtype=object): {len(dataset)} rows")
-    est_bytes = _estimate_dataset_memory(rows)
-    print(f"[Data] Estimated dataset memory: {est_bytes / 1024**2:.0f}MB ({len(dataset)} rows)")
-    np.random.shuffle(dataset)
+    _t0 = time.time()
+    previous_games = load_some_previous_games(iteration - 1)
+    if previous_games is not None and len(previous_games) > 0:
+        cd = _concat_columnar([cd, previous_games])
+        cd = _cap_columnar(cd, max_train)
+    print(
+        f"[TIMING] load_some_previous_games = {time.time() - _t0:.1f}s, "
+        f"{len(previous_games) if previous_games is not None else 0} rows"
+    )
+
+    _t0 = time.time()
+    external_cd, lichess_exhausted = load_external_training_rows()
+    if external_cd is not None and len(external_cd) > 0:
+        cd = _concat_columnar([cd, external_cd])
+        curriculum_limits = get_curriculum_fraction_limits(iteration, lichess_exhausted)
+        cd = apply_source_fraction_limits_columnar(cd, fraction_limits=curriculum_limits)
+        cd = _cap_columnar(cd, max_train)
+    if lichess_exhausted:
+        print(
+            f"[Data] iteration {iteration}: all lichess shards consumed, cycling with floor={d.lichess_exhausted_floor}"
+        )
+    print(
+        f"[TIMING] load_external_training_rows = {time.time() - _t0:.1f}s, "
+        f"{len(external_cd) if external_cd is not None else 0} rows"
+    )
+    # Columnar arrays need no early-free dance: dropping the references
+    # here frees plain numpy buffers (the legacy rows/external objects that
+    # needed rows.clear()/del live only on the legacy fallback path).
+    del previous_games, external_cd
+
+    describe_columnar(cd, "combined training data")
+
+    # Deduplicate by exact state bytes, vectorized (np.unique over a uint8
+    # view) — replaces the per-row tobytes() hashing loop (~26 s at 165k).
+    deduped_cd = dedup_columnar(cd)
+    if len(deduped_cd) < len(cd):
+        print(f"Deduplication: {len(cd)} -> {len(deduped_cd)} ({len(cd) - len(deduped_cd)} duplicates removed)")
+        cd = deduped_cd
+
+    _log_memory_light("Post-dedup (columnar)")
+
+    if len(cd) < 2:
+        print("Not enough compatible training rows; skipping training")
+        return None, {
+            "final_train_loss": None,
+            "best_val_loss": None,
+            "epochs": 0,
+            "overfit": False,
+            "nan": False,
+        }
+
+    est_bytes = _estimate_columnar_memory(cd)
+    print(f"[Data] Estimated dataset memory: {est_bytes / 1024**2:.0f}MB ({len(cd)} rows)")
+    # Shuffle once by index permutation, then slice (arrays stay contiguous).
+    cd = _slice_columnar(cd, np.random.permutation(len(cd)))
 
     net.to(DEVICE)
     net.train()
@@ -222,26 +241,26 @@ def train(net, dataset, iteration=0, cfg=None):
         scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=t.lr_step_size, gamma=t.lr_gamma)
     scaler = torch.amp.GradScaler("cuda", enabled=torch.cuda.is_available())
 
-    split_idx = max(1, int(len(dataset) * 0.85))
-    if split_idx >= len(dataset):
-        split_idx = len(dataset) - 1
+    split_idx = max(1, int(len(cd) * 0.85))
+    if split_idx >= len(cd):
+        split_idx = len(cd) - 1
 
-    train_set = BoardData(dataset[:split_idx], augment_symmetry=augment_symmetry)
-    val_set = BoardData(dataset[split_idx:], augment_symmetry=False)
+    # Columnar construction: slices are zero-copy views; from_columns only
+    # transposes states and wraps the arrays in tensors.
+    train_set = BoardData.from_columns(_slice_columnar(cd, slice(0, split_idx)), augment_symmetry=augment_symmetry)
+    val_set = BoardData.from_columns(_slice_columnar(cd, slice(split_idx, len(cd))), augment_symmetry=False)
     print(f"train source counts: {dict(train_set.source_counts())}")
     print(f"validation source counts: {dict(val_set.source_counts())}")
 
     pin_memory = torch.cuda.is_available()
 
     # Auto-detect safe num_workers (or use override)
-    est_bytes = _estimate_dataset_memory(rows)
-    # The BoardData tensors above hold stacked copies of all training data.
-    # The per-row Python objects (rows list + object array, ~4GB across ~1.5M
-    # numpy allocations) are no longer needed; their teardown at train()
-    # return measured 1.5-20 min under memory pressure. Free early so the
-    # return path stays instant.
-    rows.clear()
-    del dataset
+    est_bytes = _estimate_columnar_memory(cd)
+    # The combined arrays are only needed for the split above; dropping the
+    # reference frees plain numpy buffers (the legacy path needed an explicit
+    # early-free here because per-row Python objects were slow to tear down —
+    # the columnar path has none).
+    del cd
     if force_num_workers is not None:
         nw = force_num_workers
         print(f"[DataLoader] Forced num_workers={nw} (CLI override)")

@@ -33,20 +33,31 @@ SELFPLAY_DIR = "datasets/iter9"
 
 
 def load_states(shard_files, source, max_rows, device):
-    rows = []
+    """Load up to max_rows states (and values for lichess) as one tensor.
+
+    Columnar slices straight from the shard arrays — the legacy version
+    stacked per-row Python objects.
+    """
+    state_chunks, value_chunks = [], []
+    total = 0
     for path in shard_files:
-        if len(rows) >= max_rows:
+        if total >= max_rows:
             break
         try:
-            shard = _load_training_shard(path, source)
-            rows.extend(shard[: max_rows - len(rows)])
+            cd = _load_training_shard(path, source)
+            if cd is None or len(cd) == 0:
+                continue
+            take = min(len(cd), max_rows - total)
+            state_chunks.append(cd.states[:take])
+            if source == "lichess":
+                value_chunks.append(cd.values[:take])
+            total += take
         except Exception as exc:
             print(f"  skip {path}: {exc}")
-    if not rows:
+    if not state_chunks:
         return None, None
-    states = np.stack([np.asarray(r[0], dtype=np.float32) for r in rows])
-    states = torch.from_numpy(states).permute(0, 3, 1, 2).to(device)
-    values = np.array([float(r[2]) for r in rows]) if source == "lichess" else None
+    states = torch.from_numpy(np.concatenate(state_chunks)).permute(0, 3, 1, 2).to(device)
+    values = np.concatenate(value_chunks) if value_chunks else None
     return states, values
 
 

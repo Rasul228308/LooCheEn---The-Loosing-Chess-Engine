@@ -4,7 +4,6 @@ import argparse
 import gc as _gc_module
 import json
 import os
-import random
 import shutil
 import signal
 import sys
@@ -18,6 +17,8 @@ import torch.multiprocessing as mp
 import beta_chess
 from beta_chess import (
     ChessNet,
+    _cap_columnar,
+    _concat_columnar,
     _iter_shard_files,
     _load_training_shard,
     compile_model,
@@ -325,17 +326,24 @@ def run_net_training(iteration, cfg=None):
     shard_files = _iter_shard_files(data_path)
     for path in shard_files:
         try:
-            shard_rows = _load_training_shard(path, "selfplay")
-            datasets.extend(shard_rows)
-            if t.max_current_iteration_positions > 0 and len(datasets) > t.max_current_iteration_positions:
-                datasets = random.sample(datasets, t.max_current_iteration_positions)
+            shard_cd = _load_training_shard(path, "selfplay")
+            if shard_cd is None or len(shard_cd) == 0:
+                continue
+            datasets.append(shard_cd)
+            total = sum(len(cd) for cd in datasets)
+            if t.max_current_iteration_positions > 0 and total > t.max_current_iteration_positions:
+                # Cap by row selection on the concatenated arrays (the legacy
+                # random.sample over the row list is equivalent).
+                datasets = [_cap_columnar(_concat_columnar(datasets), t.max_current_iteration_positions)]
         except Exception as e:
             print(f"Error loading {path}: {e}")
 
+    datasets = _concat_columnar(datasets)
     load_sec = time.time() - t_load
-    print(f"Loaded {len(datasets)} positions in {load_sec:.2f}s ({len(datasets) / max(1e-6, load_sec):.0f} pos/s)")
+    total_rows = len(datasets) if datasets is not None else 0
+    print(f"Loaded {total_rows} positions in {load_sec:.2f}s ({total_rows / max(1e-6, load_sec):.0f} pos/s)")
 
-    if len(datasets) == 0:
+    if total_rows == 0:
         _log_print(f"No self-play data found for iteration {iteration} -- relying on external data only", level=0)
         _log_fallback("warn", f"No self-play data found for iteration {iteration} — relying on external data only")
 

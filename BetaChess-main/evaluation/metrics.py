@@ -21,9 +21,12 @@ import numpy as np
 import torch
 
 from beta_chess import (
+    SOURCE_CODES,
     ChessNet,
+    _concat_columnar,
     _iter_shard_files,
     _load_training_shard,
+    _slice_columnar,
     get_device,
     load_model_checkpoint,
 )
@@ -34,25 +37,28 @@ ANCHORS_PATH = "model_data/anchors.json"
 
 
 def load_holdout_rows(holdout_dir, source=None):
-    """Load holdout rows as [state, policy, value, q, pw, vw, src, moves_left].
+    """Load holdout shards as a single ColumnarData (None when empty).
 
     The file prefix (``lichess_`` / ``selfplay_``) is authoritative for the
     source tag, so the value metrics can slice the lichess-outcome rows.
     """
-    rows = []
+    shards = []
     for path in _iter_shard_files(holdout_dir):
         name = os.path.basename(path)
         fallback = "lichess" if name.startswith("lichess_") else "selfplay"
         if source is not None and fallback != source:
             continue
         try:
-            shard_rows = _load_training_shard(path, fallback)
-            for row in shard_rows:
-                row[6] = fallback
-            rows.extend(shard_rows)
+            cd = _load_training_shard(path, fallback)
+            if cd is None or len(cd) == 0:
+                continue
+            # Prefix is authoritative: force the code (usually a no-op since
+            # the loader already normalized the stored labels).
+            cd.sources[:] = SOURCE_CODES[fallback]
+            shards.append(cd)
         except Exception as exc:
             print(f"[metrics] skip holdout shard {path}: {exc}")
-    return rows
+    return _concat_columnar(shards)
 
 
 def _net_from_checkpoint(path):
@@ -65,23 +71,23 @@ def _net_from_checkpoint(path):
     return net
 
 
-def _state_batches(rows, batch):
-    for i in range(0, len(rows), batch):
-        chunk = rows[i : i + batch]
-        states = np.stack([np.asarray(r[0], dtype=np.float32) for r in chunk])
-        yield torch.from_numpy(states).permute(0, 3, 1, 2)
+def _state_batches(cd, batch):
+    for i in range(0, len(cd), batch):
+        chunk = cd.states[i : i + batch]
+        yield torch.from_numpy(np.ascontiguousarray(chunk.transpose(0, 3, 1, 2)))
 
 
-def holdout_policy_metrics(net, rows, device, batch=256):
+def holdout_policy_metrics(net, cd, device, batch=256):
     """Policy CE + top-1 accuracy vs the recorded move (all holdout rows)."""
     ces = []
     preds, targets = [], []
     with torch.no_grad():
-        for i in range(0, len(rows), batch):
-            chunk = rows[i : i + batch]
-            states = np.stack([np.asarray(r[0], dtype=np.float32) for r in chunk])
-            tgt = np.stack([np.asarray(r[1], dtype=np.float32) for r in chunk])
-            policy, _, _ = net(torch.from_numpy(states).permute(0, 3, 1, 2).to(device))
+        for i in range(0, len(cd), batch):
+            states = cd.states[i : i + batch]
+            tgt = cd.policies[i : i + batch]
+            policy, _, _ = net(
+                torch.from_numpy(np.ascontiguousarray(states.transpose(0, 3, 1, 2))).to(device)
+            )
             p = policy.cpu().numpy()
             ces.append(float(-np.sum(tgt * np.log(np.clip(p, 1e-8, 1.0)), axis=1).mean()))
             preds.append(p.argmax(1))
@@ -94,18 +100,19 @@ def holdout_policy_metrics(net, rows, device, batch=256):
     }
 
 
-def holdout_value_metrics(net, lichess_rows, device, batch=256):
+def holdout_value_metrics(net, cd, device, batch=256):
     """Brier + Pearson corr + sign-acc on the lichess-outcome slice.
 
     q = value[:,0] - value[:,2]; y = clipped outcome target.
     """
     qs, ys = [], []
     with torch.no_grad():
-        for i in range(0, len(lichess_rows), batch):
-            chunk = lichess_rows[i : i + batch]
-            states = np.stack([np.asarray(r[0], dtype=np.float32) for r in chunk])
-            vals = np.array([float(r[2]) for r in chunk])
-            _, value, _ = net(torch.from_numpy(states).permute(0, 3, 1, 2).to(device))
+        for i in range(0, len(cd), batch):
+            states = cd.states[i : i + batch]
+            vals = cd.values[i : i + batch]
+            _, value, _ = net(
+                torch.from_numpy(np.ascontiguousarray(states.transpose(0, 3, 1, 2))).to(device)
+            )
             qs.append((value[:, 0] - value[:, 2]).cpu().numpy())
             ys.append(np.clip(vals, -1.0, 1.0))
     q = np.concatenate(qs)
@@ -227,13 +234,15 @@ def run_iteration_metrics(iteration, candidate_path, cfg=None, sprt=False):
     row = {"iteration": iteration}
 
     rows = load_holdout_rows(m.holdout_dir)
-    lichess_rows = [r for r in rows if r[6] == "lichess"]
-    if not rows:
+    lichess_mask = rows.sources == SOURCE_CODES["lichess"] if rows is not None else None
+    has_lichess = lichess_mask is not None and lichess_mask.any()
+    lichess_rows = _slice_columnar(rows, np.flatnonzero(lichess_mask)) if has_lichess else None
+    if rows is None or len(rows) == 0:
         print(f"[metrics] no holdout rows in {m.holdout_dir}; skipping holdout metrics")
     else:
         net = _net_from_checkpoint(candidate_path)
         row.update(holdout_policy_metrics(net, rows, device))
-        if lichess_rows:
+        if lichess_rows is not None:
             row.update(holdout_value_metrics(net, lichess_rows, device))
         else:
             print("[metrics] no lichess-outcome rows in holdout; skipping value metrics")

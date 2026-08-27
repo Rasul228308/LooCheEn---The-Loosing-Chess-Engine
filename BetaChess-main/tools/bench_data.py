@@ -1,9 +1,9 @@
 """Training-data-path micro-benchmark (real data, no training).
 
 Times the suspected training-loop bottlenecks in isolation:
-1. BoardData.__getitem__ conversion cost over the full split
-2. One DataLoader epoch at num_workers=0 (no IPC) vs N (IPC pickling)
-3. Dataset build + dedup cost (once-per-training-call)
+1. Columnar shard load vs the legacy per-row bridge (the object tax)
+2. Vectorized dedup vs the legacy tobytes() loop
+3. One DataLoader epoch at num_workers=0 (no IPC) vs N (IPC pickling)
 
 The forward/backward cost is known (~6ms/batch at 512 on the dev box, see
 resource_calibration.jsonl); the loader fetch ms/batch measured here is the
@@ -21,49 +21,79 @@ import time
 
 import numpy as np
 
-from beta_chess import _cap_rows, _iter_shard_files, _load_training_shard
-from beta_chess.data_loader import BoardData, load_external_training_rows, load_some_previous_games
+from beta_chess import _cap_columnar, _concat_columnar, _iter_shard_files, _load_training_shard
+from beta_chess.data_loader import (
+    BoardData,
+    _rows_from_npz,
+    dedup_columnar,
+    load_external_training_rows,
+    load_some_previous_games,
+    rows_to_columnar,
+)
 from resources import get_plan
 
 
-def _build_rows(iteration, max_rows):
+def _build_cd(iteration, max_rows):
     """Replicate trainer row assembly: iter shards + replay + external, capped."""
     t0 = time.perf_counter()
     data_path = f"./datasets/iter{iteration}/"
-    rows = []
+    shards = []
     for shard in _iter_shard_files(data_path):
-        rows.extend(_load_training_shard(shard, fallback_source="selfplay"))
-    print(f"[bench] {len(rows)} rows from iter{iteration} shards ({time.perf_counter() - t0:.1f}s)")
+        cd = _load_training_shard(shard, fallback_source="selfplay")
+        if cd is not None and len(cd) > 0:
+            shards.append(cd)
+    cd = _concat_columnar(shards)
+    n = len(cd) if cd is not None else 0
+    print(f"[bench] {n} rows from iter{iteration} shards ({time.perf_counter() - t0:.1f}s)")
     t0 = time.perf_counter()
     prev = load_some_previous_games(iteration - 1)
-    if len(prev) > 0:
-        rows.extend(prev.tolist())
-    print(f"[bench] +{len(prev)} replay rows ({time.perf_counter() - t0:.1f}s)")
+    if prev is not None and len(prev) > 0:
+        cd = _concat_columnar([cd, prev]) if cd is not None else prev
+    print(f"[bench] +{len(prev) if prev is not None else 0} replay rows ({time.perf_counter() - t0:.1f}s)")
     t0 = time.perf_counter()
     ext, _ = load_external_training_rows()
-    if ext:
-        rows.extend(ext)
-    print(f"[bench] +{len(ext) if ext else 0} external rows ({time.perf_counter() - t0:.1f}s)")
-    rows = _cap_rows(rows, max_rows)
-    return rows
+    if ext is not None and len(ext) > 0:
+        cd = _concat_columnar([cd, ext]) if cd is not None else ext
+    print(f"[bench] +{len(ext) if ext is not None else 0} external rows ({time.perf_counter() - t0:.1f}s)")
+    cd = _cap_columnar(cd, max_rows)
+    return cd
 
 
-def _bench_dedup(rows):
+def _bench_columnar_vs_legacy_load(iteration):
+    """Time the columnar load against the legacy per-row bridge on the same files."""
+    results = {}
+    files = _iter_shard_files(f"./datasets/iter{iteration}/")[:6]
+    for path in files:
+        t0 = time.perf_counter()
+        cd = _load_training_shard(path, fallback_source="selfplay")
+        dt_c = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        legacy = rows_to_columnar(_rows_from_npz(path, "selfplay"))
+        dt_l = time.perf_counter() - t0
+        same = cd is not None and legacy is not None and np.array_equal(cd.states, legacy.states)
+        results[os.path.basename(path)] = {
+            "rows": len(cd) if cd is not None else 0,
+            "columnar_ms": round(dt_c * 1000, 1),
+            "legacy_ms": round(dt_l * 1000, 1),
+            "bitmatch": bool(same),
+        }
+    col = sum(r["columnar_ms"] for r in results.values())
+    leg = sum(r["legacy_ms"] for r in results.values())
+    print(f"[bench] columnar vs legacy load: {col:.0f}ms vs {leg:.0f}ms "
+          f"({leg / max(1, col):.1f}x) on {len(files)} shards")
+    return results
+
+
+def _bench_dedup(cd):
     t0 = time.perf_counter()
-    seen = set()
-    deduped = []
-    for row in rows:
-        key = np.asarray(row[0]).tobytes()
-        if key not in seen:
-            seen.add(key)
-            deduped.append(row)
+    deduped = dedup_columnar(cd)
     dt = time.perf_counter() - t0
-    print(f"[bench] dedup: {len(rows)} -> {len(deduped)} rows in {dt:.1f}s")
-    return deduped
+    print(f"[bench] dedup (vectorized): {len(cd)} -> {len(deduped)} rows in {dt:.2f}s")
+    return deduped, dt
 
 
 def _bench_getitem(dataset):
-    train_set = BoardData(dataset)
+    train_set = BoardData.from_columns(dataset)
     t0 = time.perf_counter()
     total = 0
     for idx in range(len(train_set)):
@@ -79,7 +109,7 @@ def _bench_sampler(dataset, batch_size, source_quotas, max_batches=None):
     """Time SourceQuotaBatchSampler.__iter__ consumption (no loader, no getitem)."""
     from beta_chess.data_loader import SourceQuotaBatchSampler
 
-    train_set = BoardData(dataset)
+    train_set = BoardData.from_columns(dataset)
     sampler = SourceQuotaBatchSampler(train_set, batch_size, source_quotas)
     batches = len(sampler)
     window = min(batches, max_batches or batches)
@@ -100,7 +130,7 @@ def _bench_sampler(dataset, batch_size, source_quotas, max_batches=None):
 def _bench_loader(dataset, batch_size, nw, pin_memory=True, max_batches=None, source_quotas=None):
     from torch.utils.data import DataLoader
 
-    train_set = BoardData(dataset)
+    train_set = BoardData.from_columns(dataset)
     prefetch = 4 if nw > 0 else None
     if source_quotas is not None:
         from beta_chess.data_loader import SourceQuotaBatchSampler
@@ -128,7 +158,6 @@ def _bench_loader(dataset, batch_size, nw, pin_memory=True, max_batches=None, so
         batches = max(1, (len(train_set) + batch_size - 1) // batch_size)
     if nw > 0:
         _ = next(iter(loader))
-    batches = max(1, (len(train_set) + batch_size - 1) // batch_size)
     window = min(batches, max_batches or batches)
     t0 = time.perf_counter()
     fetched = 0
@@ -159,26 +188,31 @@ def main():
     plan = get_plan(cfg)
     max_rows = plan.max_train_positions if plan is not None else 120_000
 
-    rows = _build_rows(args.iteration, max_rows)
-    rows = _bench_dedup(rows)
-    dataset = np.array(rows, dtype=object)
-    np.random.shuffle(dataset)
-    print(f"[bench] dataset: {len(dataset)} rows, "
-          f"{np.asarray(dataset[0][0]).nbytes / 1024:.0f}KB state / sample")
+    results = {"iteration": args.iteration}
+    results["load_compare"] = _bench_columnar_vs_legacy_load(args.iteration)
 
-    getitem_ms = _bench_getitem(dataset)
-    results = {"iteration": args.iteration, "rows": len(dataset), "getitem_ms_sample": round(getitem_ms, 4)}
+    cd = _build_cd(args.iteration, max_rows)
+    deduped, dedup_s = _bench_dedup(cd)
+    cd = deduped
+    print(f"[bench] dataset: {len(cd)} rows, "
+          f"{cd.states[0].nbytes / 1024:.0f}KB state / sample")
+    results["rows"] = len(cd)
+    results["dedup_s"] = round(dedup_s, 2)
+
+    cd = _slice_shuffle(cd)
+    getitem_ms = _bench_getitem(cd)
+    results["getitem_ms_sample"] = round(getitem_ms, 4)
     quotas = None
     if cfg.data.per_batch_source_quotas:
         quotas = {str(k): float(v) for k, v in (cfg.data.source_batch_quotas or {}).items()}
     if quotas:
         results["sampler_ms_batch"] = round(
-            _bench_sampler(dataset, args.batch_size, quotas, max_batches=args.max_batches), 1
+            _bench_sampler(cd, args.batch_size, quotas, max_batches=args.max_batches), 1
         )
     for nw in args.workers:
         max_b = None if nw == 0 else (args.max_batches or None)
         results[f"loader_nw{nw}_ms_batch"] = round(
-            _bench_loader(dataset, args.batch_size, nw, max_batches=max_b, source_quotas=quotas), 1
+            _bench_loader(cd, args.batch_size, nw, max_batches=max_b, source_quotas=quotas), 1
         )
 
     print(json.dumps(results, sort_keys=True))
@@ -187,6 +221,13 @@ def main():
     # Some torch/numpy handles keep the interpreter alive on Windows; the
     # measurements are done, so exit unconditionally.
     os._exit(0)
+
+
+def _slice_shuffle(cd):
+    """Shuffle rows by index permutation (mirrors the train() path)."""
+    from beta_chess import _slice_columnar
+
+    return _slice_columnar(cd, np.random.permutation(len(cd)))
 
 
 if __name__ == "__main__":

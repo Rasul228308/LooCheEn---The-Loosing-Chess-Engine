@@ -13,7 +13,7 @@ import numpy as np
 import zstandard
 
 import encoding
-from beta_chess import _load_training_shard
+from beta_chess import SOURCE_CODE_TO_LABEL, SOURCE_CODES, _load_training_shard
 from data_generation.importer import run_import
 from data_generation.readers import GameFilters, iter_fen, iter_pgnz
 from data_generation.writer import write_shard
@@ -85,36 +85,35 @@ class ImporterTests(unittest.TestCase):
         shard_files = sorted(f for f in os.listdir(out) if f.endswith(".npz"))
         self.assertEqual(len(shard_files), 1)
 
-        rows = _load_training_shard(os.path.join(out, shard_files[0]), "lichess")
-        self.assertEqual(len(rows), expected_rows)
-        for row in rows:
-            state, policy, value = row[0], row[1], row[2]
-            self.assertEqual(np.asarray(state).shape, (8, 8, 16))
-            self.assertEqual(np.asarray(policy).shape, (encoding.MOVE_REPRESENTATION_SIZE,))
-            self.assertAlmostEqual(float(policy.sum()), 1.0, places=4)
-            self.assertIn(float(value), (-1.0, 0.0, 1.0))
+        cd = _load_training_shard(os.path.join(out, shard_files[0]), "lichess")
+        self.assertIsNotNone(cd)
+        self.assertEqual(len(cd), expected_rows)
+        self.assertEqual(cd.states.shape, (expected_rows, 8, 8, 16))
+        self.assertEqual(cd.policies.shape, (expected_rows, encoding.MOVE_REPRESENTATION_SIZE))
+        np.testing.assert_allclose(cd.policies.sum(axis=1), 1.0, atol=1e-4)
+        self.assertTrue(np.isin(cd.values, (-1.0, 0.0, 1.0)).all())
 
     def test_imported_moves_decode_legal(self):
         path, games = self._make_pgn(seed=11)
         out = os.path.join(self.dir, "shards2")
         run_import([path], out, fmt="pgn", filters=GameFilters(skip_terminal=False))
         shard = os.path.join(out, "human_shard_000000.npz")
-        rows = _load_training_shard(shard, "lichess")
+        cd = _load_training_shard(shard, "lichess")
 
         idx = 0
         for moves, _result in games:
             board = chess.variant.AntichessBoard()
             for mv in moves:
-                if idx >= len(rows):
+                if idx >= len(cd):
                     break
-                policy = np.asarray(rows[idx][1])
+                policy = cd.policies[idx]
                 decoded = encoding.decode_action(int(policy.argmax()), board)
                 self.assertIn(decoded, board.legal_moves)
                 idx += 1
                 board.push(mv)
                 if board.outcome(claim_draw=True) is not None:
                     break
-        self.assertEqual(idx, len(rows))
+        self.assertEqual(idx, len(cd))
 
     def test_filters(self):
         path, _ = self._make_pgn(n=6)
@@ -167,6 +166,7 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(total, len(rows))
         self.assertEqual(len([f for f in os.listdir(out) if f.endswith(".npz")]), 3)
         reloaded = _load_training_shard(os.path.join(out, "human_shard_000000.npz"), "lichess")
+        self.assertIsNotNone(reloaded)
         self.assertEqual(len(reloaded), 40)
 
     def test_fen_reader(self):
@@ -204,8 +204,12 @@ class ImporterTests(unittest.TestCase):
         path, _ = self._make_pgn(n=3)
         out = os.path.join(self.dir, "tagged")
         run_import([path], out, fmt="pgn", source="mytag")
-        rows = _load_training_shard(os.path.join(out, "human_shard_000000.npz"), "mytag")
-        self.assertTrue(all(str(r[6]) == "mytag" for r in rows))
+        cd = _load_training_shard(os.path.join(out, "human_shard_000000.npz"), "mytag")
+        # Custom tags are canonicalized to the "unknown" code (same weights as
+        # the legacy path, which also fell back to _source_weights["unknown"]
+        # for unlisted labels); only the displayed label differs.
+        self.assertTrue((cd.sources == SOURCE_CODES["unknown"]).all())
+        self.assertEqual(SOURCE_CODE_TO_LABEL[int(cd.sources[0])], "unknown")
 
 
 if __name__ == "__main__":

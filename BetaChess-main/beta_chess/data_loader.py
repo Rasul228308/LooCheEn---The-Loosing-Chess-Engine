@@ -1,6 +1,5 @@
 """BetaChess data loading — NPZ/pickle shards, Lichess state, dataset classes."""
 
-import gc
 import json
 import os
 import random
@@ -215,6 +214,30 @@ def _coerce_sequence_row(row):
     explicit_weight = None
     policy_weight = None
     value_weight = None
+
+    # Loader-contract rows (the 8-field format produced by _rows_from_npz /
+    # legacy shards): [state, policy, value, q_value, pw, vw, source,
+    # moves_left]. Re-coercing them must be lossless — the legacy branch
+    # below only reads the source from positions 3/4 (the short-row
+    # contract), which silently reset source -> selfplay, q_value -> value
+    # and moves_left -> NaN whenever loader output was re-coerced.
+    if len(row) >= 8 and isinstance(row[6], str):
+        source = row[6].lower()
+        q_value = float(row[3])
+        moves_left = float(row[7])
+        source_policy_weight, source_value_weight, _ = _source_weights(source)
+        policy_weight = float(row[4]) if np.isscalar(row[4]) else source_policy_weight
+        value_weight = float(row[5]) if np.isscalar(row[5]) else source_value_weight
+        return [
+            state.astype(np.float32),
+            policy.astype(np.float32),
+            value,
+            q_value,
+            policy_weight,
+            value_weight,
+            source,
+            moves_left,
+        ]
 
     if len(row) >= 4:
         if isinstance(row[3], str):
@@ -512,15 +535,25 @@ def rows_to_columnar(rows):
 
 
 def _load_training_shard(path, fallback_source):
+    """Load one shard as ColumnarData (None when it holds no compatible rows).
+
+    Columnar NPZ shards load straight into typed arrays; legacy .pkl /
+    "rows"-key .npz shards go through the per-row coercion and are stacked
+    by rows_to_columnar (the documented legacy fallback — see
+    data_generation/to_columnar.py for converting them permanently).
+    """
     import pickle
 
     extension = os.path.splitext(path)[1].lower()
     if extension == ".npz":
-        return _rows_from_npz(path, fallback_source)
+        cd = _rows_from_npz_columnar(path, fallback_source)
+        if cd is not None:
+            return cd
+        return rows_to_columnar(_rows_from_npz(path, fallback_source))
 
     with open(path, "rb") as pickle_in:
         raw_rows = _apply_fallback_source(pickle.load(pickle_in), fallback_source)
-        return _coerce_dataset_rows(raw_rows)
+        return rows_to_columnar(_coerce_dataset_rows(raw_rows))
 
 
 def _load_lichess_shard_state():
@@ -590,6 +623,13 @@ def _ram_safe_lichess_shards(cfg=None):
 
 
 def load_external_training_rows(cfg=None):
+    """Load external (human/book/solved/legacy/opening) data as ColumnarData.
+
+    Returns (ColumnarData | None, lichess_exhausted). Shards are loaded
+    columnar and concatenated in bounded batches — the per-shard
+    ``gc.collect()`` of the legacy version existed only to recycle the
+    per-row object churn and is gone with it.
+    """
     if cfg is not None:
         d = cfg.data
         _human = d.human_data_dir
@@ -616,9 +656,24 @@ def load_external_training_rows(cfg=None):
         ("legacy", _legacy),
         ("opening_book", _opening),
     ]
-    loaded_rows = []
+    loaded_cd = None
     loaded_files = 0
     lichess_exhausted = False
+
+    def _absorb(pending_shards):
+        """Concatenate a batch of shards and keep the cap bounded.
+
+        Concatenating every shard individually would be O(n^2) copies, so
+        shards accumulate and flush in batches; the running total is capped
+        at _max_ext after each flush (same bound the legacy loader kept).
+        """
+        nonlocal loaded_cd, loaded_files
+        batch = _concat_columnar(pending_shards)
+        if batch is None:
+            return
+        loaded_cd = batch if loaded_cd is None else _concat_columnar([loaded_cd, batch])
+        if len(loaded_cd) > _max_ext:
+            loaded_cd = _cap_columnar(loaded_cd, _max_ext)
 
     for source, folder in source_dirs:
         files = _iter_shard_files(folder)
@@ -650,32 +705,48 @@ def load_external_training_rows(cfg=None):
             print(
                 f"loading {len(selected_files)}/{total} {source} shard files from {folder} (window={window_size}, RAM-aware={_window_aware})"
             )
+            pending = []
+            pending_total = 0
             for path in selected_files:
                 try:
-                    shard_rows = _load_training_shard(path, source)
-                    loaded_rows.extend(shard_rows)
+                    cd = _load_training_shard(path, source)
+                    if cd is None or len(cd) == 0:
+                        continue
+                    pending.append(cd)
+                    pending_total += len(cd)
                     loaded_files += 1
-                    loaded_rows = _cap_rows(loaded_rows, _max_ext)
-                    gc.collect()
+                    if pending_total >= _max_ext:
+                        _absorb(pending)
+                        pending = []
+                        pending_total = 0
                 except Exception as exc:
                     print(f"Error loading external shard {path}: {exc}")
+            _absorb(pending)
             continue
 
         print(f"loading {len(files)} {source} shard files from {folder}")
+        pending = []
+        pending_total = 0
         for path in files:
             try:
-                shard_rows = _load_training_shard(path, source)
-                loaded_rows.extend(shard_rows)
+                cd = _load_training_shard(path, source)
+                if cd is None or len(cd) == 0:
+                    continue
+                pending.append(cd)
+                pending_total += len(cd)
                 loaded_files += 1
-                loaded_rows = _cap_rows(loaded_rows, _max_ext)
-                gc.collect()
+                if pending_total >= _max_ext:
+                    _absorb(pending)
+                    pending = []
+                    pending_total = 0
             except Exception as exc:
                 print(f"Error loading external shard {path}: {exc}")
+        _absorb(pending)
 
     print(f"loaded {loaded_files} external shard files")
-    loaded_rows = _cap_rows(loaded_rows, _max_ext)
-    describe_rows(loaded_rows, "external training data")
-    return loaded_rows, lichess_exhausted
+    loaded_cd = _cap_columnar(loaded_cd, _max_ext)
+    describe_columnar(loaded_cd, "external training data")
+    return loaded_cd, lichess_exhausted
 
 
 def apply_source_fraction_limits(rows, fraction_limits=None):
@@ -764,11 +835,11 @@ def _cap_rows(rows, limit):
 
 
 def _slice_columnar(cd, idx):
-    """Index a ColumnarData by an integer array.
+    """Index a ColumnarData by an integer array or a slice.
 
-    Shared by cap / dedup / fraction-limiting. Fancy indexing copies the
-    selected rows into fresh contiguous arrays — the same semantics as
-    slicing the legacy row list.
+    Shared by cap / dedup / fraction-limiting / train-val splits. Integer
+    arrays fancy-index (copies); slices keep views (zero-copy, used by the
+    train/val split so the two sets share one allocation).
     """
     return ColumnarData(
         states=cd.states[idx],
@@ -779,6 +850,50 @@ def _slice_columnar(cd, idx):
         value_weights=cd.value_weights[idx],
         sources=cd.sources[idx],
         moves_left=cd.moves_left[idx],
+    )
+
+
+def _concat_columnar(shards):
+    """Concatenate ColumnarData shards into one (np.concatenate per field).
+
+    Returns None when every input is empty/None — callers treat None the
+    same way they treated an empty row list. Shards are single allocations,
+    so this is one copy per field per call (no per-row work).
+    """
+    shards = [s for s in shards if s is not None and len(s) > 0]
+    if not shards:
+        return None
+    if len(shards) == 1:
+        return shards[0]
+    return ColumnarData(
+        states=np.concatenate([s.states for s in shards]),
+        policies=np.concatenate([s.policies for s in shards]),
+        values=np.concatenate([s.values for s in shards]),
+        q_values=np.concatenate([s.q_values for s in shards]),
+        policy_weights=np.concatenate([s.policy_weights for s in shards]),
+        value_weights=np.concatenate([s.value_weights for s in shards]),
+        sources=np.concatenate([s.sources for s in shards]),
+        moves_left=np.concatenate([s.moves_left for s in shards]),
+    )
+
+
+def _estimate_columnar_memory(cd):
+    """Memory footprint of a ColumnarData (replaces the rows-list estimator).
+
+    The legacy _estimate_dataset_memory sampled a row and extrapolated;
+    here the arrays ARE the representation, so their nbytes is exact.
+    """
+    if cd is None:
+        return 0
+    return int(
+        cd.states.nbytes
+        + cd.policies.nbytes
+        + cd.values.nbytes
+        + cd.q_values.nbytes
+        + cd.policy_weights.nbytes
+        + cd.value_weights.nbytes
+        + cd.sources.nbytes
+        + cd.moves_left.nbytes
     )
 
 
@@ -798,30 +913,51 @@ def dedup_columnar(cd):
     """Deduplicate by exact state bytes, order-preserving, vectorized.
 
     Legacy dedup hashed np.asarray(row[0]).tobytes() per row (~26 s at 165k
-    rows). Viewing the stacked states as uint8 rows lets np.unique hash the
-    whole block in one call; sorting the first-occurrence indices restores
-    the legacy set()-like order. Transient copy is ~1-4 GB at 235k rows.
+    rows). Here rows are sorted by a cheap (byte-sum, byte-xor) hash key —
+    equal rows always share the key, so they become adjacent, and full 4KB
+    equality is then only compared between same-key neighbors (a handful of
+    memcmp calls on real data instead of a full np.unique sort of 4096-wide
+    rows, measured 67 s). Equal keys with unequal rows are compared and
+    correctly kept. Sorting the kept first-occurrence indices restores the
+    legacy set()-like order.
     """
     if cd is None or len(cd) < 2:
         return cd
     view = np.ascontiguousarray(cd.states).view(np.uint8).reshape(len(cd), -1)
-    _, first_idx = np.unique(view, axis=0, return_index=True)
-    first_idx.sort()
+    key_sum = view.sum(axis=1, dtype=np.uint64)
+    key_xor = np.bitwise_xor.reduce(view, axis=1)
+    order = np.lexsort((key_xor, key_sum))
+    rows = view[order]
+    keep = np.ones(len(rows), dtype=bool)
+    if len(rows) > 1:
+        s = key_sum[order]
+        x = key_xor[order]
+        same_key = (s[:-1] == s[1:]) & (x[:-1] == x[1:])
+        for i in np.flatnonzero(same_key):
+            if np.array_equal(rows[i], rows[i + 1]):
+                keep[i + 1] = False
+    first_idx = np.sort(order[keep])
     if len(first_idx) == len(cd):
         return cd
     return _slice_columnar(cd, first_idx)
 
 
 def load_some_previous_games(iteration):
+    """Load replay rows from previous iterations as a single ColumnarData.
+
+    Returns None when nothing is loaded (previously an empty object array).
+    Sentinel ``*_done`` files are skipped outright — they are text markers,
+    not shards, and only ever produced "unpickling stack underflow" noise.
+    """
     if iteration < 0:
         print("loaded 0 files")
-        return np.array([], dtype=object)
+        return None
 
     from config import load_config
 
     _max_replay = load_config().training.max_replay_positions
 
-    loaded_rows = []
+    loaded_cd = None
     total_loaded_files = 0
 
     for prev_iter in range(iteration, -1, -1):
@@ -830,7 +966,11 @@ def load_some_previous_games(iteration):
         if not os.path.exists(prev_iter_folder):
             continue
 
-        all_files = [os.path.join(prev_iter_folder, file) for file in os.listdir(prev_iter_folder)]
+        all_files = [
+            os.path.join(prev_iter_folder, file)
+            for file in os.listdir(prev_iter_folder)
+            if not file.endswith("_done")
+        ]
         keep_ratio = max(0.0, 1.0 - (iteration - prev_iter) * 0.25)
         num_files_to_load = int(len(all_files) * keep_ratio)
         total_loaded_files += num_files_to_load
@@ -844,19 +984,19 @@ def load_some_previous_games(iteration):
 
         for file in files_to_load:
             try:
-                rows = _load_training_shard(file, "self_play")
-                loaded_rows.extend(rows)
+                cd = _load_training_shard(file, "self_play")
+                if cd is not None and len(cd) > 0:
+                    loaded_cd = cd if loaded_cd is None else _concat_columnar([loaded_cd, cd])
             except Exception as e:
                 print(f"Error loading {file}: {e}")
 
-        loaded_rows = _cap_rows(loaded_rows, _max_replay)
+        # Cap incrementally like the legacy loader did, so replay memory
+        # stays bounded while walking back through the iteration folders.
+        if loaded_cd is not None:
+            loaded_cd = _cap_columnar(loaded_cd, _max_replay)
 
     print(f"loaded {total_loaded_files} files")
-
-    if len(loaded_rows) == 0:
-        return np.array([], dtype=object)
-
-    return np.array(loaded_rows, dtype=object)
+    return loaded_cd
 
 
 class BoardData:

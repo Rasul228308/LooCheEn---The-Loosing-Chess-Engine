@@ -23,19 +23,33 @@ from beta_chess.curriculum import (  # noqa: F401
 
 # === Data loading ===
 from beta_chess.data_loader import (  # noqa: F401
+    SOURCE_CODE_TO_LABEL,
+    SOURCE_CODES,
     BoardData,
+    ColumnarData,
     SourceQuotaBatchSampler,
     _apply_fallback_source,
+    _cap_columnar,
     _cap_rows,
     _coerce_dataset_rows,
     _coerce_policy,
+    _concat_columnar,
+    _estimate_columnar_memory,
     _iter_shard_files,
     _load_training_shard,
+    _normalize_source,
+    _rows_from_npz,
+    _rows_from_npz_columnar,
+    _slice_columnar,
     _source_weights,
     apply_source_fraction_limits,
+    apply_source_fraction_limits_columnar,
+    dedup_columnar,
+    describe_columnar,
     describe_rows,
     load_external_training_rows,
     load_some_previous_games,
+    rows_to_columnar,
 )
 
 # === Loss functions ===
