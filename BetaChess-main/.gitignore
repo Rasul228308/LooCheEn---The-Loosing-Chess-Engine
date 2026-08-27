@@ -21,6 +21,9 @@ training_checkpoint*.json
 promotion_history.jsonl
 poc_metrics.jsonl
 benchmark_results.jsonl
+poc_metrics_b8c128.jsonl
+benchmark_results_b8c128.jsonl
+pipeline_run_tiny.err
 resource_calibration.jsonl
 bench_data.jsonl
 *.poc_backup

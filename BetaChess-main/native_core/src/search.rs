@@ -658,6 +658,23 @@ impl Search {
         root.action_idxes[best]
     }
 
+    /// Depth of a node = number of edges from the current root (C1.1).
+    ///
+    /// The TT persists across moves and the tree re-roots after every move,
+    /// so "depth" must mean distance from the *current* root for
+    /// depth-preferred replacement/eviction to be meaningful. Same parent
+    /// walk as `undo_virtual_loss`; O(depth) integer hops, negligible next
+    /// to an NN inference.
+    fn depth_of(&self, leaf: usize) -> u8 {
+        let mut d: u8 = 0;
+        let mut node = leaf;
+        while let Some(p) = self.nodes[node].parent {
+            node = p;
+            d = d.saturating_add(1);
+        }
+        d
+    }
+
     /// Evaluate a batch of leaves via the Python NN callback.
     fn evaluate_leaf_batch(&mut self, py: Python<'_>, leaves: &[usize]) -> PyResult<()> {
         // Deduplicate by node index.
@@ -730,9 +747,11 @@ impl Search {
                 let actions = self.node(l).action_idxes.clone();
                 if !actions.is_empty() {
                     let raw: Vec<f32> = actions.iter().map(|&a| priors_row[a as usize]).collect();
-                    self.tt.store(key, q_val, raw, actions, 0);
+                    let depth = self.depth_of(l);
+                    self.tt.store(key, q_val, raw, actions, depth);
                 } else {
-                    self.tt.store_q_only(key, q_val);
+                    let depth = self.depth_of(l);
+                    self.tt.store_q_only(key, q_val, depth);
                 }
             }
         }
@@ -777,7 +796,8 @@ impl Search {
             if value.is_some() {
                 let v = value.unwrap();
                 let key = self.nodes[leaf].board.key();
-                self.tt.store_q_only(key, v);
+                let depth = self.depth_of(leaf);
+                self.tt.store_q_only(key, v, depth);
                 self.backup(leaf, v);
             } else {
                 self.evaluate_leaf_batch(py, &[leaf])?;
@@ -793,7 +813,8 @@ impl Search {
             let value = self.nodes[leaf].terminal_value();
             if let Some(v) = value {
                 let key = self.nodes[leaf].board.key();
-                self.tt.store_q_only(key, v);
+                let depth = self.depth_of(leaf);
+                self.tt.store_q_only(key, v, depth);
                 self.backup(leaf, v);
                 continue;
             }
