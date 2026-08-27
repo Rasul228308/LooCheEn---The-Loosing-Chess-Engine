@@ -579,10 +579,6 @@ Examples:
         rt.augment_symmetry = False
         print("[CLI] Symmetry augmentation disabled")
 
-    if args.start_iter is not None:
-        start_iteration = args.start_iter
-        print(f"[CLI] Override: start_iteration={start_iteration}")
-
     if args.end_iter is not None:
         rt.num_iterations = args.end_iter
         print(f"[CLI] Override: _num_iterations()={args.end_iter}")
@@ -640,6 +636,10 @@ Examples:
 
     if checkpoint is not None:
         start_iteration = int(checkpoint["last_completed_iteration"]) + 1
+
+    if args.start_iter is not None:
+        start_iteration = args.start_iter
+        print(f"[CLI] Override: start_iteration={start_iteration}")
 
     legacy_info = get_legacy_model_info() if not _no_legacy else None
 

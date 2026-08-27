@@ -468,6 +468,44 @@ class TrainingDataTests(unittest.TestCase):
             self.assertGreaterEqual(idx, 0)
             self.assertLess(idx, len(rows))
 
+    def test_source_quota_sampler_full_epoch_coverage(self):
+        # Pointer-based rewrite must consume every index exactly once per
+        # epoch (the old consumed-set scan did too, but was O(batches*total)).
+        board = chess.variant.AntichessBoard()
+        state = encoding.encode_board(board)
+        policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
+        legal = encoding.legal_action_indices(board)
+        policy[legal[0]] = 1.0
+
+        rows = []
+        for _ in range(70):
+            rows.append([state.copy(), policy.copy(), 0.0, 0.0, 1.0, 1.0, "selfplay", float("nan")])
+        for _ in range(20):
+            rows.append([state.copy(), policy.copy(), 0.0, 0.0, 0.15, 0.0, "lichess", float("nan")])
+        for _ in range(10):
+            rows.append([state.copy(), policy.copy(), 0.0, 0.0, 0.2, 0.0, "book", float("nan")])
+
+        dataset = np.array(rows, dtype=object)
+        board_data = beta_chess.BoardData(dataset)
+        sampler = beta_chess.SourceQuotaBatchSampler(
+            board_data, batch_size=16, source_quotas={"selfplay": 0.7, "lichess": 0.2, "book": 0.1}
+        )
+
+        for _epoch in range(3):
+            seen = set()
+            batches = 0
+            for batch in sampler:
+                batches += 1
+                # every batch full except the final (partial) one
+                if batches < len(sampler):
+                    self.assertEqual(len(batch), 16)
+                self.assertEqual(len(set(batch)), len(batch), "duplicate index within a batch")
+                for idx in batch:
+                    self.assertNotIn(idx, seen, f"index {idx} consumed twice in one epoch")
+                    seen.add(idx)
+            self.assertEqual(seen, set(range(len(rows))), "every index consumed exactly once")
+            self.assertEqual(batches, len(sampler))
+
 
 if __name__ == "__main__":
     unittest.main()

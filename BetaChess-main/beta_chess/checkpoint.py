@@ -190,11 +190,20 @@ def _delete_crash_checkpoint(iteration):
 
 def _cleanup_old_checkpoints(keep_last=3):
     import glob
+    import re
 
     d = _get_checkpoint_defaults()
     prefix = f"current_net_b{d['num_residual_blocks']}c{d['conv_channels']}"
     pattern = f"model_data/{prefix}_iter*.pth.tar"
-    files = sorted(glob.glob(pattern))
+
+    def iter_num(path):
+        m = re.search(r"_iter(\d+)\.pth\.tar$", path)
+        return int(m.group(1)) if m else -1
+
+    # Numeric sort: lexicographic order makes iter10 < iter2, which kept the
+    # wrong checkpoints and deleted the just-trained newest one (2026-08
+    # incident: iter20 + iter18/19/0 deleted, only 7/8/9 survived).
+    files = sorted(glob.glob(pattern), key=iter_num)
     if len(files) <= keep_last:
         return
     for path in files[:-keep_last]:

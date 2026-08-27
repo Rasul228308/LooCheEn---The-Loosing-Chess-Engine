@@ -22,4 +22,5 @@ promotion_history.jsonl
 poc_metrics.jsonl
 benchmark_results.jsonl
 resource_calibration.jsonl
+bench_data.jsonl
 *.poc_backup

@@ -286,7 +286,11 @@ def plan_resources(hw: HardwareProfile, cfg=None, calib: CalibrationResult | Non
         reads_max = _clamp(cap, int(m.num_reads_start), int(m.num_reads_max))
 
     # --- DataLoader / dataset caps (RAM-driven) ------------------------------
-    dataloader_max_workers = _clamp(hw.cpu_threads, 1, 4)
+    # num_workers=0 for the in-memory tensor dataset: measured 9.2 ms/batch
+    # vs 42.7 pre-vectorization, and workers add per-worker dataset pickling
+    # (object arrays: GBs, tensors: raw buffers) with no measurable gain.
+    # CLI --num-workers overrides for experiments.
+    dataloader_max_workers = 0
     bytes_per_position = 80 * 1024
     if hw.ram_total_mb:
         max_train = _clamp(int(hw.ram_total_mb * 1024 * 1024 * 0.45 / bytes_per_position), 5000, 500_000)

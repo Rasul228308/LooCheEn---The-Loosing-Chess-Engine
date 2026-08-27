@@ -118,6 +118,12 @@ class TestPlanFormulas(unittest.TestCase):
         self.assertEqual(p.max_external_positions, int(p.max_train_positions * 1.25))
         self.assertEqual(p.max_replay_positions, int(p.max_train_positions * 0.25))
 
+    def test_dataloader_workers_default_zero(self):
+        # in-memory tensor dataset: measured 9.2ms/batch at nw=0 vs object-array
+        # 42.7; workers add per-worker dataset pickling with no gain.
+        p = plan_resources(CUDA_4C, _cfg(), calib=None)
+        self.assertEqual(p.dataloader_max_workers, 0)
+
     def test_game_budget_from_calibration(self):
         cfg = _cfg()
         cfg.mcts.num_games = 300

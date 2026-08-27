@@ -151,6 +151,14 @@ def train(net, dataset, iteration=0, cfg=None):
     print(
         f"[TIMING] load_external_training_rows = {time.time() - _t0:.1f}s, {len(external_rows) if external_rows else 0} rows"
     )
+    # external_rows and previous_games share row objects with ``rows``; once
+    # ``rows`` has been extended, both are only needed for the prints above.
+    # Free them so their ~200k per-row Python objects are not torn down at
+    # train() return (measured 1.5-20 min under memory pressure).
+    if "external_rows" in locals():
+        del external_rows
+    if "previous_games" in locals():
+        del previous_games
 
     describe_rows(rows, "combined training data")
 
@@ -227,14 +235,25 @@ def train(net, dataset, iteration=0, cfg=None):
 
     # Auto-detect safe num_workers (or use override)
     est_bytes = _estimate_dataset_memory(rows)
+    # The BoardData tensors above hold stacked copies of all training data.
+    # The per-row Python objects (rows list + object array, ~4GB across ~1.5M
+    # numpy allocations) are no longer needed; their teardown at train()
+    # return measured 1.5-20 min under memory pressure. Free early so the
+    # return path stays instant.
+    rows.clear()
+    del dataset
     if force_num_workers is not None:
         nw = force_num_workers
         print(f"[DataLoader] Forced num_workers={nw} (CLI override)")
     else:
         max_nw = plan.dataloader_max_workers if plan is not None else min(4, os.cpu_count() or 2)
-        nw = _safe_num_workers(est_bytes, max_workers=max_nw, safety=0.6, overhead_factor=0.35)
-        if plan is not None:
-            print(f"[RESOURCE] DataLoader num_workers={nw} (auto plan, max {max_nw})")
+        if max_nw == 0:
+            nw = 0
+            print("[RESOURCE] DataLoader num_workers=0 (auto plan: in-memory tensor dataset)")
+        else:
+            nw = _safe_num_workers(est_bytes, max_workers=max_nw, safety=0.6, overhead_factor=0.35)
+            if plan is not None:
+                print(f"[RESOURCE] DataLoader num_workers={nw} (auto plan, max {max_nw})")
 
     if nw == 0:
         print("[DataLoader] Using num_workers=0 (main process only) — slower but safe")
@@ -378,12 +397,23 @@ def train(net, dataset, iteration=0, cfg=None):
                 cum_data_ms = 0.0
                 cum_fwd_ms = 0.0
                 cum_bwd_opt_ms = 0.0
+                cum_gap_ms = 0.0
+                cum_sync_ms = 0.0
+                cum_fetch_ms = 0.0
             else:
                 cum_data_ms = cum_fwd_ms = cum_bwd_opt_ms = 0.0
+                cum_gap_ms = 0.0
+                cum_sync_ms = 0.0
+                cum_fetch_ms = 0.0
 
+            _prev_batch_end = None
+            _epoch_t0 = time.perf_counter()
             for i, data in enumerate(train_loader, 0):
                 if profile_resources:
-                    t0 = time.perf_counter()
+                    batch_start = time.perf_counter()
+                    if _prev_batch_end is not None:
+                        cum_fetch_ms += (batch_start - _prev_batch_end) * 1000.0
+                    t0 = batch_start
                 (
                     state,
                     policy,
@@ -438,6 +468,12 @@ def train(net, dataset, iteration=0, cfg=None):
                     cum_data_ms += (t1 - t0) * 1000.0
                     cum_fwd_ms += (t2 - t1) * 1000.0
                     cum_bwd_opt_ms += (t3 - t2) * 1000.0
+                    cum_gap_ms += (time.perf_counter() - t0) * 1000.0 - (t3 - t0) * 1000.0
+                    # how far the GPU queue is behind: ~gap if GPU-bound,
+                    # ~0 if the CPU is stalling on something else
+                    torch.cuda.synchronize()
+                    cum_sync_ms += (time.perf_counter() - t3) * 1000.0
+                    _prev_batch_end = time.perf_counter()
 
                 if (i + 1) % t.print_interval == 0:
                     q_pred = wdl_to_q(value_pred[0]).item()
@@ -541,7 +577,9 @@ def train(net, dataset, iteration=0, cfg=None):
             )
             if profile_resources:
                 print(
-                    f"Epoch timing: data_load={cum_data_ms:.0f}ms "
+                    f"Epoch timing: data_load={cum_data_ms:.0f}ms fetch={cum_fetch_ms:.0f}ms "
+                    f"gap={cum_gap_ms:.0f}ms sync={cum_sync_ms:.0f}ms "
+                    f"wall={(time.perf_counter() - _epoch_t0) * 1000:.0f}ms "
                     f"forward={cum_fwd_ms:.0f}ms backward+opt={cum_bwd_opt_ms:.0f}ms "
                     f"({cum_data_ms / batches:.2f}/{cum_fwd_ms / batches:.2f}/{cum_bwd_opt_ms / batches:.2f}ms per batch)"
                 )
