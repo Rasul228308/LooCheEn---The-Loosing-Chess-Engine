@@ -1056,6 +1056,35 @@ def dedup_columnar(cd):
     return _slice_columnar(cd, first_idx)
 
 
+def policy_target_stats(cd):
+    """Sparse-policy target statistics: per-row entropy (mean/p10/p90) and
+    mean support (legal-action count) over a ColumnarData.
+
+    Pure function of the CSR triple; the lifecycle row reports it per
+    iteration to flag low self-play target diversity (low entropy and/or
+    tiny support on the fresh self-play slice).
+    """
+    if cd is None or len(cd) == 0:
+        return {
+            "entropy_mean": None,
+            "entropy_p10": None,
+            "entropy_p90": None,
+            "mean_support": None,
+        }
+    probs = cd.policy_probs
+    row_ptr = cd.policy_row_ptr
+    support = np.diff(row_ptr)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        logs = np.where(probs > 0.0, probs * np.log(probs), 0.0)
+    entropy = -np.add.reduceat(logs, row_ptr[:-1])
+    return {
+        "entropy_mean": float(np.mean(entropy)),
+        "entropy_p10": float(np.percentile(entropy, 10)),
+        "entropy_p90": float(np.percentile(entropy, 90)),
+        "mean_support": float(np.mean(support)),
+    }
+
+
 def load_some_previous_games(iteration):
     """Load replay rows from previous iterations as a single ColumnarData.
 

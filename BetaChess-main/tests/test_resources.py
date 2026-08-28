@@ -174,5 +174,82 @@ class TestPlanFormulas(unittest.TestCase):
         self.assertIsNone(p.train_batch_size)
 
 
+class PreflightChecksTests(unittest.TestCase):
+    def test_recipe_spec_all_pass(self):
+        from resources import preflight_checks
+
+        resolved = {
+            "effective_games_budget": 650,
+            "effective_epochs": 24,
+            "effective_train_positions": 188380,
+            "effective_batch_size": 512,
+            "effective_grad_accum": 2,
+            "effective_selfplay_reads": 300,
+            "promotion_mode": "shadow",
+            "benchmark_enabled": False,
+        }
+        checks = preflight_checks(resolved)
+        self.assertEqual(len(checks), 8)
+        self.assertTrue(all(c["ok"] for c in checks), checks)
+
+    def test_recipe_spec_fails_on_fallback_plan(self):
+        from resources import preflight_checks
+
+        # The calibrator falling back (no budget, settings batch/accum):
+        # the preflight must catch it BEFORE the run.
+        resolved = {
+            "effective_games_budget": None,
+            "effective_epochs": 24,
+            "effective_train_positions": 188380,
+            "effective_batch_size": 256,
+            "effective_grad_accum": 1,
+            "effective_selfplay_reads": 350,
+            "promotion_mode": "shadow",
+            "benchmark_enabled": False,
+        }
+        checks = preflight_checks(resolved)
+        failed = {c["key"] for c in checks if not c["ok"]}
+        self.assertIn("effective_games_budget", failed)
+        self.assertIn("effective_batch_size", failed)
+        self.assertIn("effective_grad_accum", failed)
+        self.assertTrue(any(not c["ok"] for c in checks))
+
+    def test_micro_regime_budget_fails(self):
+        from resources import preflight_checks
+
+        # The 40-game micro-regime (or any budget below the floor) must FAIL.
+        resolved = {
+            "effective_games_budget": 40,
+            "effective_epochs": 24,
+            "effective_train_positions": 188380,
+            "effective_batch_size": 512,
+            "effective_grad_accum": 2,
+            "effective_selfplay_reads": 300,
+            "promotion_mode": "shadow",
+            "benchmark_enabled": False,
+        }
+        checks = preflight_checks(resolved)
+        failed = {c["key"] for c in checks if not c["ok"]}
+        self.assertIn("effective_games_budget", failed)
+
+    def test_train_positions_tolerance(self):
+        from resources import preflight_checks
+
+        base = {
+            "effective_games_budget": 787,
+            "effective_epochs": 24,
+            "effective_batch_size": 512,
+            "effective_grad_accum": 2,
+            "effective_selfplay_reads": 300,
+            "promotion_mode": "shadow",
+            "benchmark_enabled": False,
+        }
+        ok = preflight_checks({**base, "effective_train_positions": 197799})
+        self.assertTrue(all(c["ok"] for c in ok))
+        bad = preflight_checks({**base, "effective_train_positions": 150000})
+        failed = {c["key"] for c in bad if not c["ok"]}
+        self.assertIn("effective_train_positions", failed)
+
+
 if __name__ == "__main__":
     unittest.main()

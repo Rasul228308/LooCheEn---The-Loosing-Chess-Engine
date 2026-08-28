@@ -32,6 +32,7 @@ from beta_chess.data_loader import (
     dense_to_sparse,
     describe_columnar,
     describe_rows,
+    policy_target_stats,
     rows_to_columnar,
 )
 
@@ -330,6 +331,38 @@ class VectorizedOpsTests(unittest.TestCase):
         # Same totals in both representations.
         for line in out_legacy.strip().splitlines()[1:]:
             self.assertIn(line.strip(), out_columnar)
+
+    def test_policy_target_stats_uniform_entropy(self):
+        # 3 rows x 2 actions each, uniform 0.5/0.5 -> entropy ln(2) per row.
+        indices = np.array([0, 1, 2, 3, 4, 5], dtype=np.int64)
+        probs = np.full(6, 0.5, dtype=np.float32)
+        row_ptr = np.array([0, 2, 4, 6], dtype=np.int64)
+        cd = rows_to_columnar(_make_rows(1))
+        cd.policy_indices = indices
+        cd.policy_probs = probs
+        cd.policy_row_ptr = row_ptr
+        s = policy_target_stats(cd)
+        self.assertAlmostEqual(s["entropy_mean"], float(np.log(2.0)), places=5)
+        self.assertAlmostEqual(s["entropy_p10"], float(np.log(2.0)), places=5)
+        self.assertAlmostEqual(s["entropy_p90"], float(np.log(2.0)), places=5)
+        self.assertEqual(s["mean_support"], 2.0)
+
+    def test_policy_target_stats_concentrated_lower_entropy(self):
+        # One deterministic row (entropy 0) vs one uniform row -> mean = ln(2)/2.
+        indices = np.array([0, 1, 2], dtype=np.int64)
+        probs = np.array([1.0, 0.5, 0.5], dtype=np.float32)
+        row_ptr = np.array([0, 1, 3], dtype=np.int64)
+        cd = rows_to_columnar(_make_rows(1))
+        cd.policy_indices = indices
+        cd.policy_probs = probs
+        cd.policy_row_ptr = row_ptr
+        s = policy_target_stats(cd)
+        self.assertAlmostEqual(s["entropy_mean"], float(np.log(2.0)) / 2.0, places=5)
+        self.assertEqual(s["mean_support"], 1.5)
+
+    def test_policy_target_stats_empty(self):
+        self.assertIsNone(policy_target_stats(None)["entropy_mean"])
+        self.assertIsNone(policy_target_stats(None)["mean_support"])
 
 
 class FromColumnsTests(unittest.TestCase):

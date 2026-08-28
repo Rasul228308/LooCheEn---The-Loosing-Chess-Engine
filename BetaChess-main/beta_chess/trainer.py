@@ -46,6 +46,7 @@ from beta_chess.data_loader import (
     describe_columnar,
     load_external_training_rows,
     load_some_previous_games,
+    policy_target_stats,
     rows_to_columnar,
 )
 from beta_chess.loss import ChessLoss, get_q_loss_weight, wdl_to_q
@@ -92,6 +93,13 @@ def set_device(device):
     """Override the cached device (used by pipeline --device CLI flag)."""
     global _DEVICE
     _DEVICE = device
+
+
+def _last_finite(xs):
+    """Last non-NaN value of a per-epoch loss list (val lists carry NaN
+    placeholders on skipped validation epochs)."""
+    finite = [float(x) for x in xs if x is not None and x == x]
+    return finite[-1] if finite else None
 
 
 def train(net, dataset, iteration=0, cfg=None):
@@ -156,6 +164,13 @@ def train(net, dataset, iteration=0, cfg=None):
             "nan": False,
         }
 
+    # Self-play slice statistics BEFORE replay/external mixing: target
+    # entropy/support diversity and per-source row counts (lifecycle row).
+    _selfplay_stats = policy_target_stats(cd)
+    _source_histogram = {}
+    codes, counts = np.unique(cd.sources, return_counts=True)
+    _source_histogram = {int(c): int(n) for c, n in zip(codes, counts, strict=False)}
+
     _t0 = time.time()
     previous_games = load_some_previous_games(iteration - 1)
     if previous_games is not None and len(previous_games) > 0:
@@ -192,6 +207,7 @@ def train(net, dataset, iteration=0, cfg=None):
 
     # Deduplicate by exact state bytes, vectorized (np.unique over a uint8
     # view) — replaces the per-row tobytes() hashing loop (~26 s at 165k).
+    total_rows_before_dedup = len(cd)
     deduped_cd = dedup_columnar(cd)
     if len(deduped_cd) < len(cd):
         print(f"Deduplication: {len(cd)} -> {len(deduped_cd)} ({len(cd) - len(deduped_cd)} duplicates removed)")
@@ -252,6 +268,7 @@ def train(net, dataset, iteration=0, cfg=None):
     _base_flat = torch.cat([p.detach().reshape(-1) for p in net.parameters()]).to(DEVICE)
     _optimizer_steps = 0
     _batches_consumed = 0
+    _grad_norms = []
 
     split_idx = max(1, int(len(cd) * 0.85))
     if split_idx >= len(cd):
@@ -268,6 +285,7 @@ def train(net, dataset, iteration=0, cfg=None):
 
     # Auto-detect safe num_workers (or use override)
     est_bytes = _estimate_columnar_memory(cd)
+    _unique_rows_after_dedup = len(cd)
     # The combined arrays are only needed for the split above; dropping the
     # reference frees plain numpy buffers (the legacy path needed an explicit
     # early-free here because per-row Python objects were slow to tear down —
@@ -495,7 +513,8 @@ def train(net, dataset, iteration=0, cfg=None):
                 scaler.scale(loss).backward()
                 if (i + 1) % accum_steps == 0:
                     scaler.unscale_(optimizer)
-                    torch.nn.utils.clip_grad_norm_(net.parameters(), t.grad_clip_norm)
+                    grad_total = torch.nn.utils.clip_grad_norm_(net.parameters(), t.grad_clip_norm)
+                    _grad_norms.append(float(grad_total))
                     scaler.step(optimizer)
                     scaler.update()
                     optimizer.zero_grad(set_to_none=True)
@@ -925,14 +944,35 @@ def train(net, dataset, iteration=0, cfg=None):
             "param_delta_norm": round(_param_delta_norm, 6),
             "optimizer_steps": _optimizer_steps,
             "batches_consumed": _batches_consumed,
+            # Per-head losses (policy/value/moves-left), not just the total:
+            # the train/val gap per head is the overfit-detection signal.
+            "final_train_policy_loss": _last_finite(train_policy_losses),
+            "final_train_value_loss": _last_finite(train_value_losses),
+            "final_train_moves_left_loss": _last_finite(train_moves_left_losses),
+            "final_val_policy_loss": _last_finite(val_policy_losses),
+            "final_val_value_loss": _last_finite(val_value_losses),
+            "final_val_moves_left_loss": _last_finite(val_moves_left_losses),
+            # Gradient/update stats: clip_grad_norm_ returns the pre-clip
+            # total norm (cheap, no extra computation).
+            "grad_norm_mean": round(float(np.mean(_grad_norms)), 4) if _grad_norms else None,
+            "grad_norm_max": round(float(np.max(_grad_norms)), 4) if _grad_norms else None,
+            # Data composition: unique-state count and per-source rows.
+            "total_rows_before_dedup": total_rows_before_dedup,
+            "unique_rows_after_dedup": _unique_rows_after_dedup,
+            "source_histogram": _source_histogram,
+            "selfplay_target_entropy_mean": _selfplay_stats.get("entropy_mean"),
+            "selfplay_target_entropy_p10": _selfplay_stats.get("entropy_p10"),
+            "selfplay_target_entropy_p90": _selfplay_stats.get("entropy_p90"),
+            "selfplay_mean_support": _selfplay_stats.get("mean_support"),
             # Resolved runtime values (settings/plan/CLI-override agnostic):
             # the lifecycle row records what was actually executed.
             "max_train_positions": max_train,
             "external_rows_loaded": _external_rows_loaded,
             "replay_rows_loaded": _replay_rows_loaded,
             "effective_epochs": int(t.num_epochs),
-            "effective_batch_size": int(t.batch_size),
-            "effective_grad_accum": 1,
+            "effective_batch_size": int(batch_size),
+            "effective_grad_accum": int(accum_steps),
+            "effective_total_batch": int(batch_size * accum_steps),
             "effective_learning_rate": float(t.learning_rate),
         }
         print(

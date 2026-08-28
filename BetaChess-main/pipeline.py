@@ -207,6 +207,54 @@ def _effective_replay_window():
         return None
 
 
+def _run_preflight(iteration):
+    """Resolve the effective runtime values the upcoming run WILL use and
+    assert the recipe-restoration spec, before consuming hours of compute.
+
+    Runs AFTER startup calibration + plan construction (main() ordering),
+    so the values here are exactly what the loop will execute. Exits 1 on
+    any violation (e.g. the calibrator fell back to a different plan).
+    """
+    import resources as _resources
+    from config import load_config
+
+    cfg = load_config()
+    plan = _resources.get_plan(cfg)
+    tb = cfg.training
+    resolved = {
+        "effective_games_budget": _effective_games_total(),
+        "effective_epochs": int(tb.num_epochs),
+        "effective_train_positions": plan.max_train_positions if plan is not None else None,
+        "effective_batch_size": (
+            plan.train_batch_size
+            if plan is not None and plan.train_batch_size is not None
+            else int(tb.batch_size)
+        ),
+        "effective_grad_accum": (
+            plan.gradient_accumulation_steps
+            if plan is not None and plan.gradient_accumulation_steps is not None
+            else int(tb.gradient_accumulation_steps)
+        ),
+        "effective_selfplay_reads": _scheduled_reads(iteration),
+        "promotion_mode": str(cfg.evaluation.promotion_mode),
+        "benchmark_enabled": bool(cfg.benchmark.enabled),
+    }
+    checks = _resources.preflight_checks(resolved)
+    print("=== PREFLIGHT (recipe-restoration spec) ===")
+    print(f"  iteration range: start={iteration} end={_num_iterations()} "
+          f"spacing={getattr(cfg.evaluation, 'promotion_every_n_iters', 5)}")
+    for c in checks:
+        status = "PASS" if c["ok"] else "FAIL"
+        print(f"  [{status}] {c['key']}: actual={c['actual']}  expected {c['expected']}")
+    failed = [c for c in checks if not c["ok"]]
+    if failed:
+        print(f"[PREFLIGHT] {len(failed)} violation(s) — aborting BEFORE the run "
+              f"(the intended experiment would not execute)")
+        return 1
+    print("[PREFLIGHT] all checks passed — the run executes under the intended recipe")
+    return 0
+
+
 def _mcts_threads():
     """torch threads per worker in the main process (informational only —
     spawned workers set their own threads in MCTS_self_play)."""
@@ -801,6 +849,12 @@ Examples:
         help="Skip legacy self-play generation even on fresh start",
     )
     parser.add_argument(
+        "--preflight-only",
+        action="store_true",
+        help="Resolve + assert the effective runtime recipe (preflight spec) and exit "
+        "without running any iteration; exit code 1 on any violation",
+    )
+    parser.add_argument(
         "--quiet",
         action="store_true",
         help="Minimal output: iteration number + score + time only",
@@ -962,6 +1016,8 @@ Examples:
 
     try:
         _RUN_BASE_ITER = start_iteration
+        if args.preflight_only:
+            sys.exit(_run_preflight(start_iteration))
         _t_start = time.time()
         for iteration in range(start_iteration, _num_iterations()):
             max_runtime_minutes = _resolved()["cfg"].runtime.max_runtime_minutes

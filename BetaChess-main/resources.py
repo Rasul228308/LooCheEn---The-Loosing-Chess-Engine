@@ -164,6 +164,47 @@ def get_calibration() -> CalibrationResult | None:
     return _CALIBRATION
 
 
+PREFLIGHT_EXPECTED_TRAIN_POSITIONS = 188_380
+# Calibration-derived game budget is noisy (+-6% run-to-run, measured on 16
+# games): at time_budget 26 min it lands ~650-730. The floor guards the real
+# risk — a fallback to the 40-game micro-regime or a no-calibration plan —
+# not calibration noise.
+PREFLIGHT_MIN_GAMES = 600
+
+
+def preflight_checks(resolved: dict) -> list[dict]:
+    """Check resolved runtime values against the recipe-restoration spec.
+
+    Pure function over a resolved-values dict; the pipeline preflight
+    (--preflight-only) prints the table and aborts before a long run when
+    the auto-plan falls back to something other than the intended recipe.
+    Returns [{"key", "ok", "actual", "expected"}, ...].
+    """
+    t = PREFLIGHT_EXPECTED_TRAIN_POSITIONS
+    checks = [
+        ("effective_games_budget", resolved.get("effective_games_budget"),
+         lambda v: v is not None and v >= PREFLIGHT_MIN_GAMES, f">= {PREFLIGHT_MIN_GAMES}"),
+        ("effective_epochs", resolved.get("effective_epochs"),
+         lambda v: v == 24, "== 24"),
+        ("effective_train_positions", resolved.get("effective_train_positions"),
+         lambda v: v is not None and abs(v - t) <= 0.05 * t, f"within +-5% of {t}"),
+        ("effective_batch_size", resolved.get("effective_batch_size"),
+         lambda v: v == 512, "== 512"),
+        ("effective_grad_accum", resolved.get("effective_grad_accum"),
+         lambda v: v == 2, "== 2"),
+        ("effective_selfplay_reads", resolved.get("effective_selfplay_reads"),
+         lambda v: v is not None and v <= 350, "<= 350"),
+        ("promotion_mode", resolved.get("promotion_mode"),
+         lambda v: v == "shadow", "== shadow"),
+        ("benchmark_enabled", resolved.get("benchmark_enabled"),
+         lambda v: v is False, "== false"),
+    ]
+    return [
+        {"key": key, "ok": bool(pred(actual)), "actual": actual, "expected": expected}
+        for key, actual, pred, expected in checks
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Resource plan
 # ---------------------------------------------------------------------------
