@@ -191,6 +191,83 @@ def _mcts_threads():
 _PINNED_BASELINE = None
 
 
+def _sha1_file(path):
+    """Content hash of a checkpoint (training-lifecycle provenance)."""
+    import hashlib
+
+    h = hashlib.sha1()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def _record_training_lifecycle(iteration, input_path, output_path, train_metrics, promo=None):
+    """Append the per-iteration training-lifecycle row.
+
+    The iter20-23 incident (2026-08-28): every trained candidate was
+    reverted to the baseline by the old promotion gate's copy2, producing
+    byte-identical checkpoints while training reported success. This row
+    records the input/output hashes plus the progress metrics so any future
+    no-op is visible even before the fail-fast fires.
+    """
+    row = {
+        "iteration": iteration,
+        "input_checkpoint": input_path,
+        "output_checkpoint": output_path,
+        "input_hash": _sha1_file(input_path),
+        "output_hash": _sha1_file(output_path),
+        "param_delta_norm": train_metrics.get("param_delta_norm"),
+        "optimizer_steps": train_metrics.get("optimizer_steps"),
+        "batches_consumed": train_metrics.get("batches_consumed"),
+        "epochs": train_metrics.get("epochs"),
+        "final_train_loss": train_metrics.get("final_train_loss"),
+        "best_val_loss": train_metrics.get("best_val_loss"),
+        "overfit": train_metrics.get("overfit"),
+        "nan": train_metrics.get("nan"),
+    }
+    if promo:
+        row["promotion_status"] = promo.get("promotion_status")
+    with open("training_lifecycle.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, sort_keys=True) + "\n")
+    print(
+        f"[LIFECYCLE] iter{iteration}: input={str(row['input_hash'])[:8]} "
+        f"output={str(row['output_hash'])[:8]} delta={row['param_delta_norm']} "
+        f"steps={row['optimizer_steps']} batches={row['batches_consumed']}"
+    )
+
+
+def _fail_fast_on_noop(iteration, input_path, output_path, train_metrics):
+    """Fail fast when training reported success but the checkpoint did not change.
+
+    Guards against any future carry-forward/rollback/zero-gradient regression
+    (the iter20-23 incident). A no-op iteration must NOT be labeled completed.
+    """
+    if not train_metrics:
+        return
+    epochs = int(train_metrics.get("epochs", 0) or 0)
+    if epochs <= 0:
+        return  # explicit skip path (e.g., no training rows)
+    in_hash = _sha1_file(input_path)
+    out_hash = _sha1_file(output_path)
+    delta = train_metrics.get("param_delta_norm")
+    if out_hash is not None and out_hash == in_hash and (delta is None or float(delta) < 1e-9):
+        print(
+            f"\n[TRAINING-NOOP] iteration {iteration}: training ran {epochs} epochs "
+            f"but output checkpoint == input checkpoint (hash {out_hash[:8]}); "
+            f"param_delta_norm={delta}. Marking iteration invalid and stopping."
+        )
+        save_checkpoint(iteration, status="training_noop")
+        raise RuntimeError(
+            f"training_noop_checkpoint at iteration {iteration}: output hash == input hash "
+            f"({out_hash[:8]}) with delta {delta} after {epochs} epochs — a carry-forward/"
+            f"rollback regression; the checkpoint lineage must be fixed before continuing."
+        )
+
+
 def _resolve_pinned_baseline():
     """Resolve the pinned-baseline checkpoint for the SPRT gate.
 
@@ -409,6 +486,15 @@ def run_net_training(iteration, cfg=None):
     best_checkpoint, train_metrics = train(net, datasets, iteration, cfg=cfg)
     if best_checkpoint is None or os.path.abspath(best_checkpoint) != os.path.abspath(save_as):
         save_model_checkpoint(net, save_as)
+
+    _record_training_lifecycle(
+        iteration=iteration,
+        input_path=net_to_train,
+        output_path=save_as,
+        train_metrics=train_metrics,
+        promo=None,
+    )
+    _fail_fast_on_noop(iteration, net_to_train, save_as, train_metrics)
 
     print(f"Training iteration {iteration} completed, saved to {save_as}")
 

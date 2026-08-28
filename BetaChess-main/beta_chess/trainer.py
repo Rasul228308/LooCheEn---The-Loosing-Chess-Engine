@@ -242,6 +242,15 @@ def train(net, dataset, iteration=0, cfg=None):
         scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=t.lr_step_size, gamma=t.lr_gamma)
     scaler = torch.amp.GradScaler("cuda", enabled=torch.cuda.is_available())
 
+    # Training-progress invariant: snapshot the net's flattened parameters at
+    # entry so the pipeline can verify the checkpoint ACTUALLY changed after
+    # training (the iter20-23 incident: the old gate reverted every trained
+    # candidate to the baseline, producing byte-identical checkpoints while
+    # training reported success).
+    _base_flat = torch.cat([p.detach().reshape(-1) for p in net.parameters()]).to(DEVICE)
+    _optimizer_steps = 0
+    _batches_consumed = 0
+
     split_idx = max(1, int(len(cd) * 0.85))
     if split_idx >= len(cd):
         split_idx = len(cd) - 1
@@ -488,6 +497,8 @@ def train(net, dataset, iteration=0, cfg=None):
                     scaler.step(optimizer)
                     scaler.update()
                     optimizer.zero_grad(set_to_none=True)
+                    _optimizer_steps += 1
+                _batches_consumed += 1
                 if profile_resources:
                     t3 = time.perf_counter()
                 total_train_loss += loss.item()
@@ -897,13 +908,26 @@ def train(net, dataset, iteration=0, cfg=None):
                 if streak >= t.overfit_val_rise_streak:
                     overfit = True
                     break
+        # Training-progress invariant metrics: the flattened-parameter delta
+        # between train() entry and exit, plus the actual optimizer steps and
+        # batches consumed. The pipeline fail-fasts when training reports
+        # success but the delta is ~0 (no-op checkpoint).
+        _final_flat = torch.cat([p.detach().reshape(-1) for p in net.parameters()]).to(DEVICE)
+        _param_delta_norm = float((_final_flat - _base_flat).norm().item())
         train_metrics = {
             "final_train_loss": float(train_losses[-1]) if train_losses else None,
             "best_val_loss": float(best_val_loss) if val_losses else None,
             "epochs": len(train_losses),
             "overfit": overfit,
             "nan": bool(train_losses and not np.isfinite(train_losses[-1])),
+            "param_delta_norm": round(_param_delta_norm, 6),
+            "optimizer_steps": _optimizer_steps,
+            "batches_consumed": _batches_consumed,
         }
+        print(
+            f"[TRAIN-PROGRESS] epochs={len(train_losses)} optimizer_steps={_optimizer_steps} "
+            f"batches={_batches_consumed} param_delta_norm={_param_delta_norm:.6g}"
+        )
 
         if saved_best:
             load_model_checkpoint(net, best_checkpoint_path, strict=True)

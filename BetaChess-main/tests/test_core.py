@@ -516,6 +516,35 @@ class TrainingDataTests(unittest.TestCase):
             self.assertEqual(seen, set(range(len(rows))), "every index consumed exactly once")
             self.assertEqual(batches, len(sampler))
 
+    def test_training_noop_fail_fast(self):
+        # The iter20-23 incident guard: training that reports success but
+        # produces a byte-identical checkpoint must raise and mark the
+        # iteration invalid (never a false 'completed' label).
+        import shutil
+
+        from pipeline import _fail_fast_on_noop
+
+        ckpt_backup = "training_checkpoint.json"
+        backup = None
+        if os.path.exists(ckpt_backup):
+            backup = ckpt_backup + ".testbak"
+            shutil.copy2(ckpt_backup, backup)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                p = os.path.join(tmp, "ckpt.pth.tar")
+                with open(p, "wb") as f:
+                    f.write(b"identical-bytes")
+                with self.assertRaises(RuntimeError):
+                    _fail_fast_on_noop(0, p, p, {"epochs": 5, "param_delta_norm": 0.0})
+                # No-op with a large delta (real training) must NOT raise.
+                _fail_fast_on_noop(0, p, p, {"epochs": 5, "param_delta_norm": 1.0})
+                # Explicit skip path (epochs == 0) must NOT raise.
+                _fail_fast_on_noop(0, p, p, {"epochs": 0, "param_delta_norm": None})
+        finally:
+            if backup:
+                shutil.copy2(backup, ckpt_backup)
+                os.remove(backup)
+
 
 if __name__ == "__main__":
     unittest.main()
