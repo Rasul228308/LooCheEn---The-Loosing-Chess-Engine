@@ -22,18 +22,18 @@ BASE = object()
 def _stub_always_win(model_white, model_black, **kwargs):
     """Candidate wins both colors of every pair."""
     if model_white is CAND:
-        return ("1-0", [])
-    return ("0-1", [])
+        return ("1-0", [], "variant_win_white")
+    return ("0-1", [], "variant_win_black")
 
 
 def _stub_always_lose(model_white, model_black, **kwargs):
     if model_white is BASE:
-        return ("1-0", [])
-    return ("0-1", [])
+        return ("1-0", [], "variant_win_white")
+    return ("0-1", [], "variant_win_black")
 
 
 def _stub_always_draw(model_white, model_black, **kwargs):
-    return ("1/2-1/2", [])
+    return ("1/2-1/2", [], "threefold_repetition")
 
 
 class EloHypothesisTests(unittest.TestCase):

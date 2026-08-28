@@ -5,11 +5,23 @@ Pins the metric conventions before they rank candidates:
   reference root-child Q, side-to-move perspective; R >= 0 by construction.
 - policy CE/KL over the legal-action support (reference as the reference).
 - top-k overlap; entropy; suite filters (sub-suite assignment).
+- paired per-position comparison statistics: positive=better deltas,
+  metric-aware tie tolerance, improve/tie/worsen, distribution summaries,
+  seed-fixed bootstrap CI (conditional on the frozen suite).
 """
 
 import unittest
 
-from tools.benchmark_search_quality import _entropy, _policy_ce_kl, _topk_overlap
+from tools.benchmark_search_quality import (
+    _entropy,
+    _policy_ce_kl,
+    _topk_overlap,
+    bootstrap_ci,
+    classify_deltas,
+    paired_delta,
+    summarize_deltas,
+    tie_tolerance,
+)
 
 
 class MetricConventionTests(unittest.TestCase):
@@ -51,6 +63,58 @@ class MetricConventionTests(unittest.TestCase):
             regret = ref_q[a_star] - ref_q[chosen]
             self.assertGreaterEqual(regret, 0.0)
         self.assertEqual(ref_q[a_star] - ref_q[a_star], 0.0)
+
+
+class PairedComparisonTests(unittest.TestCase):
+    def test_paired_delta_sign_convention(self):
+        # Positive = better for every metric at reporting time.
+        self.assertAlmostEqual(paired_delta("top1_overlap", 0.3, 0.5), 0.2)
+        self.assertAlmostEqual(paired_delta("top1_overlap", 0.5, 0.3), -0.2)
+        self.assertAlmostEqual(paired_delta("policy_kl", 0.5, 0.3), 0.2)  # lower-better
+        self.assertAlmostEqual(paired_delta("policy_kl", 0.3, 0.5), -0.2)
+        self.assertAlmostEqual(paired_delta("action_regret", 0.2, 0.1), 0.1)
+
+    def test_tie_tolerance_metric_aware(self):
+        self.assertEqual(tie_tolerance("top1_overlap", 0.4), 0.0)      # exact
+        self.assertEqual(tie_tolerance("legal_policy_mass", 1.0), 0.0)
+        # continuous: |d| < max(1e-6, 1e-3 * |m|)
+        self.assertAlmostEqual(tie_tolerance("policy_kl", 0.0), 1e-6)
+        self.assertAlmostEqual(tie_tolerance("policy_kl", 0.5), 5e-4)
+        self.assertAlmostEqual(tie_tolerance("value_error", 2.0), 2e-3)
+
+    def test_classify_deltas(self):
+        # Continuous metric with tolerance 5e-4 (baseline 0.5).
+        deltas = {"p1": 0.01, "p2": 0.0001, "p3": -0.01, "p4": 0.0002}
+        improve, tie, worsen = classify_deltas(deltas, "policy_kl", 0.5)
+        self.assertEqual((improve, tie, worsen), (1, 2, 1))
+        # Exact metric: no tolerance.
+        improve, tie, worsen = classify_deltas({"p1": 1e-9, "p2": 0.0}, "top1_overlap", 0.5)
+        self.assertEqual((improve, tie, worsen), (1, 1, 0))
+
+    def test_summarize_deltas(self):
+        deltas = {"p1": 1.0, "p2": 2.0, "p3": 3.0, "p4": 4.0}
+        s = summarize_deltas(deltas)
+        self.assertAlmostEqual(s["mean"], 2.5)
+        self.assertAlmostEqual(s["median"], 2.5)
+        self.assertAlmostEqual(s["q25"], 1.75)
+        self.assertAlmostEqual(s["q75"], 3.25)
+        self.assertAlmostEqual(s["p10"], 1.3)
+        self.assertAlmostEqual(s["p90"], 3.7)
+
+    def test_bootstrap_ci_seed_fixed_and_contains_mean(self):
+        import numpy as np
+
+        rng = np.random.RandomState(42)
+        deltas = {f"p{i}": float(v) for i, v in enumerate(rng.normal(0.1, 0.3, 120))}
+        vals = np.array(list(deltas.values()))
+        ci1 = bootstrap_ci(deltas, n_resamples=2000, seed=7)
+        ci2 = bootstrap_ci(deltas, n_resamples=2000, seed=7)
+        self.assertEqual(ci1["lo"], ci2["lo"])
+        self.assertEqual(ci1["hi"], ci2["hi"])
+        self.assertLessEqual(ci1["lo"], float(vals.mean()))
+        self.assertGreaterEqual(ci1["hi"], float(vals.mean()))
+        self.assertEqual(ci1["seed"], 7)
+        self.assertEqual(ci1["resamples"], 2000)
 
 
 if __name__ == "__main__":

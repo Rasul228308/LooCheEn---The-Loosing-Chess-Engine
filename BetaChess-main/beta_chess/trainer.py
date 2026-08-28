@@ -184,6 +184,8 @@ def train(net, dataset, iteration=0, cfg=None):
     # Columnar arrays need no early-free dance: dropping the references
     # here frees plain numpy buffers (the legacy rows/external objects that
     # needed rows.clear()/del live only on the legacy fallback path).
+    _external_rows_loaded = len(external_cd) if external_cd is not None else 0
+    _replay_rows_loaded = len(previous_games) if previous_games is not None else 0
     del previous_games, external_cd
 
     describe_columnar(cd, "combined training data")
@@ -923,6 +925,15 @@ def train(net, dataset, iteration=0, cfg=None):
             "param_delta_norm": round(_param_delta_norm, 6),
             "optimizer_steps": _optimizer_steps,
             "batches_consumed": _batches_consumed,
+            # Resolved runtime values (settings/plan/CLI-override agnostic):
+            # the lifecycle row records what was actually executed.
+            "max_train_positions": max_train,
+            "external_rows_loaded": _external_rows_loaded,
+            "replay_rows_loaded": _replay_rows_loaded,
+            "effective_epochs": int(t.num_epochs),
+            "effective_batch_size": int(t.batch_size),
+            "effective_grad_accum": 1,
+            "effective_learning_rate": float(t.learning_rate),
         }
         print(
             f"[TRAIN-PROGRESS] epochs={len(train_losses)} optimizer_steps={_optimizer_steps} "

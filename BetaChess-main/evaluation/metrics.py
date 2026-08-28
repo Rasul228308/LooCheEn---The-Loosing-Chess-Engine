@@ -90,11 +90,12 @@ def holdout_policy_metrics(net, cd, device, batch=256):
     preds, targets = [], []
     with torch.no_grad():
         for i in range(0, len(cd), batch):
-            states = cd.states[i : i + batch]
-            s, e = int(cd.policy_row_ptr[i]), int(cd.policy_row_ptr[i + batch])
+            j = min(i + batch, len(cd))
+            states = cd.states[i:j]
+            s, e = int(cd.policy_row_ptr[i]), int(cd.policy_row_ptr[j])
             indices = torch.from_numpy(cd.policy_indices[s:e]).to(device)
             probs = torch.from_numpy(cd.policy_probs[s:e]).float().to(device)
-            row_ptr = torch.from_numpy(cd.policy_row_ptr[i : i + batch + 1] - cd.policy_row_ptr[i]).to(device)
+            row_ptr = torch.from_numpy(cd.policy_row_ptr[i : j + 1] - cd.policy_row_ptr[i]).to(device)
             policy, _, _ = net(
                 torch.from_numpy(np.ascontiguousarray(states.transpose(0, 3, 1, 2))).to(device)
             )
@@ -103,7 +104,7 @@ def holdout_policy_metrics(net, cd, device, batch=256):
             preds.append(policy.cpu().numpy().argmax(1))
             # Per-row max-mass target index (k=0 -> -1).
             k = (row_ptr[1:] - row_ptr[:-1]).cpu().numpy()
-            targets_row = np.full(len(cd[i : i + batch]), -1, dtype=np.int64)
+            targets_row = np.full(len(k), -1, dtype=np.int64)
             for r in range(len(k)):
                 if k[r] > 0:
                     seg = slice(int(row_ptr[r]), int(row_ptr[r + 1]))

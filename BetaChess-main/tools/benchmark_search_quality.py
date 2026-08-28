@@ -52,7 +52,98 @@ from search.mcts_legacy import _mcts_params, select_action_by_temperature
 
 SUITE_DEFAULT = "search_quality_suite.json"
 DASHBOARD_DEFAULT = "search_quality_dashboard.jsonl"
+COMPARISON_DEFAULT = "search_quality_comparison.jsonl"
 ENGINE_VERSION = "legacy_mcts_v1"
+
+# Metric directions at REPORTING time: 'higher' = larger value is better.
+COMPARISON_METRICS = {
+    "policy_kl": "lower",
+    "policy_ce": "lower",
+    "action_regret": "lower",
+    "value_error": "lower",
+    "top1_overlap": "higher",
+    "top5_overlap": "higher",
+    "legal_policy_mass": "higher",
+}
+# Categorical metrics tie exactly; continuous metrics use a tolerance.
+EXACT_METRICS = {"top1_overlap", "top5_overlap", "legal_policy_mass"}
+METRIC_IMPL_VERSION = "paired_v1"
+
+
+def paired_delta(metric, val_a, val_b):
+    """Per-position improvement delta: positive = better for this metric.
+
+    Sign convention is inverted at REPORTING time: higher-better metrics
+    report (b - a); lower-better metrics report (a - b)."""
+    if COMPARISON_METRICS[metric] == "higher":
+        return float(val_b) - float(val_a)
+    return float(val_a) - float(val_b)
+
+
+def tie_tolerance(metric, baseline_value):
+    """Metric-aware tie tolerance.
+
+    Categorical metrics (top-1/top-5/legal mass) tie exactly; continuous
+    metrics (KL/CE/regret/value error) tie when
+    |delta| < max(1e-6, 1e-3 * |m_baseline|)."""
+    if metric in EXACT_METRICS:
+        return 0.0
+    return max(1e-6, 1e-3 * abs(float(baseline_value)))
+
+
+def classify_deltas(deltas, metric, baseline_value):
+    """improve / tie / worsen counts over the per-position deltas."""
+    tol = tie_tolerance(metric, baseline_value)
+    improve = tie = worsen = 0
+    for d in deltas.values():
+        if d > tol:
+            improve += 1
+        elif d < -tol:
+            worsen += 1
+        else:
+            tie += 1
+    return improve, tie, worsen
+
+
+def summarize_deltas(deltas):
+    """Raw per-position delta distribution: mean/median/IQR/p10/p90."""
+    vals = np.asarray(list(deltas.values()), dtype=np.float64)
+    if len(vals) == 0:
+        return {}
+    return {
+        "mean": round(float(vals.mean()), 5),
+        "median": round(float(np.median(vals)), 5),
+        "q25": round(float(np.percentile(vals, 25)), 5),
+        "q75": round(float(np.percentile(vals, 75)), 5),
+        "p10": round(float(np.percentile(vals, 10)), 5),
+        "p90": round(float(np.percentile(vals, 90)), 5),
+    }
+
+
+def bootstrap_ci(deltas, n_resamples=10000, seed=7):
+    """Percentile bootstrap CI of the MEAN paired change.
+
+    The uncertainty is CONDITIONAL ON THE FROZEN BENCHMARK SUITE: the 120
+    positions are stratified and may be correlated (common self-play games /
+    opening families), and the teacher/reference helped define the suite.
+    This is not an absolute strength guarantee — it tests whether the
+    measured benchmark change is robust on the suite itself.
+    """
+    rng = np.random.RandomState(seed)
+    vals = np.asarray(list(deltas.values()), dtype=np.float64)
+    n = len(vals)
+    if n == 0:
+        return {"lo": None, "hi": None, "mean": None, "seed": seed, "resamples": n_resamples}
+    means = np.empty(n_resamples, dtype=np.float64)
+    for i in range(n_resamples):
+        means[i] = rng.choice(vals, n, replace=True).mean()
+    return {
+        "lo": round(float(np.percentile(means, 2.5)), 5),
+        "hi": round(float(np.percentile(means, 97.5)), 5),
+        "mean": round(float(means.mean()), 5),
+        "seed": seed,
+        "resamples": n_resamples,
+    }
 
 
 def _search_config_hash(cfg=None):
@@ -360,6 +451,210 @@ def score_candidate(candidate_ckpt, suite_file=SUITE_DEFAULT, reads=400, out=DAS
     print(f"Dashboard rows appended to {out}")
 
 
+def _load_dashboard_rows(path=DASHBOARD_DEFAULT):
+    """Dashboard rows keyed by full candidate checkpoint hash."""
+    if not os.path.exists(path):
+        return {}
+    out = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            r = json.loads(line)
+            out.setdefault(r["candidate_checkpoint_hash"], []).append(r)
+    return out
+
+
+def compare_candidates(candidate_a, candidate_b, suite_file=SUITE_DEFAULT, out=COMPARISON_DEFAULT,
+                       n_resamples=10000, seed=7):
+    """Paired per-position comparison between two candidates on the frozen suite.
+
+    Scores any candidate missing from the dashboard (same protocol: reads
+    400, frozen reference resolved by hash). Reports, per metric:
+      - improve/tie/worsen counts (metric-aware tolerance)
+      - raw delta distribution (median/IQR/p10/p90)
+      - bootstrap CI of the mean (conditional on the suite)
+    plus the 71-policy-distribution / 49-decision-critical stratum split.
+    """
+    with open(suite_file, encoding="utf-8") as f:
+        suite = json.load(f)
+    rows_by_hash = _load_dashboard_rows()
+    for path in (candidate_a, candidate_b):
+        h = sha1_of(path)
+        if h not in rows_by_hash:
+            print(f"[compare] scoring missing candidate {path} ({h[:8]})...")
+            score_candidate(path, suite_file=suite_file)
+            rows_by_hash = _load_dashboard_rows()
+        rows_by_hash.setdefault(h, [])
+    hash_a, hash_b = sha1_of(candidate_a), sha1_of(candidate_b)
+    by_fen_a = {r["fen"]: r for r in rows_by_hash[hash_a]}
+    by_fen_b = {r["fen"]: r for r in rows_by_hash[hash_b]}
+
+    def position_metrics(fen):
+        return {m: (by_fen_a[fen][m], by_fen_b[fen][m]) for m in COMPARISON_METRICS}
+
+    stratum_of = {p["fen"]: p["sub_suite"] for p in suite["positions"]}
+    deltas = {m: {fen: paired_delta(m, *position_metrics(fen)[m]) for fen in by_fen_a} for m in COMPARISON_METRICS}
+
+    result = {
+        "metric_impl_version": METRIC_IMPL_VERSION,
+        "suite_hash": suite.get("suite_hash"),
+        "reference_checkpoint_hash": suite.get("reference_checkpoint_hash"),
+        "reference_reads": suite.get("reference_reads"),
+        "candidate_a": {"path": candidate_a, "hash": hash_a},
+        "candidate_b": {"path": candidate_b, "hash": hash_b},
+        "n_positions": len(by_fen_a),
+        "bootstrap_seed": seed,
+        "bootstrap_resamples": n_resamples,
+        "strata": {},
+        "metrics": {},
+    }
+    print(
+        f"\n=== Paired comparison {hash_a[:8]} (a) -> {hash_b[:8]} (b), n={len(by_fen_a)} "
+        f"positions, suite {suite.get('suite_hash')}"
+    )
+    print("    conditional on the frozen benchmark suite; positive delta = better")
+    header = (
+        f"    {'metric':16s} {'impr':>4s} {'tie':>4s} {'wors':>4s} {'mean':>7s} "
+        f"{'med':>7s} {'IQR':>9s} {'p10':>7s} {'p90':>7s} {'bootCI(2.5-97.5)':>17s}"
+    )
+    print(header)
+    for metric in COMPARISON_METRICS:
+        base = float(np.median([by_fen_a[fen][metric] for fen in by_fen_a]))
+        improve, tie, worsen = classify_deltas(deltas[metric], metric, base)
+        dist = summarize_deltas(deltas[metric])
+        ci = bootstrap_ci(deltas[metric], n_resamples=n_resamples, seed=seed)
+        result["metrics"][metric] = {
+            "direction": COMPARISON_METRICS[metric],
+            "improve": improve, "tie": tie, "worsen": worsen,
+            "distribution": dist, "bootstrap_ci": ci,
+            "baseline_median": round(float(base), 5),
+        }
+        print(
+            f"    {metric:16s} {improve:4d} {tie:4d} {worsen:4d} "
+            f"{dist['mean']:7.4f} {dist['median']:7.4f} "
+            f"[{dist['q25']:.4f},{dist['q75']:.4f}] {dist['p10']:7.4f} {dist['p90']:7.4f} "
+            f"[{ci['lo']:.4f},{ci['hi']:.4f}]"
+        )
+    for stratum in sorted(set(stratum_of.values())):
+        fens = [f for f in by_fen_a if stratum_of.get(f) == stratum]
+        result["strata"][stratum] = {}
+        print(f"  stratum {stratum}: n={len(fens)}")
+        for metric in COMPARISON_METRICS:
+            sub = {f: deltas[metric][f] for f in fens}
+            improve, tie, worsen = classify_deltas(sub, metric, float(
+                np.median([by_fen_a[f][metric] for f in fens])
+            ))
+            ci = bootstrap_ci(sub, n_resamples=n_resamples, seed=seed)
+            result["strata"][stratum][metric] = {
+                "improve": improve, "tie": tie, "worsen": worsen, "bootstrap_ci": ci,
+            }
+            print(f"    {metric:16s} impr={improve:3d} tie={tie:3d} wors={worsen:3d} "
+                  f"bootCI=[{ci['lo']:.4f},{ci['hi']:.4f}]")
+    with open(out, "a", encoding="utf-8") as f:
+        f.write(json.dumps(result, sort_keys=True) + "\n")
+    print(f"Comparison appended to {out}")
+    return result
+
+
+def holdout_diagnostic(candidate_path, holdout_dir="datasets/holdout"):
+    """Frozen-holdout policy/value metrics for one candidate (sparse-aware).
+
+    Second axis vs the search suite: policy CE/top-1 + value Brier/corr/
+    sign-accuracy on the frozen out-of-pool holdout."""
+    from evaluation.metrics import (
+        holdout_policy_metrics,
+        holdout_value_metrics,
+        load_holdout_rows,
+    )
+
+    cd = load_holdout_rows(holdout_dir)
+    if cd is None or len(cd) == 0:
+        print(f"[holdout] no rows in {holdout_dir}")
+        return {}
+    lichess_cd = _slice_lichess(cd)
+    device = get_device()
+    net = ChessNet().to(device)
+    if not load_model_checkpoint(net, candidate_path, strict=True):
+        raise SystemExit(f"missing candidate checkpoint {candidate_path}")
+    net.eval()
+    out = {
+        "candidate_path": candidate_path,
+        "candidate_hash": sha1_of(candidate_path),
+        "holdout_dir": holdout_dir,
+        "n_rows": len(cd),
+        "policy": holdout_policy_metrics(net, cd, device),
+    }
+    if lichess_cd is not None:
+        out["value"] = holdout_value_metrics(net, lichess_cd, device)
+    print(
+        f"[holdout] {candidate_path} ({sha1_of(candidate_path)[:8]}): "
+        f"policy={out.get('policy')} value={out.get('value')}"
+    )
+    with open("holdout_diagnostic.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(out, sort_keys=True) + "\n")
+    return out
+
+
+def _slice_lichess(cd):
+    import numpy as np
+
+    from beta_chess import SOURCE_CODES as _SC
+    from beta_chess.data_loader import _slice_columnar
+
+    mask = cd.sources == _SC["lichess"]
+    if not mask.any():
+        return None
+    return _slice_columnar(cd, np.flatnonzero(mask))
+
+
+def leakage_check(suite_file=SUITE_DEFAULT, iter_dirs=None):
+    """Exact-state overlap between the benchmark positions and the training
+    replay shards (the leakage guard: the suite is never trained on, and any
+    exact overlap is detected + logged)."""
+    import glob as _glob
+
+    import encoding as _enc
+
+    with open(suite_file, encoding="utf-8") as f:
+        suite = json.load(f)
+    if iter_dirs is None:
+        iter_dirs = sorted(d for d in _glob.glob("datasets/iter*") if os.path.isdir(d))
+    suite_states = {
+        _enc.encode_board(chess.variant.AntichessBoard(p["fen"])).tobytes(): p["fen"]
+        for p in suite["positions"]
+    }
+    overlaps = []
+    checked = 0
+    for d in iter_dirs:
+        from beta_chess import _iter_shard_files, _load_training_shard
+
+        for shard in _iter_shard_files(d):
+            cd = _load_training_shard(shard, "selfplay")
+            if cd is None:
+                continue
+            for state in cd.states:
+                checked += 1
+                if state.tobytes() in suite_states:
+                    overlaps.append({"dir": d, "shard": os.path.basename(shard),
+                                     "fen": suite_states[state.tobytes()]})
+    result = {
+        "suite_hash": suite.get("suite_hash"),
+        "suite_positions": len(suite_states),
+        "training_states_checked": checked,
+        "exact_overlaps": overlaps,
+        "overlap_count": len(overlaps),
+    }
+    print(f"[leakage] suite={result['suite_hash']} positions={result['suite_positions']} "
+          f"training_states_checked={checked} exact_overlaps={len(overlaps)}")
+    for o in overlaps:
+        print(f"  OVERLAP: {o}")
+    with open("leakage_check.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(result, sort_keys=True) + "\n")
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description="Frozen reference-search benchmark + dashboard")
     parser.add_argument("--build-suite", action="store_true")
@@ -371,6 +666,13 @@ def main():
     parser.add_argument("--games", type=int, default=20)
     parser.add_argument("--max-positions", type=int, default=150)
     parser.add_argument("--out", default=DASHBOARD_DEFAULT)
+    parser.add_argument("--compare", nargs=2, metavar=("CAND_A", "CAND_B"),
+                        help="paired per-position comparison of two candidates")
+    parser.add_argument("--compare-resamples", type=int, default=10000)
+    parser.add_argument("--compare-seed", type=int, default=7)
+    parser.add_argument("--holdout", default=None, help="frozen-holdout diagnostics for a candidate")
+    parser.add_argument("--leakage-check", action="store_true",
+                        help="exact-state overlap between the suite and the training shards")
     args = parser.parse_args()
     if args.build_suite:
         build_suite(
@@ -380,6 +682,15 @@ def main():
         )
     if args.score_candidate:
         score_candidate(args.score_candidate, suite_file=args.suite, reads=args.reads, out=args.out)
+    if args.compare:
+        compare_candidates(
+            args.compare[0], args.compare[1], suite_file=args.suite,
+            n_resamples=args.compare_resamples, seed=args.compare_seed,
+        )
+    if args.holdout:
+        holdout_diagnostic(args.holdout)
+    if args.leakage_check:
+        leakage_check(suite_file=args.suite)
 
 
 if __name__ == "__main__":

@@ -176,6 +176,37 @@ def _auto_game_budget():
     return None
 
 
+def _effective_games_total():
+    """Total self-play games actually scheduled this iteration: CLI override
+    wins, then the calibration plan budget, then settings x workers."""
+    if _MCTS_GAMES_OVERRIDE is not None:
+        return int(_MCTS_GAMES_OVERRIDE)
+    budget = _auto_game_budget()
+    if budget is not None:
+        return int(budget)
+    try:
+        from config import load_config
+
+        return int(load_config().mcts.num_games) * _num_processes()
+    except Exception:
+        return None
+
+
+def _effective_replay_window():
+    """Replay budget applied by the trainer: plan override, else settings."""
+    try:
+        from config import load_config
+        from resources import get_plan
+
+        cfg = load_config()
+        plan = get_plan(cfg)
+        if plan is not None:
+            return int(plan.max_replay_positions)
+        return int(cfg.training.max_replay_positions)
+    except Exception:
+        return None
+
+
 def _mcts_threads():
     """torch threads per worker in the main process (informational only —
     spawned workers set their own threads in MCTS_self_play)."""
@@ -242,6 +273,20 @@ def _record_training_lifecycle(iteration, input_path, output_path, train_metrics
         "promotion_mode": str(getattr(load_config().evaluation, "promotion_mode", "shadow")),
         "promotion_status": promo.get("promotion_status") if promo else None,
         "benchmark_suite_hash": suite_hash,
+        # Resolved runtime values: what was ACTUALLY executed this iteration
+        # (settings.json values are overridden by the calibration plan and
+        # CLI flags; these fields are the audit trail of the effective config).
+        "effective_games_budget": _effective_games_total(),
+        "effective_selfplay_reads": _scheduled_reads(iteration),
+        "effective_train_positions": train_metrics.get("max_train_positions"),
+        "effective_batch_size": train_metrics.get("effective_batch_size"),
+        "effective_grad_accum": train_metrics.get("effective_grad_accum"),
+        "effective_epochs": train_metrics.get("effective_epochs"),
+        "effective_learning_rate": train_metrics.get("effective_learning_rate"),
+        "effective_replay_window": _effective_replay_window(),
+        "external_data_count": train_metrics.get("external_rows_loaded"),
+        "replay_rows_loaded": train_metrics.get("replay_rows_loaded"),
+        "device": str(DEVICE),
     }
     with open("training_lifecycle.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(row, sort_keys=True) + "\n")

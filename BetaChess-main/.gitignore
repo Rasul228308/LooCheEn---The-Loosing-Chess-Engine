@@ -32,4 +32,7 @@ evaluation/gate_logs/
 audit_evaluator.jsonl
 search_quality_suite.json
 search_quality_dashboard.jsonl
+search_quality_comparison.jsonl
+holdout_diagnostic.jsonl
+leakage_check.jsonl
 training_lifecycle.jsonl
