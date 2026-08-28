@@ -154,9 +154,14 @@ class EvaluationSettings:
     pgn_dir: str = "eval_pgns"
     use_sprt: bool = True
     sprt_min_games: int = 50
+    sprt_max_games: int = 100
     sprt_alpha: float = 0.05
-    sprt_beta: float = 0.05
-    sprt_elo1: float = 15
+    sprt_beta: float = 0.1
+    sprt_elo0: float = 0.0
+    sprt_elo1: float = 8.0
+    promotion_mode: str = "shadow"
+    promotion_every_n_iters: int = 5
+    promotion_baseline: str = "pinned_best"
     endgame_validation_enabled: bool = True
     solved_val_dir: str = "datasets/solved_val"
     endgame_regression_threshold: float = 0.05
@@ -166,6 +171,10 @@ class EvaluationSettings:
     endgame_floor: float = 0.0
     endgame_floor_from_iter: int = 2
     stop_on_plateau_iters: int = 0
+    eval_temperature: float = 0.5
+    eval_temperature_first_n_plies: int = 8
+    paired_openings_fen: str = "evaluation/openings/mini_suite.fen"
+    paired_opening_tau: float = 0.0
 
 
 @dataclass

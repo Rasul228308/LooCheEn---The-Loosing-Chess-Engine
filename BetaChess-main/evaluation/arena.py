@@ -6,11 +6,12 @@ import os
 
 import chess
 import chess.variant
+import numpy as np
 
 import encoding
 from beta_chess import ChessNet, get_device, load_model_checkpoint
 from data_generation import book_starts
-from search.mcts import UCT_search
+from search.mcts import UCT_search, get_policy
 
 DEVICE = get_device()
 
@@ -32,20 +33,56 @@ def _safe_outcome(board):
     return result
 
 
-def play_eval_game(model_white, model_black, num_reads=128, max_fullmoves=120, start_board=None, verbose=False):
+def play_eval_game(
+    model_white,
+    model_black,
+    num_reads=128,
+    max_fullmoves=120,
+    start_board=None,
+    verbose=False,
+    eval_temperature=0.5,
+    temp_first_n_plies=8,
+):
+    """Play a single evaluation game.
+
+    Opening-temperature bridge (2026-08-28 arena repair): applies temperature
+    ``eval_temperature`` only while ``len(moves) < temp_first_n_plies`` (first
+    N plies / 4 full moves). After that, argmax (tau=0). Dirichlet root noise
+    is already OFF in eval mode (gated in both native and legacy search backends).
+    This breaks the deterministic-mirror White-wins-everything artifact while
+    keeping late-game resolution deterministic.
+    """
     board = start_board if start_board is not None else chess.variant.AntichessBoard()
     moves = []
+    tau = float(eval_temperature)
 
     while _safe_outcome(board) is None and board.fullmove_number <= max_fullmoves:
         model = model_white if board.turn == chess.WHITE else model_black
-        best_move, _ = UCT_search(
+        best_move, root = UCT_search(
             board,
             num_reads,
             model,
             root=None,
             search_mode="eval",
         )
-        decoded_move = encoding.decode_action(best_move, board)
+        policy = get_policy(root)
+        plies_played = len(moves)
+
+        if tau > 1e-6 and plies_played < temp_first_n_plies:
+            legal_moves = encoding.legal_action_indices(board)
+            legal_probs = np.asarray(policy[legal_moves], dtype=np.float64)
+            if float(legal_probs.sum()) <= 0.0:
+                legal_probs = np.full(len(legal_moves), 1.0 / len(legal_moves))
+            else:
+                legal_probs = legal_probs / legal_probs.sum()
+            scaled = np.power(legal_probs, 1.0 / tau)
+            scaled_sum = float(scaled.sum())
+            scaled = np.full(len(legal_moves), 1.0 / len(legal_moves)) if scaled_sum <= 0.0 else scaled / scaled_sum
+            selected = int(np.random.choice(legal_moves, p=scaled))
+        else:
+            selected = best_move
+
+        decoded_move = encoding.decode_action(selected, board)
         moves.append(decoded_move.uci())
         board.push(decoded_move)
 
@@ -89,6 +126,31 @@ def score_for_candidate(result, candidate_color):
     return 1.0 if candidate_won else 0.0
 
 
+def _load_paired_fen_suite(fen_path):
+    """Load a FEN suite file (one FEN per line, ignoring # comments/blanks).
+
+    Used for Phase B paired-opening protocol: each pair of games reads the
+    same FEN with colors swapped, eliminating opening-position bias.
+    Returns a list of FEN strings, or None if the file is absent/empty.
+    """
+    if not fen_path or not os.path.isfile(fen_path):
+        return None
+    fens = []
+    with open(fen_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            # Strip inline '#' comments, keep only the leading token(s) = the FEN.
+            token = line.split("#", 1)[0].strip()
+            if token:
+                fens.append(token)
+    if not fens:
+        return None
+    print(f"Loaded {len(fens)} paired-opening FENs from {fen_path}")
+    return fens
+
+
 def evaluate_candidate(
     candidate_net,
     baseline_net,
@@ -108,8 +170,34 @@ def evaluate_candidate(
         "game_results": [],
     }
 
+    # Arena repair (2026-08-28): read eval temperature & opening-suite config.
+    from config import load_config
+    e_cfg = load_config().evaluation
+    eval_tau = getattr(e_cfg, "eval_temperature", 0.5)
+    temp_plies = getattr(e_cfg, "eval_temperature_first_n_plies", 8)
+    paired_fen_path = getattr(e_cfg, "paired_openings_fen", None)
+    paired_fen_tau = getattr(e_cfg, "paired_opening_tau", 0.0)
+    fen_suite = _load_paired_fen_suite(paired_fen_path) if paired_fen_path else None
+
+    rng = np.random.RandomState(iteration)
     for game_idx in range(num_games):
-        start_board, _ = book_starts.sample_book_board(iteration)
+        # Phase B: paired FEN suite — each pair of games uses the same FEN
+        # with colors swapped, eliminating opening bias.
+        if fen_suite:
+            if game_idx % 2 == 0:
+                _pair_fen = rng.choice(fen_suite)
+            start_board = chess.variant.AntichessBoard(fen=_pair_fen)
+            fen = _pair_fen
+            # Use tau=0 for the FEN suite (deterministic); suite replaces the
+            # temperature bridge once working.
+            game_tau = paired_fen_tau
+        else:
+            # Phase A: opening-temperature bridge — sample from book_starts
+            # (currently disabled, falls back to initial position), apply τ.
+            start_board, _ = book_starts.sample_book_board(iteration)
+            fen = start_board.fen() if start_board is not None else None
+            game_tau = eval_tau
+
         candidate_color = chess.WHITE if game_idx % 2 == 0 else chess.BLACK
         if candidate_color == chess.WHITE:
             result, moves = play_eval_game(
@@ -119,6 +207,8 @@ def evaluate_candidate(
                 max_fullmoves=max_fullmoves,
                 start_board=start_board,
                 verbose=verbose,
+                eval_temperature=game_tau,
+                temp_first_n_plies=temp_plies if not fen_suite else 0,
             )
         else:
             result, moves = play_eval_game(
@@ -128,6 +218,8 @@ def evaluate_candidate(
                 max_fullmoves=max_fullmoves,
                 start_board=start_board,
                 verbose=verbose,
+                eval_temperature=game_tau,
+                temp_first_n_plies=temp_plies if not fen_suite else 0,
             )
 
         if pgn_dir:
@@ -147,6 +239,11 @@ def evaluate_candidate(
                 "result": result,
                 "candidate_color": "white" if candidate_color == chess.WHITE else "black",
                 "candidate_score": score,
+                "start_fen": fen if fen else (start_board.fen() if start_board is not None else None),
+                "seed": iteration,
+                "temperature_tau": game_tau,
+                "plies_with_temperature": temp_plies if not fen_suite else 0,
+                "moves": moves,
             }
         )
 
@@ -180,17 +277,36 @@ def evaluate_candidate_sprt(
     max_fullmoves=120,
     alpha=0.05,
     beta=0.05,
-    elo1=15,
-    promotion_score=0.55,
+    elo0=0.0,
+    elo1=8.0,
     verbose=False,
     pgn_dir=None,
     iteration=0,
+    evaluator_version="sprt_v2_pair_complete",
 ):
-    p0 = 0.50
-    p1 = float(promotion_score)
+    """Elo-corrected, pair-complete SPRT between two nets.
+
+    Fixes over the pre-v2 implementation (2026-08-28 audit):
+      - Hypotheses come from Elo, not a score rate: p0 = 1/(1+10^(-elo0/400)),
+        p1 = 1/(1+10^((elo0-elo1)/400)) — the old code hardcoded p0=0.50 and
+        p1=promotion_score, so ``elo1`` was only printed, never used.
+      - ``promoted`` is ACCEPT_H1 only (the old code decided by raw
+        score_rate >= promotion_score regardless of the SPRT outcome, so
+        ACCEPT_H0 / MAX_GAMES could still return promoted=True).
+      - Pair-complete stopping: max_games is the budget of RAW games =
+        max_pairs = max_games // 2 color-swapped pairs (same FEN, both
+        colors). The accept/reject boundary is only checked after a pair
+        completes; the test never stops mid-pair. MAX_GAMES = inconclusive
+        (a real third outcome, not a promote).
+      - Per-pair outcomes are logged for a later pentanomial refinement
+        (pair independence caveat documented in DEVELOPMENT_PLAN).
+    """
+    p0 = 1.0 / (1.0 + 10.0 ** (-elo0 / 400.0))
+    p1 = 1.0 / (1.0 + 10.0 ** ((elo0 - elo1) / 400.0))
 
     A = math.log((1.0 - beta) / alpha)
     B = math.log(beta / (1.0 - alpha))
+    max_pairs = max(1, int(max_games) // 2)
 
     results = {
         "games": 0,
@@ -201,89 +317,145 @@ def evaluate_candidate_sprt(
         "game_results": [],
         "sprt_llr_history": [],
         "sprt_stop_reason": "",
+        "outcome": "inconclusive",
+        "p0": round(p0, 6),
+        "p1": round(p1, 6),
+        "elo0": float(elo0),
+        "elo1": float(elo1),
+        "max_pairs": max_pairs,
+        "pair_outcomes": [],
+        "reads": num_reads,
+        "seed": iteration,
+        "evaluator_version": evaluator_version,
     }
 
-    print(f"[SPRT] H0:p={p0:.2f}  H1:p={p1:.2f}  α={alpha}  β={beta}  elo1={elo1}  min={min_games}  max={max_games}")
+    print(
+        f"[SPRT] H0:p={p0:.4f}  H1:p={p1:.4f}  alpha={alpha}  beta={beta}  "
+        f"elo0={elo0}  elo1={elo1}  min={min_games}  max_pairs={max_pairs}"
+    )
+
+    # Arena repair (2026-08-28): eval temperature + paired FEN suite
+    from config import load_config
+
+    e_cfg = load_config().evaluation
+    eval_tau = getattr(e_cfg, "eval_temperature", 0.5)
+    temp_plies = getattr(e_cfg, "eval_temperature_first_n_plies", 8)
+    paired_fen_path = getattr(e_cfg, "paired_openings_fen", None)
+    paired_fen_tau = getattr(e_cfg, "paired_opening_tau", 0.0)
+    fen_suite = _load_paired_fen_suite(paired_fen_path) if paired_fen_path else None
+    results["fen_suite"] = paired_fen_path
+    results["temperature_tau"] = paired_fen_tau if fen_suite else eval_tau
+    sprng = np.random.RandomState(iteration * 1009)
 
     llr = 0.0
     total_score = 0.0
     games = 0
 
-    while games < max_games:
-        start_board, _ = book_starts.sample_book_board(iteration + games)
-        candidate_color = chess.WHITE if games % 2 == 0 else chess.BLACK
-
-        if candidate_color == chess.WHITE:
-            result, moves = play_eval_game(
-                candidate_net,
-                baseline_net,
-                num_reads=num_reads,
-                max_fullmoves=max_fullmoves,
-                start_board=start_board,
-                verbose=verbose,
-            )
+    for pair_idx in range(max_pairs):
+        if fen_suite:
+            fen = sprng.choice(fen_suite)
+            start_board = chess.variant.AntichessBoard(fen=fen)
+            game_tau = paired_fen_tau
         else:
-            result, moves = play_eval_game(
-                baseline_net,
-                candidate_net,
-                num_reads=num_reads,
-                max_fullmoves=max_fullmoves,
-                start_board=start_board,
-                verbose=verbose,
+            # One book board per PAIR so both colors share the opening.
+            start_board, _ = book_starts.sample_book_board(iteration + pair_idx)
+            fen = start_board.fen() if start_board is not None else None
+            game_tau = eval_tau
+        # Opening-temperature bridge: when the FEN suite is deterministic
+        # (paired_opening_tau=0.0) and no temperature is applied, both nets
+        # play identical mirrored games -> every pair is 1-1 and the arena
+        # is blind (the White-30/30 artifact). Apply the first-N-ply
+        # temperature inside the suite too whenever tau > 0.
+        tp = temp_plies if (not fen_suite or paired_fen_tau > 0) else 0
+        pair_scores = []
+
+        for color_idx in (0, 1):
+            candidate_color = chess.WHITE if color_idx == 0 else chess.BLACK
+
+            if candidate_color == chess.WHITE:
+                result, moves = play_eval_game(
+                    candidate_net,
+                    baseline_net,
+                    num_reads=num_reads,
+                    max_fullmoves=max_fullmoves,
+                    start_board=start_board,
+                    verbose=verbose,
+                    eval_temperature=game_tau,
+                    temp_first_n_plies=tp,
+                )
+            else:
+                result, moves = play_eval_game(
+                    baseline_net,
+                    candidate_net,
+                    num_reads=num_reads,
+                    max_fullmoves=max_fullmoves,
+                    start_board=start_board,
+                    verbose=verbose,
+                    eval_temperature=game_tau,
+                    temp_first_n_plies=tp,
+                )
+
+            if pgn_dir:
+                os.makedirs(pgn_dir, exist_ok=True)
+                white_name = "candidate" if candidate_color == chess.WHITE else "baseline"
+                black_name = "baseline" if candidate_color == chess.WHITE else "candidate"
+                pgn = game_to_pgn(moves, result, white_name, black_name)
+                pgn_path = os.path.join(pgn_dir, f"iter{iteration}_pair{pair_idx}_g{color_idx}.pgn")
+                with open(pgn_path, "w") as f:
+                    f.write(pgn)
+
+            score = score_for_candidate(result, candidate_color)
+            games += 1
+            total_score += score
+            pair_scores.append(score)
+
+            results["games"] = games
+            results["candidate_score"] = total_score
+            results["game_results"].append(
+                {
+                    "result": result,
+                    "candidate_color": "white" if candidate_color == chess.WHITE else "black",
+                    "candidate_score": score,
+                    "start_fen": fen if fen else (start_board.fen() if start_board is not None else None),
+                    "seed": iteration,
+                    "temperature_tau": game_tau,
+                    "plies_with_temperature": tp,
+                    "pair": pair_idx + 1,
+                    "moves": moves,
+                }
             )
 
-        if pgn_dir:
-            os.makedirs(pgn_dir, exist_ok=True)
-            white_name = "candidate" if candidate_color == chess.WHITE else "baseline"
-            black_name = "baseline" if candidate_color == chess.WHITE else "candidate"
-            pgn = game_to_pgn(moves, result, white_name, black_name)
-            pgn_path = os.path.join(pgn_dir, f"iter{iteration}_game{games}.pgn")
-            with open(pgn_path, "w") as f:
-                f.write(pgn)
+            if score == 1.0:
+                results["candidate_wins"] += 1
+            elif score == 0.0:
+                results["baseline_wins"] += 1
+            else:
+                results["draws"] += 1
 
-        score = score_for_candidate(result, candidate_color)
-        games += 1
-        total_score += score
+            score_rate = total_score / games
+            llr = total_score * math.log(p1 / p0) + (games - total_score) * math.log((1.0 - p1) / (1.0 - p0))
+            results["sprt_llr_history"].append(
+                {"game": games, "llr": round(llr, 4), "score_rate": round(score_rate, 4)}
+            )
 
-        results["games"] = games
-        results["candidate_score"] = total_score
-        results["game_results"].append(
+        # Pair complete: record it, then (and only then) check the boundary.
+        results["pair_outcomes"].append(
             {
-                "result": result,
-                "candidate_color": "white" if candidate_color == chess.WHITE else "black",
-                "candidate_score": score,
+                "pair": pair_idx + 1,
+                "outcome": f"{pair_scores[0]}-{pair_scores[1]}",
+                "score": sum(pair_scores),
             }
         )
-
-        if score == 1.0:
-            results["candidate_wins"] += 1
-        elif score == 0.0:
-            results["baseline_wins"] += 1
-        else:
-            results["draws"] += 1
-
-        score_rate = total_score / games
-        llr = total_score * math.log(p1 / p0) + (games - total_score) * math.log((1.0 - p1) / (1.0 - p0))
-        results["sprt_llr_history"].append({"game": games, "llr": round(llr, 4), "score_rate": round(score_rate, 4)})
-
         arrived = games >= min_games
-        decided = arrived and (llr >= A or llr <= B)
-        if games % 10 == 0 or decided:
-            status = ""
-            if arrived:
-                if llr >= A:
-                    status = " -> ACCEPT H1 (promote)"
-                elif llr <= B:
-                    status = " -> ACCEPT H0 (reject)"
-                else:
-                    status = " | continue..."
-            else:
-                status = " | (min games not reached)"
-            print(f"  Game {games}: score={score_rate:.3f}  LLR={llr:+.3f}{status}")
-
-        if decided:
+        if arrived and (llr >= A or llr <= B):
             results["sprt_stop_reason"] = "ACCEPT_H1" if llr >= A else "ACCEPT_H0"
+            status = " -> ACCEPT H1 (promote)" if llr >= A else " -> ACCEPT H0 (reject)"
+            print(f"  Pair {pair_idx + 1}: score={score_rate:.3f}  LLR={llr:+.3f}{status}")
             break
+
+        if (pair_idx + 1) % 5 == 0 or pair_idx + 1 == max_pairs:
+            status = " | continue..." if arrived else " | (min games not reached)"
+            print(f"  Pair {pair_idx + 1}: score={score_rate:.3f}  LLR={llr:+.3f}{status}")
 
     if results["games"] > 0:
         results["candidate_score_rate"] = total_score / games
@@ -292,8 +464,14 @@ def evaluate_candidate_sprt(
 
     if not results["sprt_stop_reason"]:
         results["sprt_stop_reason"] = "MAX_GAMES"
+    results["outcome"] = {
+        "ACCEPT_H1": "accept_h1",
+        "ACCEPT_H0": "accept_h0",
+    }.get(results["sprt_stop_reason"], "inconclusive")
 
-    results["promoted"] = results["candidate_score_rate"] >= float(promotion_score)
+    # Decoupled decision: promoted ONLY on ACCEPT_H1. ACCEPT_H0 = rejected,
+    # MAX_GAMES = inconclusive — the raw score rate is logged, not decisive.
+    results["promoted"] = results["sprt_stop_reason"] == "ACCEPT_H1"
 
     return results
 
@@ -307,11 +485,13 @@ def evaluate_candidate_sprt_checkpoints(
     max_fullmoves=120,
     alpha=0.05,
     beta=0.05,
-    elo1=15,
+    elo0=0.0,
+    elo1=8.0,
     promotion_score=0.55,
     verbose=False,
     pgn_dir=None,
     iteration=0,
+    evaluator_version="sprt_v2_pair_complete",
 ):
     candidate_net = load_net_from_checkpoint(candidate_path)
     baseline_net = load_net_from_checkpoint(baseline_path)
@@ -324,16 +504,34 @@ def evaluate_candidate_sprt_checkpoints(
         max_fullmoves=max_fullmoves,
         alpha=alpha,
         beta=beta,
+        elo0=elo0,
         elo1=elo1,
-        promotion_score=promotion_score,
         verbose=verbose,
         pgn_dir=pgn_dir,
         iteration=iteration,
+        evaluator_version=evaluator_version,
     )
     results["candidate_path"] = candidate_path
     results["baseline_path"] = baseline_path
+    # Logged for provenance only — the SPRT decision ignores promotion_score.
     results["promotion_score"] = promotion_score
+    results["candidate_hash"] = _sha1_of_file(candidate_path)
+    results["baseline_hash"] = _sha1_of_file(baseline_path)
     return results
+
+
+def _sha1_of_file(path):
+    """Content hash of a checkpoint for the evaluation metadata (provenance)."""
+    import hashlib
+
+    try:
+        h = hashlib.sha1()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
 
 
 def evaluate_candidate_checkpoints(

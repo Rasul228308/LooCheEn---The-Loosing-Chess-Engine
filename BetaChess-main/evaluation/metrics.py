@@ -204,7 +204,14 @@ def quick_anchor_scores(candidate_path, anchors, num_reads=50, num_games=20, ite
 
 
 def sprt_anchor_scores(candidate_path, anchors, num_reads=200, min_games=20, max_games=60, iteration=0):
-    """SPRT vs each anchor at decisive reads (session-end runs)."""
+    """SPRT vs each anchor at decisive reads (session-end runs).
+
+    Uses the evaluation config's Elo hypotheses (sprt_elo0/1) and records
+    the new pair-complete ``outcome`` (accept_h1 / accept_h0 / inconclusive).
+    """
+    from config import load_config
+
+    e = load_config().evaluation
     out = {}
     for spacing, path in anchors.items():
         try:
@@ -214,11 +221,14 @@ def sprt_anchor_scores(candidate_path, anchors, num_reads=200, min_games=20, max
                 min_games=min_games,
                 max_games=max_games,
                 num_reads=num_reads,
+                elo0=e.sprt_elo0,
+                elo1=e.sprt_elo1,
                 verbose=False,
                 iteration=iteration,
             )
             out[spacing] = {
                 "sprt_stop_reason": r.get("sprt_stop_reason"),
+                "outcome": r.get("outcome"),
                 "games": r.get("games"),
                 "score_rate": round(float(r.get("candidate_score_rate", 0.0)), 3),
             }

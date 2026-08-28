@@ -188,6 +188,50 @@ def _mcts_threads():
     return 2
 
 
+_PINNED_BASELINE = None
+
+
+def _resolve_pinned_baseline():
+    """Resolve the pinned-baseline checkpoint for the SPRT gate.
+
+    Chain: model_data/operational_baseline.json (written only by ACTIVE mode
+    on ACCEPT_H1) -> anchors.json promotion history (last entry) -> newest
+    intact current_net_* checkpoint (numeric iteration). Shadow mode never
+    writes the baseline file, so the chain ends at the newest checkpoint
+    until the first active-mode promotion.
+    """
+    import glob
+    import re
+
+    for source_path in ("model_data/operational_baseline.json", "model_data/anchors.json"):
+        if not os.path.exists(source_path):
+            continue
+        try:
+            with open(source_path, encoding="utf-8") as f:
+                data = json.load(f)
+            if "baseline_path" in data:
+                candidate = data.get("baseline_path")
+            else:
+                history = data.get("history", [])
+                candidate = history[-1].get("path") if history else None
+            if candidate and os.path.exists(candidate):
+                print(f"[RESOURCE] pinned baseline (from {os.path.basename(source_path)}): {candidate}")
+                return candidate
+        except Exception as exc:
+            print(f"[RESOURCE] pinned-baseline source {source_path} unreadable ({exc}); trying next")
+
+    from tools.checkpoint_util import checkpoint_prefix
+
+    prefix = checkpoint_prefix()
+    files = glob.glob(f"./model_data/{prefix}_iter*.pth.tar")
+    if not files:
+        print("[RESOURCE] no intact checkpoints found; pinned baseline = None")
+        return None
+    newest = max(files, key=lambda p: int(re.search(r"_iter(\d+)\.pth\.tar$", p).group(1)))
+    print(f"[RESOURCE] pinned baseline (newest intact): {newest}")
+    return newest
+
+
 def run_MCTS(iteration, override_games=None):
     mp.set_start_method("spawn", force=True)
     torch.set_num_threads(_mcts_threads())
@@ -372,7 +416,12 @@ def run_net_training(iteration, cfg=None):
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    promo = apply_promotion_gate(iteration, net_to_train, save_as)
+    promo = apply_promotion_gate(
+        iteration,
+        net_to_train,
+        save_as,
+        pinned_baseline=_PINNED_BASELINE,
+    )
     return promo, train_metrics
 
 
@@ -428,6 +477,9 @@ def _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench=None
         row[key] = train_metrics.get(key)
     if promo:
         row["promoted"] = promo.get("promoted")
+        row["promotion_status"] = promo.get("promotion_status")
+        row["promotion_mode"] = promo.get("mode")
+        row["promotion_outcome"] = promo.get("outcome")
         row["candidate_score_rate"] = promo.get("candidate_score_rate")
         row["games"] = promo.get("games", 0)
         row["endgame_candidate_accuracy"] = promo.get("endgame_candidate_accuracy")
@@ -633,6 +685,9 @@ Examples:
     except Exception as exc:
         print(f"[RESOURCE] adaptive planning skipped ({type(exc).__name__}: {exc}); using settings.json values")
 
+    # Pinned baseline for the SPRT gate (shadow mode: read-only chain).
+    _PINNED_BASELINE = _resolve_pinned_baseline()
+
     checkpoint = load_checkpoint()
     start_iteration = 0
 
@@ -712,6 +767,17 @@ Examples:
                     _t_train = time.time()
                     promo, train_metrics = run_net_training(iteration)
                     print(f"[TIME] iter{iteration}: mcts={_t_train - _t_mcts:.0f}s train={time.time() - _t_train:.0f}s")
+                    # Eval-cost soft guard: the gate should not eat more than
+                    # ~20% of the generation wall; warn (never abort) so a
+                    # too-expensive SPRT is caught before it dominates a run.
+                    mcts_wall = _t_train - _t_mcts
+                    eval_wall = promo.get("evaluation_wall_s") if promo else None
+                    if eval_wall and mcts_wall > 0 and eval_wall > 0.2 * mcts_wall:
+                        print(
+                            f"[EVAL-COST] warning: gate took {eval_wall:.0f}s = "
+                            f"{100.0 * eval_wall / mcts_wall:.0f}% of the generation wall "
+                            f"({mcts_wall:.0f}s) — exceeds the 20% soft guard"
+                        )
                     bench = None
                     if _bench_cfg().enabled:
                         print(

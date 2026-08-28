@@ -1,0 +1,24 @@
+# BetaChess AntiChess paired-opening mini suite (2026-08-28 arena repair).
+# One per line, comments allowed. Same FEN used with colors swapped per pair.
+#
+# v3 (2026-08-28 SPRT shadow validation): openings are strength-blind — from
+# every opening FEN the first mover wins (or both draw), so every pair scores
+# exactly 1.0 regardless of net (measured across v1/v2 suites: all matches
+# 0.500, thousands of games). The trained net only outscores the random net
+# in ENDGAME/tactics positions where evaluation quality decides (screen:
+# +1..+2 pair points for iter23-vs-iter0 vs the self-match). This suite is
+# endgame-based and deterministic (paired_opening_tau=0.0); the positions
+# themselves carry the discriminating power.
+#
+8/8/8/8/8/3R4/8/4k3 b - - 0 1        # White rook vs Black king, Black to move
+8/8/8/8/8/8/3r4/4K3 w - - 0 1        # Black rook vs White king, White to move
+8/8/8/8/4P3/8/8/4k3 w - - 0 1        # White pawn vs Black king, White to move
+8/8/8/8/4P3/8/8/4k3 b - - 0 1        # same, Black to move
+8/8/8/8/1P2P3/8/8/4k3 w - - 0 1      # two White pawns vs Black king
+8/8/8/8/1P2P3/8/8/4k3 b - - 0 1      # same, Black to move
+8/8/8/3P4/8/8/8/4k3 w - - 0 1        # single d-pawn race
+8/8/8/8/8/4R3/8/4k3 w - - 0 1        # White rook vs Black king, White to move
+8/8/8/8/8/4R3/8/4k3 b - - 0 1        # same, Black to move
+8/8/8/8/8/4N3/8/4k3 w - - 0 1        # White knight vs Black king
+8/8/8/8/4N3/8/3r4/4K3 w - - 0 1       # knight+rook race
+8/8/8/8/8/3R4/8/3rk3 w - - 0 1       # rook vs rook+king

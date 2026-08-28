@@ -27,3 +27,5 @@ pipeline_run_tiny.err
 resource_calibration.jsonl
 bench_data.jsonl
 *.poc_backup
+shadow_sprt_validation.jsonl
+evaluation/gate_logs/
