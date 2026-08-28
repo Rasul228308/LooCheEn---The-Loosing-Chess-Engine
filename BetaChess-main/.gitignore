@@ -29,3 +29,4 @@ bench_data.jsonl
 *.poc_backup
 shadow_sprt_validation.jsonl
 evaluation/gate_logs/
+audit_evaluator.jsonl

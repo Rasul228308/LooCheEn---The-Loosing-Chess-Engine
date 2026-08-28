@@ -33,6 +33,24 @@ def _safe_outcome(board):
     return result
 
 
+def _classify_termination(board, outcome, moves):
+    """Termination reason for a finished eval game — never a generic 'draw'.
+
+    Audit E: every game must carry one explicit termination reason so draw
+    adjudication (threefold/fifty/75-move/insufficient-material) is never
+    conflated with a decisive-but-long game or the max_fullmoves cap.
+    ``outcome is None`` means the max_fullmoves cap fired (game still
+    playable). ``VARIANT_WIN`` is attributed to the winner (the side that
+    eliminated ALL of its own pieces — capturing the opponent's last piece
+    hands the win to the opponent).
+    """
+    if outcome is None:
+        return "max_fullmove_cap"
+    if outcome.termination == chess.Termination.VARIANT_WIN:
+        return "variant_win_white" if outcome.winner is chess.WHITE else "variant_win_black"
+    return outcome.termination.name.lower()
+
+
 def play_eval_game(
     model_white,
     model_black,
@@ -91,8 +109,10 @@ def play_eval_game(
             print()
 
     outcome = _safe_outcome(board)
+    # The max_fullmoves cap fired if outcome is None (position still playable).
     result = outcome.result() if outcome is not None else "1/2-1/2"
-    return result, moves
+    termination = _classify_termination(board, outcome, moves)
+    return result, moves, termination
 
 
 def game_to_pgn(moves, result, white_name, black_name):
@@ -200,7 +220,7 @@ def evaluate_candidate(
 
         candidate_color = chess.WHITE if game_idx % 2 == 0 else chess.BLACK
         if candidate_color == chess.WHITE:
-            result, moves = play_eval_game(
+            result, moves, termination = play_eval_game(
                 candidate_net,
                 baseline_net,
                 num_reads=num_reads,
@@ -211,7 +231,7 @@ def evaluate_candidate(
                 temp_first_n_plies=temp_plies if not fen_suite else 0,
             )
         else:
-            result, moves = play_eval_game(
+            result, moves, termination = play_eval_game(
                 baseline_net,
                 candidate_net,
                 num_reads=num_reads,
@@ -237,6 +257,8 @@ def evaluate_candidate(
         results["game_results"].append(
             {
                 "result": result,
+                "termination_reason": termination,
+                "plies": len(moves),
                 "candidate_color": "white" if candidate_color == chess.WHITE else "black",
                 "candidate_score": score,
                 "start_fen": fen if fen else (start_board.fen() if start_board is not None else None),
@@ -373,7 +395,7 @@ def evaluate_candidate_sprt(
             candidate_color = chess.WHITE if color_idx == 0 else chess.BLACK
 
             if candidate_color == chess.WHITE:
-                result, moves = play_eval_game(
+                result, moves, termination = play_eval_game(
                     candidate_net,
                     baseline_net,
                     num_reads=num_reads,
@@ -384,7 +406,7 @@ def evaluate_candidate_sprt(
                     temp_first_n_plies=tp,
                 )
             else:
-                result, moves = play_eval_game(
+                result, moves, termination = play_eval_game(
                     baseline_net,
                     candidate_net,
                     num_reads=num_reads,
@@ -414,6 +436,8 @@ def evaluate_candidate_sprt(
             results["game_results"].append(
                 {
                     "result": result,
+                    "termination_reason": termination,
+                    "plies": len(moves),
                     "candidate_color": "white" if candidate_color == chess.WHITE else "black",
                     "candidate_score": score,
                     "start_fen": fen if fen else (start_board.fen() if start_board is not None else None),
