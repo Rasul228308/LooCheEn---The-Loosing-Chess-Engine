@@ -69,6 +69,8 @@ _compile_mode = "reduce-overhead"
 
 _NO_TRAIN = False
 
+_MCTS_GAMES_OVERRIDE = None
+
 _RUN_BASE_ITER = 0
 
 _POC_REJECTIONS = 0
@@ -206,38 +208,111 @@ def _sha1_file(path):
 
 
 def _record_training_lifecycle(iteration, input_path, output_path, train_metrics, promo=None):
-    """Append the per-iteration training-lifecycle row.
+    """Append the per-iteration compact lifecycle record.
 
     The iter20-23 incident (2026-08-28): every trained candidate was
     reverted to the baseline by the old promotion gate's copy2, producing
     byte-identical checkpoints while training reported success. This row
-    records the input/output hashes plus the progress metrics so any future
-    no-op is visible even before the fail-fast fires.
+    makes the lineage auditable per iteration: the four-hash split
+    (trainer input / self-play generator / candidate output / baseline
+    best) plus progress metrics and the gate outcome. The invariant
+    ``input_hash(t+1) == output_hash(t)`` is checked post-hoc by
+    tools/trace_lineage.py.
     """
+    input_hash = _sha1_file(input_path)
+    output_hash = _sha1_file(output_path)
+    baseline_best_hash = _sha1_file(_PINNED_BASELINE) if _PINNED_BASELINE else None
+    suite_hash = _frozen_suite_hash()
+    loss = train_metrics.get("final_train_loss")
     row = {
         "iteration": iteration,
-        "input_checkpoint": input_path,
-        "output_checkpoint": output_path,
-        "input_hash": _sha1_file(input_path),
-        "output_hash": _sha1_file(output_path),
+        "trainer_input_hash": input_hash,
+        "selfplay_generator_hash": input_hash,  # no separate pinned best for generation
+        "candidate_output_hash": output_hash,
+        "baseline_best_hash": baseline_best_hash,
+        "evaluation_candidate_hash": output_hash,  # shadow mode never reverts; logged for provenance
+        "checkpoint_written": output_hash is not None,
         "param_delta_norm": train_metrics.get("param_delta_norm"),
         "optimizer_steps": train_metrics.get("optimizer_steps"),
         "batches_consumed": train_metrics.get("batches_consumed"),
         "epochs": train_metrics.get("epochs"),
-        "final_train_loss": train_metrics.get("final_train_loss"),
+        "final_train_loss": loss,
         "best_val_loss": train_metrics.get("best_val_loss"),
-        "overfit": train_metrics.get("overfit"),
-        "nan": train_metrics.get("nan"),
+        "loss_finite": bool(loss is not None and loss == loss and abs(loss) != float("inf")),
+        "promotion_mode": str(getattr(load_config().evaluation, "promotion_mode", "shadow")),
+        "promotion_status": promo.get("promotion_status") if promo else None,
+        "benchmark_suite_hash": suite_hash,
     }
-    if promo:
-        row["promotion_status"] = promo.get("promotion_status")
     with open("training_lifecycle.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(row, sort_keys=True) + "\n")
     print(
-        f"[LIFECYCLE] iter{iteration}: input={str(row['input_hash'])[:8]} "
-        f"output={str(row['output_hash'])[:8]} delta={row['param_delta_norm']} "
-        f"steps={row['optimizer_steps']} batches={row['batches_consumed']}"
+        f"[LIFECYCLE] iter{iteration}: in={str(input_hash)[:8]} "
+        f"out={str(output_hash)[:8]} delta={row['param_delta_norm']} "
+        f"steps={row['optimizer_steps']} batches={row['batches_consumed']} "
+        f"loss={loss} promo={row['promotion_status']}"
     )
+
+
+def _frozen_suite_hash():
+    """Hash of the frozen search-quality suite (benchmark_suite_hash field)."""
+    try:
+        from config import load_config
+
+        path = load_config().evaluation.search_quality_suite
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as f:
+            return json.load(f).get("suite_hash")
+    except Exception:
+        return None
+
+
+def _run_search_quality_bench(candidate_path, iteration):
+    """Score a new candidate against the frozen search-quality suite.
+
+    Runs in a spawn subprocess so the tool's legacy-backend env does not
+    leak into the pipeline process. Appends rows to
+    search_quality_dashboard.jsonl and prints the per-sub-suite summary.
+    """
+    try:
+        from config import load_config
+
+        e = load_config().evaluation
+        if not e.search_quality_bench:
+            return
+        suite = e.search_quality_suite
+        if not os.path.exists(suite):
+            print(f"[BENCH-Q] suite {suite} missing; skipping search-quality bench")
+            return
+        t0 = time.time()
+        import subprocess
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "tools.benchmark_search_quality",
+                "--score-candidate",
+                candidate_path,
+                "--suite",
+                suite,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=1800,
+        )
+        wall = time.time() - t0
+        summary_lines = [
+            ln for ln in (result.stdout or "").splitlines()
+            if "policy_distribution" in ln or "decision_critical" in ln
+        ]
+        print(f"[BENCH-Q] iter{iteration}: candidate bench done in {wall:.0f}s")
+        for ln in summary_lines:
+            print(f"  {ln.strip()}")
+        if result.returncode != 0:
+            print(f"[BENCH-Q] iter{iteration}: benchmark failed ({result.returncode}): {result.stderr[-500:]}")
+    except Exception as exc:
+        print(f"[BENCH-Q] iter{iteration}: benchmark error: {type(exc).__name__}: {exc}")
 
 
 def _fail_fast_on_noop(iteration, input_path, output_path, train_metrics):
@@ -487,14 +562,21 @@ def run_net_training(iteration, cfg=None):
     if best_checkpoint is None or os.path.abspath(best_checkpoint) != os.path.abspath(save_as):
         save_model_checkpoint(net, save_as)
 
-    _record_training_lifecycle(
-        iteration=iteration,
-        input_path=net_to_train,
-        output_path=save_as,
-        train_metrics=train_metrics,
-        promo=None,
-    )
+    # Fail fast on a no-op checkpoint BEFORE the gate can interact with it.
     _fail_fast_on_noop(iteration, net_to_train, save_as, train_metrics)
+
+    promo = apply_promotion_gate(
+        iteration,
+        net_to_train,
+        save_as,
+        pinned_baseline=_PINNED_BASELINE,
+    )
+
+    # Compact lifecycle record, written AFTER the gate so the evaluation
+    # hash and promotion status are included (the next iteration's
+    # trainer_input_hash must equal this candidate_output_hash).
+    _record_training_lifecycle(iteration, net_to_train, save_as, train_metrics, promo)
+    return promo, train_metrics
 
     print(f"Training iteration {iteration} completed, saved to {save_as}")
 
@@ -642,6 +724,12 @@ Examples:
     parser.add_argument("--start-iter", type=int, default=None, help="Start from specific iteration")
     parser.add_argument("--end-iter", type=int, default=None, help="End at specific iteration (inclusive)")
     parser.add_argument("--no-mcts", action="store_true", help="Skip MCTS self-play entirely")
+    parser.add_argument(
+        "--games",
+        type=int,
+        default=None,
+        help="Override the MCTS self-play game count (validation blocks; the auto plan budget otherwise applies)",
+    )
     parser.add_argument("--no-train", action="store_true", help="Skip training entirely")
     parser.add_argument("--no-eval", action="store_true", help="Skip evaluation/promotion gate")
     parser.add_argument("--resume", action="store_true", help="Resume from last training checkpoint")
@@ -687,6 +775,9 @@ Examples:
     _compile_model = args.compile_model
     _compile_mode = args.compile_mode
     _no_legacy = args.no_legacy
+    if args.games is not None:
+        _MCTS_GAMES_OVERRIDE = args.games
+        print(f"[CLI] Override: MCTS games={args.games}")
 
     signal.signal(signal.SIGINT, _handle_interrupt)
     signal.signal(signal.SIGTERM, _handle_interrupt)
@@ -848,11 +939,15 @@ Examples:
                 if iteration < _skip_mcts_until():
                     print(f"Skipping self-play MCTS (iteration {iteration} < _skip_mcts_until()={_skip_mcts_until()})")
                 else:
-                    run_MCTS(iteration)
+                    run_MCTS(iteration, override_games=_MCTS_GAMES_OVERRIDE)
                 if not _NO_TRAIN:
                     _t_train = time.time()
                     promo, train_metrics = run_net_training(iteration)
                     print(f"[TIME] iter{iteration}: mcts={_t_train - _t_mcts:.0f}s train={time.time() - _t_train:.0f}s")
+                    # Search-quality bench against the frozen suite (every new
+                    # candidate checkpoint) — the current best continuous
+                    # progress signal (terminal W/D/L is saturated).
+                    _run_search_quality_bench(checkpoint_path(iteration + 1), iteration)
                     # Eval-cost soft guard: the gate should not eat more than
                     # ~20% of the generation wall; warn (never abort) so a
                     # too-expensive SPRT is caught before it dominates a run.

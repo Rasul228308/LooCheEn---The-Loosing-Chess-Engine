@@ -258,9 +258,43 @@ def build_suite(
 # ---------------------------------------------------------------------------
 
 
+def _resolve_reference(suite):
+    """Resolve the frozen reference checkpoint by its recorded content hash.
+
+    The suite is frozen by hash (e.g. 09b12c149326ce7c with reference hash
+    D1BD3E4E) — but the live checkpoint at the recorded path may have been
+    overwritten by later training. The dashboard must always search with the
+    EXACT reference bytes the suite was built from; look for a matching file
+    (the forensic copies in model_data/forensic/ are hash-suffixed).
+    """
+    import glob
+
+    path = suite.get("reference_checkpoint")
+    want = suite.get("reference_checkpoint_hash")
+    if path and os.path.exists(path) and sha1_of(path) == want:
+        return path
+    if want:
+        for candidate in glob.glob("model_data/forensic/*.pth.tar"):
+            if sha1_of(candidate) == want:
+                return candidate
+    raise SystemExit(
+        f"reference checkpoint for suite hash {suite.get('suite_hash')} "
+        f"(hash {want}) not found; preserve it under model_data/forensic/"
+    )
+
+
+def sha1_of(path):
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def score_candidate(candidate_ckpt, suite_file=SUITE_DEFAULT, reads=400, out=DASHBOARD_DEFAULT):
     with open(suite_file, encoding="utf-8") as f:
         suite = json.load(f)
+    ref_path = _resolve_reference(suite)
     device = get_device()
     net = ChessNet().to(device)
     if not load_model_checkpoint(net, candidate_ckpt, strict=True):
@@ -276,7 +310,7 @@ def score_candidate(candidate_ckpt, suite_file=SUITE_DEFAULT, reads=400, out=DAS
         # cached (the suite file stores only top-1/top-2 summaries).
         if pos["fen"] not in ref_top1_cache:
             ref_net = ChessNet().to(device)
-            load_model_checkpoint(ref_net, suite["reference_checkpoint"], strict=True)
+            load_model_checkpoint(ref_net, ref_path, strict=True)
             ref_net.eval()
             rv, rq, rq0 = _ref_analysis(board, ref_net, suite["reference_reads"])
             ref_top1_cache[pos["fen"]] = (rv, rq, rq0)

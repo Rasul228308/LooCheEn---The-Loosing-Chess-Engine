@@ -175,6 +175,8 @@ class EvaluationSettings:
     eval_temperature_first_n_plies: int = 8
     paired_openings_fen: str = "evaluation/openings/mini_suite.fen"
     paired_opening_tau: float = 0.0
+    search_quality_bench: bool = True
+    search_quality_suite: str = "search_quality_suite.json"
 
 
 @dataclass

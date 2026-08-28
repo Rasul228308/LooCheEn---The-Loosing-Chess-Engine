@@ -272,7 +272,10 @@
     "eval_temperature_first_n_plies": 8,
     "_comment_fen_suite": "Phase B paired-opening suite (2026-08-28): v3 is ENDGAME-based — opening FENs are strength-blind (first mover wins every decisive game; all validation matches measured 0.500), while endgame/tactics positions where evaluation quality decides discriminate (+1..+2 pair points for a trained net vs random, screened). paired_opening_tau 0.0 = deterministic; the positions carry the discrimination (the Phase A opening-temperature bridge is unnecessary for endgames).",
     "paired_openings_fen": "evaluation/openings/mini_suite.fen",
-    "paired_opening_tau": 0.0
+    "paired_opening_tau": 0.0,
+    "_comment_search_quality": "Frozen reference-search benchmark hook: every new candidate checkpoint is scored against the frozen search-quality suite (currently hash 09b12c149326ce7c, 120 positions) via tools/benchmark_search_quality.py in a subprocess. Dashboard rows -> search_quality_dashboard.jsonl.",
+    "search_quality_bench": true,
+    "search_quality_suite": "search_quality_suite.json"
   },
   "book_starts": {
     "enabled": false,

@@ -63,14 +63,53 @@ def main():
     lifecycle = load_jsonl("training_lifecycle.jsonl")
     if lifecycle:
         print("\n=== training_lifecycle.jsonl ===")
-        for r in lifecycle:
+        prev_out = None
+        chain_ok = True
+        for r in sorted(lifecycle, key=lambda x: x.get("iteration", -1)):
+            it = r.get("iteration")
+            in_h = r.get("trainer_input_hash") or r.get("input_hash")
+            out_h = r.get("candidate_output_hash") or r.get("output_hash")
+            chain = ""
+            if prev_out is not None:
+                if in_h == prev_out:
+                    chain = "  chain-OK"
+                else:
+                    chain = f"  <-- CHAIN BREAK: input != prior output ({str(prev_out)[:8]})"
+                    chain_ok = False
+            prev_out = out_h
             print(
-                f"  iter{r.get('iteration')}: in={str(r.get('input_hash'))[:8]} "
-                f"out={str(r.get('output_hash'))[:8]} delta={r.get('param_delta_norm')} "
-                f"steps={r.get('optimizer_steps')} epochs={r.get('epochs')}"
+                f"  iter{it}: in={str(in_h)[:8]} out={str(out_h)[:8]} "
+                f"delta={r.get('param_delta_norm')} steps={r.get('optimizer_steps')} "
+                f"batches={r.get('batches_consumed')} loss={r.get('final_train_loss')} "
+                f"promo={r.get('promotion_status')}{chain}"
             )
+        print(f"\n  chain continuity (input(t+1)==output(t)): {'PASS' if chain_ok else 'FAIL'}")
     else:
         print("\n(no training_lifecycle.jsonl yet)")
+
+    dash = load_jsonl("search_quality_dashboard.jsonl")
+    if dash:
+        print("\n=== search_quality_dashboard (per candidate, sub-suite means) ===")
+        by_cand = {}
+        for r in dash:
+            key = str(r.get("candidate_checkpoint_hash"))[:8]
+            by_cand.setdefault(key, {"n": 0, "ce": 0.0, "kl": 0.0, "top1": 0.0, "top5": 0.0,
+                                     "regret": 0.0, "valerr": 0.0, "mass": 0.0})
+            a = by_cand[key]
+            a["n"] += 1
+            for k, v in [("ce", "policy_ce"), ("kl", "policy_kl"), ("top1", "top1_overlap"),
+                         ("top5", "top5_overlap"), ("regret", "action_regret"),
+                         ("valerr", "value_error"), ("mass", "legal_policy_mass")]:
+                val = r.get(v)
+                if val is not None and val == val:
+                    a[k] += val
+        for key, a in sorted(by_cand.items()):
+            n = max(1, a["n"])
+            print(
+                f"  candidate {key}: n={a['n']:3d} CE={a['ce']/n:.3f} KL={a['kl']/n:.3f} "
+                f"top1={a['top1']/n:.3f} top5={a['top5']/n:.3f} regret={a['regret']/n:.3f} "
+                f"valerr={a['valerr']/n:.3f} mass={a['mass']/n:.3f}"
+            )
 
     poc = load_jsonl("poc_metrics.jsonl")
     rejections = 0
