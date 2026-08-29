@@ -96,14 +96,17 @@ def _resolved():
     skip_mcts_until = g.num_iterations + 1 if rt.skip_mcts else g.skip_mcts_until_iter
     eval_enabled = rt.eval_enabled if rt.eval_enabled is not None else e.enabled
     num_processes = g.num_processes
-    try:
-        from resources import get_plan
+    if rt.force_num_processes is not None:
+        num_processes = max(1, int(rt.force_num_processes))
+    else:
+        try:
+            from resources import get_plan
 
-        plan = get_plan(cfg)
-        if plan is not None:
-            num_processes = plan.num_processes
-    except Exception:
-        pass
+            plan = get_plan(cfg)
+            if plan is not None:
+                num_processes = plan.num_processes
+        except Exception:
+            pass
     return {
         "cfg": cfg,
         "e": e,
@@ -364,7 +367,6 @@ def _record_training_lifecycle(iteration, input_path, output_path, train_metrics
 
 
 def _frozen_suite_hash():
-    """Hash of the frozen search-quality suite (benchmark_suite_hash field)."""
     try:
         from config import load_config
 
@@ -375,6 +377,63 @@ def _frozen_suite_hash():
             return json.load(f).get("suite_hash")
     except Exception:
         return None
+
+
+def _record_perf_iteration(iteration, t_iter_start, t_mcts_done, t_train_start,
+                           t_train_done, t_bench_start, t_bench_done,
+                           t_metrics_start, t_metrics_done,
+                           t_checkpoint_start, t_checkpoint_done, promo, train_metrics):
+    """Stage-level performance record (T1) — additive JSONL, never behavior.
+
+    Writes perf_iteration_<iter>.jsonl: stage wall-times, per-worker MCTS
+    profiler + inference panel aggregates, trainer step aggregates, and the
+    join keys (run_id, iteration, hashes, effective settings, timestamps).
+    """
+    try:
+        from tools.perf_iteration import append_perf_row, build_perf_row, load_worker_stats
+
+        now = time.time()
+        stages = {
+            "selfplay_s": t_mcts_done - t_iter_start,
+            "train_s": (t_train_done - t_train_start) if (t_train_start and t_train_done) else None,
+            "benchmark_s": (t_bench_done - t_bench_start) if (t_bench_start and t_bench_done) else None,
+            "shadow_sprt_s": promo.get("evaluation_wall_s") if promo else None,
+            "metrics_s": t_metrics_done - t_metrics_start,
+            "checkpoint_s": t_checkpoint_done - t_checkpoint_start,
+        }
+        accounted = sum(v for v in stages.values() if v is not None)
+        stages["idle_s"] = max(0.0, (now - t_iter_start) - accounted)
+
+        effective = {
+            "effective_games_budget": _effective_games_total(),
+            "effective_selfplay_reads": _scheduled_reads(iteration),
+            "effective_train_positions": (train_metrics or {}).get("max_train_positions"),
+            "effective_batch_size": (train_metrics or {}).get("effective_batch_size"),
+            "effective_grad_accum": (train_metrics or {}).get("effective_grad_accum"),
+            "effective_total_batch": (train_metrics or {}).get("effective_total_batch"),
+            "effective_epochs": (train_metrics or {}).get("effective_epochs"),
+            "effective_learning_rate": (train_metrics or {}).get("effective_learning_rate"),
+            "effective_replay_window": _effective_replay_window(),
+            "external_data_count": (train_metrics or {}).get("external_rows_loaded"),
+            "replay_rows_loaded": (train_metrics or {}).get("replay_rows_loaded"),
+            "promotion_mode": str(getattr(_resolved()["e"], "promotion_mode", "shadow")),
+        }
+        row = build_perf_row(
+            iteration,
+            stages,
+            train_metrics,
+            load_worker_stats(iteration),
+            effective,
+            t_iter_start,
+        )
+        path = append_perf_row(iteration, row)
+        print(
+            f"[PERF] iter{iteration}: selfplay={stages['selfplay_s']:.0f}s "
+            f"train={stages['train_s']:.0f}s bench={stages['benchmark_s']:.0f}s "
+            f"sprt={stages['shadow_sprt_s']:.0f}s idle={stages['idle_s']:.0f}s -> {path}"
+        )
+    except Exception as exc:
+        print(f"[PERF] iter{iteration}: record failed ({type(exc).__name__}: {exc})")
 
 
 def _run_search_quality_bench(candidate_path, iteration):
@@ -1072,20 +1131,25 @@ Examples:
 
             try:
                 _apply_iteration_phase_config(iteration)
+                _t_iter = time.time()
                 _t_mcts = time.time()
 
                 if iteration < _skip_mcts_until():
                     print(f"Skipping self-play MCTS (iteration {iteration} < _skip_mcts_until()={_skip_mcts_until()})")
                 else:
                     run_MCTS(iteration, override_games=_MCTS_GAMES_OVERRIDE)
+                _t_mcts_done = time.time()
                 if not _NO_TRAIN:
                     _t_train = time.time()
                     promo, train_metrics = run_net_training(iteration)
+                    _t_train_done = time.time()
                     print(f"[TIME] iter{iteration}: mcts={_t_train - _t_mcts:.0f}s train={time.time() - _t_train:.0f}s")
                     # Search-quality bench against the frozen suite (every new
                     # candidate checkpoint) — the current best continuous
                     # progress signal (terminal W/D/L is saturated).
+                    _t_bench = time.time()
                     _run_search_quality_bench(checkpoint_path(iteration + 1), iteration)
+                    _t_bench_done = time.time()
                     # Eval-cost soft guard: the gate should not eat more than
                     # ~20% of the generation wall; warn (never abort) so a
                     # too-expensive SPRT is caught before it dominates a run.
@@ -1131,6 +1195,7 @@ Examples:
                     promo, train_metrics = None, {}
                     bench = None
                 metrics_row = {}
+                _t_metrics_start = time.time()
                 if _metrics_cfg().enabled and not _NO_TRAIN:
                     try:
                         if promo and promo.get("baseline_updated"):
@@ -1139,13 +1204,31 @@ Examples:
                         print(f"[METRICS] {metrics_row}")
                     except Exception as exc:
                         print(f"[METRICS] failed: {exc}")
+                _t_metrics_done = time.time()
                 stop_reason = _poc_stop_reason(iteration, promo, train_metrics)
                 _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench, metrics_row)
                 if stop_reason is not None:
                     print(f"\n[POC] Stop condition hit: {stop_reason}")
                     save_checkpoint(iteration, status=stop_reason)
                     break
+                _t_checkpoint = time.time()
                 save_checkpoint(iteration, status="completed")
+                _t_checkpoint_done = time.time()
+                _record_perf_iteration(
+                    iteration,
+                    t_iter_start=_t_iter,
+                    t_mcts_done=_t_mcts_done,
+                    t_train_start=_t_train if not _NO_TRAIN else None,
+                    t_train_done=_t_train_done if not _NO_TRAIN else None,
+                    t_bench_start=_t_bench if not _NO_TRAIN else None,
+                    t_bench_done=_t_bench_done if not _NO_TRAIN else None,
+                    t_metrics_start=_t_metrics_start,
+                    t_metrics_done=_t_metrics_done,
+                    t_checkpoint_start=_t_checkpoint,
+                    t_checkpoint_done=_t_checkpoint_done,
+                    promo=promo,
+                    train_metrics=train_metrics,
+                )
 
             except KeyboardInterrupt:
                 print(f"\nInterrupted during iteration {iteration}")

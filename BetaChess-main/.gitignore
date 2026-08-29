@@ -38,4 +38,8 @@ leakage_check.jsonl
 data_window_report.jsonl
 ablation_results.jsonl
 *.ablated.jsonl
+perf_iteration_*.jsonl
+perf_monitor_*.csv
+_perf_worker_*.json
+pause_report.jsonl
 training_lifecycle.jsonl

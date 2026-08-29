@@ -266,6 +266,16 @@ class RuntimeOverrides:
     # "mixture" — the trainer skips its internal replay/external mixing and
     # trains ONLY on the pre-built pool (tools/ablate_mixtures.py).
     ablation_pool: str | None = None
+    # Throughput-experiment plumbing (T5, all None-default = no-op):
+    # force_num_processes overrides the MCTS worker count (plan/settings
+    # otherwise); force_train_batch / force_grad_accum override the training
+    # physical batch / accumulation (VRAM-calibrated plan otherwise);
+    # use_amp is RESERVED (training forward already runs autocast; precision
+    # experiments need parity checks first — do not wire without Experiment D).
+    force_num_processes: int | None = None
+    force_train_batch: int | None = None
+    force_grad_accum: int | None = None
+    use_amp: str | None = None
 
 
 @dataclass

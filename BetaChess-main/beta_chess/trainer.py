@@ -276,6 +276,10 @@ def train(net, dataset, iteration=0, cfg=None):
     _optimizer_steps = 0
     _batches_consumed = 0
     _grad_norms = []
+    # Always-on step timers (T3 observability): host-side approximate, no
+    # cuda.synchronize on the normal path; the sync (precise) measurement
+    # stays behind profile_resources.
+    _step_fwd_ms, _step_data_ms, _step_bwd_ms, _step_gap_ms = [], [], [], []
 
     split_idx = max(1, int(len(cd) * 0.85))
     if split_idx >= len(cd):
@@ -314,11 +318,20 @@ def train(net, dataset, iteration=0, cfg=None):
     if nw == 0:
         print("[DataLoader] Using num_workers=0 (main process only) — slower but safe")
 
-    # Training batch size / gradient accumulation: plan (auto mode) may scale
-    # them from VRAM; the effective batch (physical * accum) grows with it.
+    # Training batch size / gradient accumulation: explicit runtime overrides
+    # (T5 throughput plumbing) win, then the plan (auto mode) may scale them
+    # from VRAM; the effective batch (physical * accum) grows with it.
     batch_size = t.batch_size
     accum_steps = t.gradient_accumulation_steps
-    if plan is not None and plan.train_batch_size is not None:
+    if rt.force_train_batch is not None:
+        batch_size = max(1, int(rt.force_train_batch))
+        if rt.force_grad_accum is not None:
+            accum_steps = max(1, int(rt.force_grad_accum))
+        print(
+            f"[RESOURCE] train batch={batch_size} x accum={accum_steps} "
+            f"(effective {batch_size * accum_steps}) from runtime override"
+        )
+    elif plan is not None and plan.train_batch_size is not None:
         batch_size = plan.train_batch_size
         accum_steps = plan.gradient_accumulation_steps or 1
         print(
@@ -446,6 +459,8 @@ def train(net, dataset, iteration=0, cfg=None):
         writer = SummaryWriter(f"runs/iter_{iteration}") if SummaryWriter is not None else None
         _global_step = 0
 
+        _train_loop_t0 = time.perf_counter()
+
         _val_curve = []  # (train_loss, val_loss) at val-check epochs, for overfit detection
         state = None  # last training batch, reused by the activation sampler
 
@@ -455,27 +470,20 @@ def train(net, dataset, iteration=0, cfg=None):
             total_train_policy_loss = 0.0
             total_train_value_loss = 0.0
             total_train_moves_left_loss = 0.0
-            if profile_resources:
-                cum_data_ms = 0.0
-                cum_fwd_ms = 0.0
-                cum_bwd_opt_ms = 0.0
-                cum_gap_ms = 0.0
-                cum_sync_ms = 0.0
-                cum_fetch_ms = 0.0
-            else:
-                cum_data_ms = cum_fwd_ms = cum_bwd_opt_ms = 0.0
-                cum_gap_ms = 0.0
-                cum_sync_ms = 0.0
-                cum_fetch_ms = 0.0
+            cum_data_ms = 0.0
+            cum_fwd_ms = 0.0
+            cum_bwd_opt_ms = 0.0
+            cum_gap_ms = 0.0
+            cum_sync_ms = 0.0
+            cum_fetch_ms = 0.0
 
             _prev_batch_end = None
             _epoch_t0 = time.perf_counter()
             for i, data in enumerate(train_loader, 0):
-                if profile_resources:
-                    batch_start = time.perf_counter()
-                    if _prev_batch_end is not None:
-                        cum_fetch_ms += (batch_start - _prev_batch_end) * 1000.0
-                    t0 = batch_start
+                batch_start = time.perf_counter()
+                if _prev_batch_end is not None:
+                    cum_fetch_ms += (batch_start - _prev_batch_end) * 1000.0
+                t0 = batch_start
                 (
                     state,
                     policy_indices,
@@ -498,8 +506,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 policy_weight = policy_weight.to(DEVICE, non_blocking=True).float()
                 value_weight = value_weight.to(DEVICE, non_blocking=True).float()
                 moves_left = moves_left.to(DEVICE, non_blocking=True).float()
-                if profile_resources:
-                    t1 = time.perf_counter()
+                t1 = time.perf_counter()
 
                 with torch.amp.autocast("cuda", enabled=torch.cuda.is_available()):
                     policy_pred, value_pred, moves_left_pred = net(state)
@@ -514,8 +521,7 @@ def train(net, dataset, iteration=0, cfg=None):
                         moves_left_pred=moves_left_pred,
                         return_parts=True,
                     )
-                if profile_resources:
-                    t2 = time.perf_counter()
+                t2 = time.perf_counter()
 
                 scaler.scale(loss).backward()
                 if (i + 1) % accum_steps == 0:
@@ -527,22 +533,27 @@ def train(net, dataset, iteration=0, cfg=None):
                     optimizer.zero_grad(set_to_none=True)
                     _optimizer_steps += 1
                 _batches_consumed += 1
-                if profile_resources:
-                    t3 = time.perf_counter()
+                t3 = time.perf_counter()
                 total_train_loss += loss.item()
                 total_train_policy_loss += policy_loss.item()
                 total_train_value_loss += value_loss.item()
                 total_train_moves_left_loss += moves_left_loss.item()
+                # Always-on approximate step timers (T3; host-side, async
+                # kernels — no cuda.synchronize on the normal path).
+                cum_data_ms += (t1 - t0) * 1000.0
+                cum_fwd_ms += (t2 - t1) * 1000.0
+                cum_bwd_opt_ms += (t3 - t2) * 1000.0
+                cum_gap_ms += (time.perf_counter() - t0) * 1000.0 - (t3 - t0) * 1000.0
+                _step_data_ms.append((t1 - t0) * 1000.0)
+                _step_fwd_ms.append((t2 - t1) * 1000.0)
+                _step_bwd_ms.append((t3 - t2) * 1000.0)
+                _step_gap_ms.append((time.perf_counter() - t0) * 1000.0 - (t3 - t0) * 1000.0)
                 if profile_resources:
-                    cum_data_ms += (t1 - t0) * 1000.0
-                    cum_fwd_ms += (t2 - t1) * 1000.0
-                    cum_bwd_opt_ms += (t3 - t2) * 1000.0
-                    cum_gap_ms += (time.perf_counter() - t0) * 1000.0 - (t3 - t0) * 1000.0
-                    # how far the GPU queue is behind: ~gap if GPU-bound,
-                    # ~0 if the CPU is stalling on something else
+                    # Synchronized/precise sampled mode: how far the GPU queue
+                    # is behind (~gap if GPU-bound, ~0 if the CPU stalls).
                     torch.cuda.synchronize()
                     cum_sync_ms += (time.perf_counter() - t3) * 1000.0
-                    _prev_batch_end = time.perf_counter()
+                _prev_batch_end = time.perf_counter()
 
                 if (i + 1) % t.print_interval == 0:
                     q_pred = wdl_to_q(value_pred[0]).item()
@@ -981,6 +992,24 @@ def train(net, dataset, iteration=0, cfg=None):
             "effective_grad_accum": int(accum_steps),
             "effective_total_batch": int(batch_size * accum_steps),
             "effective_learning_rate": float(t.learning_rate),
+            # Step-level training timing (T3): host-side approximate (async
+            # kernels, no sync on the normal path; profile_resources adds
+            # a sampled synchronized measurement).
+            "train_loop_s": round(time.perf_counter() - _train_loop_t0, 3),
+            "samples_per_s": round(
+                (_batches_consumed * batch_size * accum_steps) / max(1e-9, time.perf_counter() - _train_loop_t0), 1
+            ),
+            "optimizer_steps_per_s": round(
+                _optimizer_steps / max(1e-9, time.perf_counter() - _train_loop_t0), 3
+            ),
+            "step_fwd_ms_mean": round(float(np.mean(_step_fwd_ms)), 3) if _step_fwd_ms else None,
+            "step_fwd_ms_p50": round(float(np.percentile(_step_fwd_ms, 50)), 3) if _step_fwd_ms else None,
+            "step_fwd_ms_p99": round(float(np.percentile(_step_fwd_ms, 99)), 3) if _step_fwd_ms else None,
+            "step_data_ms_mean": round(float(np.mean(_step_data_ms)), 3) if _step_data_ms else None,
+            "step_bwd_opt_ms_mean": round(float(np.mean(_step_bwd_ms)), 3) if _step_bwd_ms else None,
+            "step_gap_ms_mean": round(float(np.mean(_step_gap_ms)), 3) if _step_gap_ms else None,
+            "peak_vram_mb": round(torch.cuda.max_memory_allocated() / 1024**2, 1) if torch.cuda.is_available() else None,
+            "train_timing_note": "host-side approximate (async kernels); synchronized/precise mode via profile_resources",
         }
         print(
             f"[TRAIN-PROGRESS] epochs={len(train_losses)} optimizer_steps={_optimizer_steps} "

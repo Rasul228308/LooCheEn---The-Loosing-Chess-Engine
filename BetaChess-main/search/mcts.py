@@ -10,6 +10,7 @@ env ``BETACHESS_MCTS_BACKEND`` -> ``settings.json`` ``mcts.backend`` -> legacy.
 
 import json
 import os
+import time
 
 import chess
 import chess.variant
@@ -53,6 +54,7 @@ def UCT_search(
     tt=None,
     cfg=None,
     params=None,
+    infer_stats=None,
 ):
     """Dispatch to the native or legacy search backend."""
     if _backend() == "native":
@@ -65,6 +67,7 @@ def UCT_search(
             search_mode=search_mode,
             profiler=profiler,
             params=params,
+            infer_stats=infer_stats,
         )
     import search.mcts_legacy as _legacy
 
@@ -127,6 +130,15 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
     os.makedirs(folder, exist_ok=True)
     ckpt_path = os.path.join(folder, f"_mcts_worker_{cpu}_iter{iteration}_ckpt.json")
 
+    # Per-worker observability (T2): one MCTSProfiler + one InferStats per
+    # worker, aggregated in memory and flushed ONCE at worker completion —
+    # never per-call disk I/O in the search hot loop.
+    profiler = MCTSProfiler()
+    infer_stats = native_search.InferStats(max_batch_size=params.get("inference_batch_size"))
+    _worker_t0 = time.time()
+    positions_generated = 0
+    shard_write_s = 0.0
+
     for game_idx in range(n_games):
         if game_idx < resume_from:
             continue
@@ -147,11 +159,14 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
                 root,
                 search_mode="selfplay",
                 params=params,
+                profiler=profiler,
+                infer_stats=infer_stats,
             )
             policy = get_policy(root)
             root_q = float(root.total_value) / max(1.0, float(root.number_visits))
             selected_move = select_action_by_temperature(current_board, policy, search_mode="selfplay", params=params)
             decoded_move = encoding.decode_action(selected_move, current_board)
+            positions_generated += 1
 
             current_ply = current_board.fullmove_number
             dataset.append([board_state, policy, side_to_move, root_q, current_ply])
@@ -204,9 +219,11 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         all_games.append(dataset_with_values)
 
         if (game_idx + 1) % 100 == 0 and (game_idx + 1) > resume_from:
+            _t_shard = time.perf_counter()
             partial_path = save_as_npz(
                 all_games, cpu, iteration, output_dir=output_dir, suffix=f"_partial_{game_idx + 1}"
             )
+            shard_write_s += time.perf_counter() - _t_shard
             print(f"[CPU {cpu}] Checkpoint saved: {len(all_games)} games to {partial_path}")
             ckpt_data = {
                 "game_idx": game_idx + 1,
@@ -220,7 +237,9 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
             all_games = []
 
     if all_games:
+        _t_shard = time.perf_counter()
         path = save_as_npz(all_games, cpu, iteration, output_dir=output_dir)
+        shard_write_s += time.perf_counter() - _t_shard
         print(f"Saved {len(all_games)} games to {path}")
 
     sentinel_path = os.path.join(folder, f"_mcts_worker_{cpu}_done")
@@ -229,3 +248,20 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
 
     if os.path.exists(ckpt_path):
         os.remove(ckpt_path)
+
+    # Worker perf flush — one aggregate JSON at completion (no per-call I/O).
+    _perf = {
+        "cpu": cpu,
+        "iteration": iteration,
+        "worker_wall_s": round(time.time() - _worker_t0, 3),
+        "games": n_games,
+        "moves": total_moves,
+        "positions": positions_generated,
+        "reads_per_game": int(params["num_reads"]),
+        "shard_write_s": round(shard_write_s, 3),
+        "profiler": profiler.summary_rows(),
+        "infer": infer_stats.summary(),
+    }
+    perf_path = os.path.join(folder, f"_perf_worker_{cpu}.json")
+    with open(perf_path, "w") as pf:
+        json.dump(_perf, pf)
