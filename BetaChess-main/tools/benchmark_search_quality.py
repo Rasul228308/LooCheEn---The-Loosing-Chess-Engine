@@ -623,6 +623,13 @@ def holdout_diagnostic(candidate_path, holdout_dir="datasets/holdout"):
         f"[holdout] {candidate_path} ({sha1_of(candidate_path)[:8]}): "
         f"policy={out.get('policy')} value={out.get('value')}"
     )
+    for axis, block in (("policy", out.get("policy")), ("value", out.get("value"))):
+        by_source = (block or {}).get("by_source") or {}
+        if not by_source:
+            continue
+        print(f"  holdout by_source ({axis}):")
+        for src, m in sorted(by_source.items()):
+            print(f"    {src:10s} {m}")
     with open("holdout_diagnostic.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(out, sort_keys=True) + "\n")
     return out

@@ -172,20 +172,22 @@ PREFLIGHT_EXPECTED_TRAIN_POSITIONS = 188_380
 PREFLIGHT_MIN_GAMES = 600
 
 
-def preflight_checks(resolved: dict) -> list[dict]:
-    """Check resolved runtime values against the recipe-restoration spec.
+def preflight_checks(resolved: dict, expected_epochs: int = 24) -> list[dict]:
+    """Check resolved runtime values against the recipe spec.
 
     Pure function over a resolved-values dict; the pipeline preflight
     (--preflight-only) prints the table and aborts before a long run when
     the auto-plan falls back to something other than the intended recipe.
-    Returns [{"key", "ok", "actual", "expected"}, ...].
+    ``expected_epochs`` is the experiment's epoch budget (24 for the
+    recipe-restoration spec, 6 for the update-ratio experiment from the
+    2026-08-29 diagnosis). Returns [{"key", "ok", "actual", "expected"}...].
     """
     t = PREFLIGHT_EXPECTED_TRAIN_POSITIONS
     checks = [
         ("effective_games_budget", resolved.get("effective_games_budget"),
          lambda v: v is not None and v >= PREFLIGHT_MIN_GAMES, f">= {PREFLIGHT_MIN_GAMES}"),
         ("effective_epochs", resolved.get("effective_epochs"),
-         lambda v: v == 24, "== 24"),
+         lambda v: v == expected_epochs, f"== {expected_epochs}"),
         ("effective_train_positions", resolved.get("effective_train_positions"),
          lambda v: v is not None and abs(v - t) <= 0.05 * t, f"within +-5% of {t}"),
         ("effective_batch_size", resolved.get("effective_batch_size"),

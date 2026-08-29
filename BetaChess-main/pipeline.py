@@ -206,10 +206,9 @@ def _effective_replay_window():
     except Exception:
         return None
 
-
-def _run_preflight(iteration):
+def _run_preflight(iteration, expected_epochs=24):
     """Resolve the effective runtime values the upcoming run WILL use and
-    assert the recipe-restoration spec, before consuming hours of compute.
+    assert the recipe spec, before consuming hours of compute.
 
     Runs AFTER startup calibration + plan construction (main() ordering),
     so the values here are exactly what the loop will execute. Exits 1 on
@@ -239,7 +238,7 @@ def _run_preflight(iteration):
         "promotion_mode": str(cfg.evaluation.promotion_mode),
         "benchmark_enabled": bool(cfg.benchmark.enabled),
     }
-    checks = _resources.preflight_checks(resolved)
+    checks = _resources.preflight_checks(resolved, expected_epochs=expected_epochs)
     print("=== PREFLIGHT (recipe-restoration spec) ===")
     print(f"  iteration range: start={iteration} end={_num_iterations()} "
           f"spacing={getattr(cfg.evaluation, 'promotion_every_n_iters', 5)}")
@@ -884,6 +883,13 @@ Examples:
         "without running any iteration; exit code 1 on any violation",
     )
     parser.add_argument(
+        "--preflight-epochs",
+        type=int,
+        default=24,
+        help="Expected epoch budget asserted by --preflight-only (24 = recipe-"
+        "restoration spec; 6 = update-ratio experiment from the 2026-08-29 diagnosis)",
+    )
+    parser.add_argument(
         "--quiet",
         action="store_true",
         help="Minimal output: iteration number + score + time only",
@@ -1046,7 +1052,7 @@ Examples:
     try:
         _RUN_BASE_ITER = start_iteration
         if args.preflight_only:
-            sys.exit(_run_preflight(start_iteration))
+            sys.exit(_run_preflight(start_iteration, expected_epochs=args.preflight_epochs))
         _t_start = time.time()
         for iteration in range(start_iteration, _num_iterations()):
             max_runtime_minutes = _resolved()["cfg"].runtime.max_runtime_minutes

@@ -262,6 +262,10 @@ class RuntimeOverrides:
     skip_mcts: bool | None = None
     eval_enabled: bool | None = None
     max_runtime_minutes: float | None = None
+    # Offline source-mixture ablations: "external_only" | "selfplay_only" |
+    # "mixture" — the trainer skips its internal replay/external mixing and
+    # trains ONLY on the pre-built pool (tools/ablate_mixtures.py).
+    ablation_pool: str | None = None
 
 
 @dataclass

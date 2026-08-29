@@ -192,6 +192,26 @@ class PreflightChecksTests(unittest.TestCase):
         self.assertEqual(len(checks), 8)
         self.assertTrue(all(c["ok"] for c in checks), checks)
 
+    def test_update_ratio_spec_epochs_parameterized(self):
+        from resources import preflight_checks
+
+        # The 6-epoch update-ratio experiment asserts epochs == 6.
+        resolved = {
+            "effective_games_budget": 700,
+            "effective_epochs": 6,
+            "effective_train_positions": 188380,
+            "effective_batch_size": 512,
+            "effective_grad_accum": 2,
+            "effective_selfplay_reads": 300,
+            "promotion_mode": "shadow",
+            "benchmark_enabled": False,
+        }
+        ok = preflight_checks(resolved, expected_epochs=6)
+        self.assertTrue(all(c["ok"] for c in ok), ok)
+        bad = preflight_checks(resolved, expected_epochs=24)
+        failed = {c["key"] for c in bad if not c["ok"]}
+        self.assertIn("effective_epochs", failed)
+
     def test_recipe_spec_fails_on_fallback_plan(self):
         from resources import preflight_checks
 

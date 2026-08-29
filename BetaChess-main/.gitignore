@@ -35,4 +35,7 @@ search_quality_dashboard.jsonl
 search_quality_comparison.jsonl
 holdout_diagnostic.jsonl
 leakage_check.jsonl
+data_window_report.jsonl
+ablation_results.jsonl
+*.ablated.jsonl
 training_lifecycle.jsonl

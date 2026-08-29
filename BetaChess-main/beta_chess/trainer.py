@@ -171,30 +171,38 @@ def train(net, dataset, iteration=0, cfg=None):
     _source_histogram = {int(c): int(n) for c, n in zip(codes, counts, strict=False)}
 
     _t0 = time.time()
-    previous_games = load_some_previous_games(iteration - 1)
-    if previous_games is not None and len(previous_games) > 0:
-        cd = _concat_columnar([cd, previous_games])
-        cd = _cap_columnar(cd, max_train)
-    print(
-        f"[TIMING] load_some_previous_games = {time.time() - _t0:.1f}s, "
-        f"{len(previous_games) if previous_games is not None else 0} rows"
-    )
-
-    _t0 = time.time()
-    external_cd, lichess_exhausted = load_external_training_rows()
-    if external_cd is not None and len(external_cd) > 0:
-        cd = _concat_columnar([cd, external_cd])
-        curriculum_limits = get_curriculum_fraction_limits(iteration, lichess_exhausted)
-        cd = apply_source_fraction_limits_columnar(cd, fraction_limits=curriculum_limits)
-        cd = _cap_columnar(cd, max_train)
-    if lichess_exhausted:
+    ablation_pool = getattr(rt, "ablation_pool", None) or "mixture" if getattr(rt, "ablation_pool", None) is not None else None
+    if ablation_pool is not None:
+        # Offline source-mixture ablation: the caller pre-built the exact
+        # pool (external-only / selfplay-only / mixture); the trainer must
+        # NOT add its own replay/external mixing on top.
+        previous_games, external_cd, lichess_exhausted = None, None, False
+        print(f"[Ablation] ablation_pool={ablation_pool}: internal replay/external mixing skipped")
+    else:
+        previous_games = load_some_previous_games(iteration - 1)
+        if previous_games is not None and len(previous_games) > 0:
+            cd = _concat_columnar([cd, previous_games])
+            cd = _cap_columnar(cd, max_train)
         print(
-            f"[Data] iteration {iteration}: all lichess shards consumed, cycling with floor={d.lichess_exhausted_floor}"
+            f"[TIMING] load_some_previous_games = {time.time() - _t0:.1f}s, "
+            f"{len(previous_games) if previous_games is not None else 0} rows"
         )
-    print(
-        f"[TIMING] load_external_training_rows = {time.time() - _t0:.1f}s, "
-        f"{len(external_cd) if external_cd is not None else 0} rows"
-    )
+
+        _t0 = time.time()
+        external_cd, lichess_exhausted = load_external_training_rows()
+        if external_cd is not None and len(external_cd) > 0:
+            cd = _concat_columnar([cd, external_cd])
+            curriculum_limits = get_curriculum_fraction_limits(iteration, lichess_exhausted)
+            cd = apply_source_fraction_limits_columnar(cd, fraction_limits=curriculum_limits)
+            cd = _cap_columnar(cd, max_train)
+        if lichess_exhausted:
+            print(
+                f"[Data] iteration {iteration}: all lichess shards consumed, cycling with floor={d.lichess_exhausted_floor}"
+            )
+        print(
+            f"[TIMING] load_external_training_rows = {time.time() - _t0:.1f}s, "
+            f"{len(external_cd) if external_cd is not None else 0} rows"
+        )
     # Columnar arrays need no early-free dance: dropping the references
     # here frees plain numpy buffers (the legacy rows/external objects that
     # needed rows.clear()/del live only on the legacy fallback path).

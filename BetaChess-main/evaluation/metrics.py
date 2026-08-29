@@ -21,6 +21,7 @@ import numpy as np
 import torch
 
 from beta_chess import (
+    SOURCE_CODE_TO_LABEL,
     SOURCE_CODES,
     ChessNet,
     _concat_columnar,
@@ -77,17 +78,26 @@ def _state_batches(cd, batch):
         yield torch.from_numpy(np.ascontiguousarray(chunk.transpose(0, 3, 1, 2)))
 
 
-def holdout_policy_metrics(net, cd, device, batch=256):
-    """Policy CE + top-1 accuracy vs the recorded move (all holdout rows).
+def _row_entropy_support(cd):
+    """Per-row target entropy + support over the CSR triple (vectorized)."""
+    probs = cd.policy_probs
+    row_ptr = cd.policy_row_ptr
+    support = np.diff(row_ptr)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        logs = np.where(probs > 0.0, probs * np.log(probs), 0.0)
+    entropy = -np.add.reduceat(logs, row_ptr[:-1])
+    return entropy, support
 
-    Targets are the CSR sparse triple; CE uses the same gather/segment-sum
-    as the training loss (sparse_policy_ce), top-1 compares the predicted
-    argmax against the max-mass target index per row.
+
+def _per_row_policy_stats(net, cd, device, batch=256):
+    """Per-row policy diagnostics: CE, KL(target||pred), legal mass, argmax
+    pred/target, top-5 hit. One batched net pass — the per-source slicing
+    happens on the returned arrays (source-stratified holdout matrix).
     """
     from beta_chess.loss import sparse_policy_ce
+    from encoding import MOVE_REPRESENTATION_SIZE
 
-    ces = []
-    preds, targets = [], []
+    ces, kls, masses, preds, targets, top5_hits = [], [], [], [], [], []
     with torch.no_grad():
         for i in range(0, len(cd), batch):
             j = min(i + batch, len(cd))
@@ -99,28 +109,106 @@ def holdout_policy_metrics(net, cd, device, batch=256):
             policy, _, _ = net(
                 torch.from_numpy(np.ascontiguousarray(states.transpose(0, 3, 1, 2))).to(device)
             )
-            ce = sparse_policy_ce((indices, probs, row_ptr), policy)
-            ces.append(float(ce.mean().item()))
+            ces.append(sparse_policy_ce((indices, probs, row_ptr), policy).cpu().numpy())
+            k_t = row_ptr[1:] - row_ptr[:-1]
+            k = k_t.cpu().numpy()
+            n_rows_b = j - i
+            row_ids = torch.repeat_interleave(torch.arange(n_rows_b, device=row_ptr.device), k_t)
+            flat = row_ids * MOVE_REPRESENTATION_SIZE + indices
+            logp_g = policy.log_softmax(1).reshape(-1)[flat].clamp_min(-60.0)
+            cross = torch.zeros(n_rows_b, device=device, dtype=logp_g.dtype)
+            cross.index_add_(0, row_ids, probs * logp_g)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                h = -(probs * probs.clamp_min(1e-12).log())
+            h_sum = torch.zeros(n_rows_b, device=device, dtype=h.dtype)
+            h_sum.index_add_(0, row_ids, h)
+            kls.append((-(cross + h_sum)).cpu().numpy())
+            mass = torch.zeros(n_rows_b, device=device, dtype=logp_g.dtype)
+            mass.index_add_(0, row_ids, torch.exp(logp_g))
+            masses.append(mass.cpu().numpy())
             preds.append(policy.cpu().numpy().argmax(1))
-            # Per-row max-mass target index (k=0 -> -1).
-            k = (row_ptr[1:] - row_ptr[:-1]).cpu().numpy()
-            targets_row = np.full(len(k), -1, dtype=np.int64)
-            for r in range(len(k)):
+            top5 = policy.topk(5, dim=1).indices.cpu().numpy()
+            targets_row = np.full(n_rows_b, -1, dtype=np.int64)
+            top5_hit = np.zeros(n_rows_b, dtype=bool)
+            seg_start = 0
+            for r in range(n_rows_b):
                 if k[r] > 0:
-                    seg = slice(int(row_ptr[r]), int(row_ptr[r + 1]))
-                    targets_row[r] = int(indices[seg][probs[seg].argmax()])
+                    seg = slice(seg_start, seg_start + int(k[r]))
+                    max_i = int(indices[seg][probs[seg].argmax()])
+                    targets_row[r] = max_i
+                    top5_hit[r] = bool(max_i in top5[r])
+                seg_start += int(k[r])
             targets.append(targets_row)
-    preds = np.concatenate(preds)
-    targets = np.concatenate(targets)
-    valid = targets >= 0
+            top5_hits.append(top5_hit)
     return {
-        "policy_loss_holdout": round(float(np.mean(ces)), 6),
-        "policy_top1_holdout": round(float((preds[valid] == targets[valid]).mean()), 4),
+        "ce": np.concatenate(ces),
+        "kl": np.concatenate(kls),
+        "legal_mass": np.concatenate(masses),
+        "preds": np.concatenate(preds),
+        "targets": np.concatenate(targets),
+        "top5_hits": np.concatenate(top5_hits),
+    }
+
+
+def _source_masks(cd):
+    """{label: row mask} over the codes present in cd.sources."""
+    masks = {}
+    for code in np.unique(cd.sources):
+        label = SOURCE_CODE_TO_LABEL.get(int(code), str(int(code)))
+        masks[label] = cd.sources == code
+    return masks
+
+
+def _agg_policy(mask, stats, entropy, support, weights):
+    n = int(mask.sum())
+    if n == 0:
+        return {
+            "n_rows": 0, "policy_loss": None, "policy_top1": None, "policy_top5": None,
+            "policy_kl": None, "legal_policy_mass": None,
+            "target_entropy_mean": None, "target_support_mean": None, "mean_policy_weight": None,
+        }
+    valid = mask & (stats["targets"] >= 0)
+    n_valid = int(valid.sum())
+    return {
+        "n_rows": n,
+        "policy_loss": round(float(np.mean(stats["ce"][mask])), 6),
+        "policy_top1": round(float(np.mean(stats["preds"][valid] == stats["targets"][valid])), 4) if n_valid else None,
+        "policy_top5": round(float(np.mean(stats["top5_hits"][mask])), 4),
+        "policy_kl": round(float(np.mean(stats["kl"][mask])), 6),
+        "legal_policy_mass": round(float(np.mean(stats["legal_mass"][mask])), 6),
+        "target_entropy_mean": round(float(np.mean(entropy[mask])), 6),
+        "target_support_mean": round(float(np.mean(support[mask])), 6),
+        "mean_policy_weight": round(float(np.mean(weights[mask])), 6),
+    }
+
+
+def holdout_policy_metrics(net, cd, device, batch=256):
+    """Policy CE/top-1/top-5/KL-to-target/legal-mass vs the recorded targets,
+    totals + per-source breakdown (source-stratified diagnostic matrix).
+
+    Targets are the CSR sparse triple; CE uses the same gather/segment-sum
+    as the training loss (sparse_policy_ce); top-1 compares the predicted
+    argmax against the max-mass target index; KL = KL(target || pred);
+    legal mass = predicted probability on the target support.
+    """
+    stats = _per_row_policy_stats(net, cd, device, batch=batch)
+    entropy, support = _row_entropy_support(cd)
+    masks = {"all": np.ones(len(cd), dtype=bool), **_source_masks(cd)}
+    out = {key: _agg_policy(idx, stats, entropy, support, cd.policy_weights) for key, idx in masks.items()}
+    return {
+        "n_rows": int(len(cd)),
+        "policy_loss_holdout": out["all"]["policy_loss"],
+        "policy_top1_holdout": out["all"]["policy_top1"],
+        "policy_top5_holdout": out["all"]["policy_top5"],
+        "policy_kl_holdout": out["all"]["policy_kl"],
+        "legal_policy_mass": out["all"]["legal_policy_mass"],
+        "by_source": {k: v for k, v in out.items() if k != "all"},
     }
 
 
 def holdout_value_metrics(net, cd, device, batch=256):
-    """Brier + Pearson corr + sign-acc on the lichess-outcome slice.
+    """Brier + Pearson corr + sign-acc on the lichess-outcome slice,
+    totals + per-source breakdown.
 
     q = value[:,0] - value[:,2]; y = clipped outcome target.
     """
@@ -136,13 +224,26 @@ def holdout_value_metrics(net, cd, device, batch=256):
             ys.append(np.clip(vals, -1.0, 1.0))
     q = np.concatenate(qs)
     y = np.concatenate(ys)
-    brier = float(np.mean((q - y) ** 2))
-    corr = float(np.corrcoef(q, y)[0, 1]) if len(q) > 1 else 0.0
-    sign_acc = float(np.mean(np.sign(q) == np.sign(y)))
+
+    def _agg(idx):
+        n = int(idx.sum())
+        if n == 0:
+            return {"n_rows": 0, "value_brier": None, "value_corr": None, "value_sign_acc": None}
+        qi, yi = q[idx], y[idx]
+        return {
+            "n_rows": n,
+            "value_brier": round(float(np.mean((qi - yi) ** 2)), 4),
+            "value_corr": round(float(np.corrcoef(qi, yi)[0, 1]), 4) if n > 1 else 0.0,
+            "value_sign_acc": round(float(np.mean(np.sign(qi) == np.sign(yi))), 4),
+        }
+
+    masks = {"all": np.ones(len(q), dtype=bool), **_source_masks(cd)}
+    per = {key: _agg(idx) for key, idx in masks.items()}
     return {
-        "value_brier_holdout": round(brier, 4),
-        "value_corr_holdout": round(corr, 4),
-        "value_sign_acc_holdout": round(sign_acc, 4),
+        "value_brier_holdout": per["all"]["value_brier"],
+        "value_corr_holdout": per["all"]["value_corr"],
+        "value_sign_acc_holdout": per["all"]["value_sign_acc"],
+        "by_source": {k: v for k, v in per.items() if k != "all"},
     }
 
 
