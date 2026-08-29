@@ -335,6 +335,24 @@ def _record_training_lifecycle(iteration, input_path, output_path, train_metrics
         "external_data_count": train_metrics.get("external_rows_loaded"),
         "replay_rows_loaded": train_metrics.get("replay_rows_loaded"),
         "device": str(DEVICE),
+        # Per-checkpoint monitoring (2026-08-29: these were computed in
+        # train_metrics but NOT persisted — fixed so the next block records
+        # them per iteration).
+        "final_train_policy_loss": train_metrics.get("final_train_policy_loss"),
+        "final_train_value_loss": train_metrics.get("final_train_value_loss"),
+        "final_train_moves_left_loss": train_metrics.get("final_train_moves_left_loss"),
+        "final_val_policy_loss": train_metrics.get("final_val_policy_loss"),
+        "final_val_value_loss": train_metrics.get("final_val_value_loss"),
+        "final_val_moves_left_loss": train_metrics.get("final_val_moves_left_loss"),
+        "grad_norm_mean": train_metrics.get("grad_norm_mean"),
+        "grad_norm_max": train_metrics.get("grad_norm_max"),
+        "total_rows_before_dedup": train_metrics.get("total_rows_before_dedup"),
+        "unique_rows_after_dedup": train_metrics.get("unique_rows_after_dedup"),
+        "source_histogram": train_metrics.get("source_histogram"),
+        "selfplay_target_entropy_mean": train_metrics.get("selfplay_target_entropy_mean"),
+        "selfplay_target_entropy_p10": train_metrics.get("selfplay_target_entropy_p10"),
+        "selfplay_target_entropy_p90": train_metrics.get("selfplay_target_entropy_p90"),
+        "selfplay_mean_support": train_metrics.get("selfplay_mean_support"),
     }
     with open("training_lifecycle.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(row, sort_keys=True) + "\n")

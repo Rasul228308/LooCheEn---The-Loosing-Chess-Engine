@@ -490,6 +490,37 @@ def compare_candidates(candidate_a, candidate_b, suite_file=SUITE_DEFAULT, out=C
     hash_a, hash_b = sha1_of(candidate_a), sha1_of(candidate_b)
     by_fen_a = {r["fen"]: r for r in rows_by_hash[hash_a]}
     by_fen_b = {r["fen"]: r for r in rows_by_hash[hash_b]}
+    return _compare_rows(hash_a, hash_b, by_fen_a, by_fen_b, suite,
+                         n_resamples, seed, out,
+                         label_a=candidate_a, label_b=candidate_b)
+
+
+def compare_by_hash(hash_a, hash_b, suite_file=SUITE_DEFAULT, out=COMPARISON_DEFAULT,
+                    n_resamples=10000, seed=7):
+    """Paired comparison from stored dashboard rows ONLY — no files needed.
+
+    For anchors whose checkpoint files were deleted by the old keep_last=3
+    cleanup (2026-08-29 incident: iter23 anchor + iter28 reference gone
+    while their per-position metrics survive in the dashboard). Fails fast
+    when either hash has no dashboard rows (never re-scores).
+    """
+    with open(suite_file, encoding="utf-8") as f:
+        suite = json.load(f)
+    rows_by_hash = _load_dashboard_rows()
+    for h in (hash_a, hash_b):
+        if h not in rows_by_hash or not rows_by_hash[h]:
+            raise SystemExit(
+                f"[compare-by-hash] no dashboard rows for {h[:8]} (full hash {h}); "
+                f"cannot compare without files"
+            )
+    by_fen_a = {r["fen"]: r for r in rows_by_hash[hash_a]}
+    by_fen_b = {r["fen"]: r for r in rows_by_hash[hash_b]}
+    return _compare_rows(hash_a, hash_b, by_fen_a, by_fen_b, suite,
+                         n_resamples, seed, out)
+
+
+def _compare_rows(hash_a, hash_b, by_fen_a, by_fen_b, suite, n_resamples, seed, out,
+                  label_a=None, label_b=None):
 
     def position_metrics(fen):
         return {m: (by_fen_a[fen][m], by_fen_b[fen][m]) for m in COMPARISON_METRICS}
@@ -502,8 +533,8 @@ def compare_candidates(candidate_a, candidate_b, suite_file=SUITE_DEFAULT, out=C
         "suite_hash": suite.get("suite_hash"),
         "reference_checkpoint_hash": suite.get("reference_checkpoint_hash"),
         "reference_reads": suite.get("reference_reads"),
-        "candidate_a": {"path": candidate_a, "hash": hash_a},
-        "candidate_b": {"path": candidate_b, "hash": hash_b},
+        "candidate_a": {"label": label_a or hash_a, "hash": hash_a},
+        "candidate_b": {"label": label_b or hash_b, "hash": hash_b},
         "n_positions": len(by_fen_a),
         "bootstrap_seed": seed,
         "bootstrap_resamples": n_resamples,
@@ -668,6 +699,9 @@ def main():
     parser.add_argument("--out", default=DASHBOARD_DEFAULT)
     parser.add_argument("--compare", nargs=2, metavar=("CAND_A", "CAND_B"),
                         help="paired per-position comparison of two candidates")
+    parser.add_argument("--compare-hashes", nargs=2, metavar=("HASH_A", "HASH_B"),
+                        help="paired comparison from stored dashboard rows only "
+                        "(for anchors whose files were deleted)")
     parser.add_argument("--compare-resamples", type=int, default=10000)
     parser.add_argument("--compare-seed", type=int, default=7)
     parser.add_argument("--holdout", default=None, help="frozen-holdout diagnostics for a candidate")
@@ -685,6 +719,11 @@ def main():
     if args.compare:
         compare_candidates(
             args.compare[0], args.compare[1], suite_file=args.suite,
+            n_resamples=args.compare_resamples, seed=args.compare_seed,
+        )
+    if args.compare_hashes:
+        compare_by_hash(
+            args.compare_hashes[0], args.compare_hashes[1], suite_file=args.suite,
             n_resamples=args.compare_resamples, seed=args.compare_seed,
         )
     if args.holdout:
