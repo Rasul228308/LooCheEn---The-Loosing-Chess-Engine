@@ -188,10 +188,19 @@ def _delete_crash_checkpoint(iteration):
             pass
 
 
-def _cleanup_old_checkpoints(keep_last=3):
+def _cleanup_old_checkpoints(keep_last=10, protected=None):
+    """Delete old bXcY checkpoints, keeping the newest ``keep_last``.
+
+    ``protected``: iterable of absolute paths that must NEVER be deleted —
+    the pinned SPRT baseline and the current iteration's input/output
+    checkpoints. Default 3 wiped the pinned baseline + benchmark anchors
+    mid-block (2026-08-29 incident: iter28 baseline deleted -> gate crash;
+    iter23 anchor and iter28 reference destroyed).
+    """
     import glob
     import re
 
+    protected = {os.path.abspath(p) for p in (protected or [])}
     d = _get_checkpoint_defaults()
     prefix = f"current_net_b{d['num_residual_blocks']}c{d['conv_channels']}"
     pattern = f"model_data/{prefix}_iter*.pth.tar"
@@ -204,9 +213,11 @@ def _cleanup_old_checkpoints(keep_last=3):
     # wrong checkpoints and deleted the just-trained newest one (2026-08
     # incident: iter20 + iter18/19/0 deleted, only 7/8/9 survived).
     files = sorted(glob.glob(pattern), key=iter_num)
-    if len(files) <= keep_last:
+    keep_last = max(1, keep_last)
+    candidates = [p for p in files if os.path.abspath(p) not in protected]
+    if len(candidates) <= keep_last:
         return
-    for path in files[:-keep_last]:
+    for path in candidates[:-keep_last]:
         try:
             os.remove(path)
             print(f"Cleaned up old checkpoint: {path}")

@@ -658,6 +658,17 @@ def run_net_training(iteration, cfg=None):
     # Fail fast on a no-op checkpoint BEFORE the gate can interact with it.
     _fail_fast_on_noop(iteration, net_to_train, save_as, train_metrics)
 
+    # Old-checkpoint cleanup, NOW baseline-aware: the pinned SPRT baseline
+    # and this iteration's input/output must never be deleted (2026-08-29
+    # incident: keep_last=3 wiped the pinned baseline iter28 -> gate crash
+    # at iter35, and destroyed the iter23 anchor + iter28 reference files).
+    from beta_chess.checkpoint import _cleanup_old_checkpoints
+
+    _cleanup_old_checkpoints(
+        keep_last=10,
+        protected=[p for p in [_PINNED_BASELINE, net_to_train, save_as, checkpoint_path(0)] if p],
+    )
+
     promo = apply_promotion_gate(
         iteration,
         net_to_train,

@@ -22,7 +22,6 @@ except ImportError:
 
 import encoding
 from beta_chess.checkpoint import (
-    _cleanup_old_checkpoints,
     _delete_crash_checkpoint,
     _load_crash_checkpoint,
     _save_crash_checkpoint,
@@ -982,7 +981,6 @@ def train(net, dataset, iteration=0, cfg=None):
 
         if saved_best:
             load_model_checkpoint(net, best_checkpoint_path, strict=True)
-            _cleanup_old_checkpoints()
             if writer is not None:
                 writer.close()
             return best_checkpoint_path, train_metrics
