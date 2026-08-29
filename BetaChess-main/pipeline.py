@@ -735,7 +735,7 @@ def _poc_stop_reason(iteration, promo, train_metrics):
         return None
 
     global _POC_REJECTIONS, _POC_BEST_ENDGAME
-    if promo.get("promoted"):
+    if promo.get("would_promote"):
         _POC_REJECTIONS = 0
     else:
         _POC_REJECTIONS += 1
@@ -765,10 +765,12 @@ def _append_poc_metrics(iteration, promo, train_metrics, stop_reason, bench=None
     for key in ("final_train_loss", "best_val_loss", "epochs", "overfit", "nan"):
         row[key] = train_metrics.get(key)
     if promo:
-        row["promoted"] = promo.get("promoted")
+        row["would_promote"] = promo.get("would_promote")
+        row["checkpoint_retained"] = promo.get("checkpoint_retained")
+        row["baseline_updated"] = promo.get("baseline_updated")
         row["promotion_status"] = promo.get("promotion_status")
         row["promotion_mode"] = promo.get("mode")
-        row["promotion_outcome"] = promo.get("outcome")
+        row["promotion_outcome"] = promo.get("promotion_outcome", promo.get("outcome"))
         row["candidate_score_rate"] = promo.get("candidate_score_rate")
         row["games"] = promo.get("games", 0)
         row["endgame_candidate_accuracy"] = promo.get("endgame_candidate_accuracy")
@@ -1131,7 +1133,7 @@ Examples:
                 metrics_row = {}
                 if _metrics_cfg().enabled and not _NO_TRAIN:
                     try:
-                        if promo and promo.get("promoted"):
+                        if promo and promo.get("baseline_updated"):
                             update_anchors_on_promotion(iteration, checkpoint_path(iteration + 1))
                         metrics_row = run_iteration_metrics(iteration, checkpoint_path(iteration + 1), cfg)
                         print(f"[METRICS] {metrics_row}")

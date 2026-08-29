@@ -55,6 +55,27 @@ class CleanupOldCheckpointsTests(unittest.TestCase):
         _cleanup_old_checkpoints(keep_last=2, protected=all_paths)
         self.assertEqual(len(self._names()), 6)
 
+    def test_dry_run_does_not_delete(self):
+        doomed = _cleanup_old_checkpoints(keep_last=3, dry_run=True)
+        # No file removed
+        names = self._names()
+        self.assertEqual(len(names), 6)
+        # Reports would-delete entries (oldest 3) 
+        self.assertEqual(len(doomed), 3)
+        self.assertIn("current_net_b8c128_iter8.pth.tar", [os.path.basename(p) for p in doomed])
+
+    def test_protected_in_doomed_raises(self):
+        # Defensive guard: even in dry-run, a protected path must never appear
+        # in the would-delete list (protected paths are excluded from candidates,
+        # so this is belt-and-suspenders; the meaningful check is below).
+        baseline = os.path.join(self._tmp, "model_data", "current_net_b8c128_iter10.pth.tar")
+        doomed = _cleanup_old_checkpoints(keep_last=2, protected=[baseline], dry_run=True)
+        for p in doomed:
+            self.assertNotIn(os.path.abspath(p), {os.path.abspath(baseline)})
+        # And the protected file still exists after a real (non-dry) run.
+        _cleanup_old_checkpoints(keep_last=2, protected=[baseline])
+        self.assertTrue(os.path.exists(baseline))
+
 
 if __name__ == "__main__":
     unittest.main()

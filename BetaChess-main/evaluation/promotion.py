@@ -63,8 +63,11 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path, pinned_baseli
     if iteration % every_n != 0:
         results = {
             "iteration": iteration,
-            "promoted": True,
+            "checkpoint_retained": True,
+            "baseline_updated": False,
+            "promotion_outcome": None,
             "promotion_status": "skipped_spacing",
+            "promotion_mode": mode,
             "mode": mode,
             "outcome": None,
             "games": 0,
@@ -104,8 +107,13 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path, pinned_baseli
                     shutil.copy2(baseline_path, candidate_path)
                 results = {
                     "iteration": iteration,
-                    "promoted": False,
+                    # Active-mode reject reverts the candidate file to the
+                    # baseline (see copy2 above), so it is NOT retained.
+                    "checkpoint_retained": mode == "shadow",
+                    "baseline_updated": False,
+                    "promotion_outcome": "accept_h0",
                     "promotion_status": "would_reject" if mode == "shadow" else "rejected",
+                    "promotion_mode": mode,
                     "mode": mode,
                     "rejection_reason": "endgame_regression",
                     "candidate_accuracy": float(cand_acc),
@@ -144,7 +152,9 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path, pinned_baseli
     if e.use_sprt:
         if e.sprt_min_games <= 0:
             print("SPRT enabled but min_games <= 0; accepting trained candidate")
-            return {"promoted": True, "promotion_status": "inconclusive", "games": 0, "candidate_score_rate": 1.0}
+            return {"would_promote": True, "checkpoint_retained": True, "baseline_updated": False,
+                    "promotion_outcome": "inconclusive", "promotion_status": "inconclusive",
+                    "games": 0, "candidate_score_rate": 1.0}
         results = evaluate_candidate_sprt_checkpoints(
             candidate_path,
             effective_baseline,
@@ -164,7 +174,9 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path, pinned_baseli
     else:
         if e.num_games <= 0:
             print("Promotion gate enabled but num_games <= 0; accepting trained candidate")
-            return {"promoted": True, "promotion_status": "inconclusive", "games": 0, "candidate_score_rate": 1.0}
+            return {"would_promote": True, "checkpoint_retained": True, "baseline_updated": False,
+                    "promotion_outcome": "inconclusive", "promotion_status": "inconclusive",
+                    "games": 0, "candidate_score_rate": 1.0}
         results = evaluate_candidate_checkpoints(
             candidate_path,
             effective_baseline,
@@ -181,6 +193,10 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path, pinned_baseli
     results["mode"] = mode
     results["pinned_baseline"] = effective_baseline
     results["evaluation_wall_s"] = round(time.time() - gate_t0, 1)
+    # The arena-level ``promoted`` flag is subsumed by outcome/would_promote;
+    # drop it so no gate result carries an ambiguous "promoted" field in
+    # shadow mode (where nothing is actually promoted).
+    results.pop("promoted", None)
 
     if e.endgame_validation_enabled and cand_acc is not None:
         results["endgame_candidate_accuracy"] = round(float(cand_acc), 4)
@@ -189,7 +205,10 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path, pinned_baseli
 
     if e.use_sprt:
         outcome = results.get("outcome", "inconclusive")
-        results["promoted"] = outcome == "accept_h1"
+        results["promotion_outcome"] = outcome
+        results["would_promote"] = outcome == "accept_h1"
+        results["baseline_updated"] = False
+        results["checkpoint_retained"] = True  # shadow never reverts; active sets below
         if mode == "shadow":
             # Shadow: report what WOULD happen; never write the baseline,
             # never revert the candidate checkpoint.
@@ -202,14 +221,16 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path, pinned_baseli
             append_promotion_log(e.promotion_log, results)
             return results
         # Active mode (future): the ONLY mode that mutates state.
-        if results["promoted"]:
-            results["promotion_status"] = "promoted"
-            print("Candidate promoted (ACCEPT_H1)")
+        if results["would_promote"]:
+            results["promotion_status"] = "baseline_updated"
+            results["baseline_updated"] = True
+            print("Candidate ACCEPT_H1: baseline updated (active mode)")
             _write_operational_baseline(candidate_path, iteration)
         else:
             results["promotion_status"] = (
                 "rejected" if results.get("outcome") == "accept_h0" else "inconclusive"
             )
+            results["checkpoint_retained"] = False  # active-mode revert overwrites the candidate file
             print(
                 f"Candidate {results['promotion_status']} "
                 f"({results.get('sprt_stop_reason', 'N/A')}); carrying forward baseline checkpoint"
@@ -219,10 +240,15 @@ def apply_promotion_gate(iteration, baseline_path, candidate_path, pinned_baseli
         return results
 
     # Legacy point-estimate path (use_sprt=false): unchanged behavior.
-    results["promotion_status"] = "promoted" if results.get("promoted") else "rejected"
+    accepted = bool(results.pop("promoted", False))  # legacy arena field
+    results["promotion_outcome"] = "accept_h1" if accepted else "accept_h0"
+    results["would_promote"] = accepted
+    results["baseline_updated"] = accepted
+    results["checkpoint_retained"] = accepted  # legacy reject reverts the candidate file
+    results["promotion_status"] = "baseline_updated" if accepted else "rejected"
     append_promotion_log(e.promotion_log, results)
-    if results["promoted"]:
-        print("Candidate promoted")
+    if accepted:
+        print("Candidate ACCEPT_H1: baseline updated (legacy point-estimate path)")
         return results
     print("Candidate rejected; carrying forward baseline checkpoint")
     shutil.copy2(effective_baseline, candidate_path)

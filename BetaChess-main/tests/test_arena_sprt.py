@@ -149,7 +149,10 @@ class ShadowGateTests(unittest.TestCase):
             # iteration 1 with every_n=5 -> skipped_spacing (no arena call).
             r = self._gate(1, cand, base, fake=fake)
             self.assertEqual(r["promotion_status"], "skipped_spacing")
-            self.assertTrue(r["promoted"])
+            # No arena ran, so no SPRT-derived verdict fields may exist.
+            self.assertNotIn("would_promote", r)
+            self.assertEqual(r["checkpoint_retained"], True)
+            self.assertNotIn("promoted", r, "ambiguous 'promoted' field must not leak into gate results")
             self.assertEqual(calls, [], "no arena on a spacing-skip iteration")
             # Candidate checkpoint untouched (no copy2).
             with open(cand) as f:
@@ -168,7 +171,6 @@ class ShadowGateTests(unittest.TestCase):
                 return {
                     "outcome": "accept_h0",
                     "sprt_stop_reason": "ACCEPT_H0",
-                    "promoted": False,
                     "games": 50,
                     "candidate_score_rate": 0.4,
                 }
@@ -176,7 +178,9 @@ class ShadowGateTests(unittest.TestCase):
             # iteration 5 (5 % 5 == 0) -> promotion iteration, shadow branch.
             r = self._gate(5, cand, base, fake=fake)
             self.assertEqual(r["promotion_status"], "would_reject")
-            self.assertFalse(r["promoted"])
+            self.assertFalse(r["would_promote"])
+            self.assertEqual(r["checkpoint_retained"], True)
+            self.assertEqual(r["baseline_updated"], False)
             # Shadow never reverts the candidate and never writes the baseline.
             with open(cand) as f:
                 self.assertEqual(f.read(), "candidate-sentinel")
@@ -193,14 +197,14 @@ class ShadowGateTests(unittest.TestCase):
                 return {
                     "outcome": "accept_h1",
                     "sprt_stop_reason": "ACCEPT_H1",
-                    "promoted": True,
                     "games": 60,
                     "candidate_score_rate": 0.6,
                 }
 
             r = self._gate(5, cand, base, fake=fake)
             self.assertEqual(r["promotion_status"], "would_promote")
-            self.assertTrue(r["promoted"])
+            self.assertTrue(r["would_promote"])
+            self.assertEqual(r["promotion_outcome"], "accept_h1")
             # Shadow mode must not persist the pinned baseline.
             self.assertFalse(os.path.exists(promotion_mod.OPERATIONAL_BASELINE_PATH))
 
