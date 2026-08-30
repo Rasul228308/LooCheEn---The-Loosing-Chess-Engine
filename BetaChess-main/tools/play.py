@@ -135,7 +135,7 @@ def main():
 
     else:
         for g in range(args.games):
-            result, moves = play_eval_game(net, net, num_reads=args.reads, max_fullmoves=args.max_fullmoves)
+            result, moves, _term = play_eval_game(net, net, num_reads=args.reads, max_fullmoves=args.max_fullmoves)
             path = os.path.join(args.out, f"{name}_self_{g}.pgn")
             with open(path, "w") as f:
                 f.write(game_to_pgn(moves, result, name, name))

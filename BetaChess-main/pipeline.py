@@ -313,6 +313,13 @@ def _record_training_lifecycle(iteration, input_path, output_path, train_metrics
         "baseline_best_hash": baseline_best_hash,
         "evaluation_candidate_hash": output_hash,  # shadow mode never reverts; logged for provenance
         "checkpoint_written": output_hash is not None,
+        # Curriculum provenance: resolved phase + limits actually applied at
+        # this iteration (the iter-61 coverage bug was invisible without this).
+        "curriculum_lookup_iteration": iteration,
+        "curriculum_phase_id": None,
+        "curriculum_phase_start": None,
+        "curriculum_phase_end": None,  # None = open-ended steady state
+        "curriculum_fraction_limits": None,
         "param_delta_norm": train_metrics.get("param_delta_norm"),
         "optimizer_steps": train_metrics.get("optimizer_steps"),
         "batches_consumed": train_metrics.get("batches_consumed"),
@@ -356,6 +363,17 @@ def _record_training_lifecycle(iteration, input_path, output_path, train_metrics
         "selfplay_target_entropy_p90": train_metrics.get("selfplay_target_entropy_p90"),
         "selfplay_mean_support": train_metrics.get("selfplay_mean_support"),
     }
+    # Populate curriculum provenance from the resolved phase (best-effort:
+    # never let logging break the lifecycle record).
+    try:
+        from beta_chess.curriculum import get_phase_config as _gpc
+        _pc = _gpc(iteration)
+        row["curriculum_phase_id"] = _pc.get("phase_id")
+        row["curriculum_phase_start"] = _pc.get("phase_start")
+        row["curriculum_phase_end"] = _pc.get("phase_end")
+        row["curriculum_fraction_limits"] = _pc.get("fraction_limits")
+    except Exception as _e:  # pragma: no cover - logging must not break training
+        row["curriculum_provenance_error"] = str(_e)
     with open("training_lifecycle.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(row, sort_keys=True) + "\n")
     print(

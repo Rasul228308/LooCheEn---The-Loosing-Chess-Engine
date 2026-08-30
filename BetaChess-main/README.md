@@ -22,11 +22,14 @@ GPU-accelerated when available, gracefully falls back to CPU. Designed to conver
 ## Features
 
 - **Pure MCTS self-play** — PUCT search (FPU, legal-move masking, batched inference, Dirichlet noise, transposition table) generates all training games. Stockfish game-generation was removed as slow/ineffective (decision R1).
-- **AlphaZero-style network** — 12 residual blocks, 256 channels, Squeeze-and-Excitation, WDL value head, moves-left head (~16M params default).
-- **Multi-source training data** — self-play + Lichess human games + solved 3-piece endgames + opening book, mixed by a 4-phase curriculum with per-source loss weights.
-- **Hardware-aware** — auto-detects CUDA/CPU, auto-scales dataset size from available RAM.
+- **AlphaZero-style network** — 8 residual blocks × 128 channels, SE(16), WDL value head, moves-left sigmoid head (~2.5M params; `_comment_arch` in settings.json). Active config is the small profile; architecture defaults read from settings.json via config.load_config().
+- **Multi-source training data** — self-play MCTS + Lichess bot games (reserved anchor) + solved 3-piece endgames + opening book, mixed by steady-state source quotas with per-source loss weights.
+- **Curriculum safety guardrails** — the curriculum now enforces full phase coverage after the curriculum start; a gap is a hard error instead of silently falling back to global source limits. This prevents the iter-61 replay-composition regression.
+- **Columnar training loader** — shard data stays in typed columnar arrays instead of per-row Python boxing, with canonical source normalization (`self_play` -> `selfplay`, reserved `lichess_bot` slot) to avoid silent weighting drift.
+- **Hardware-aware** — auto-detects CUDA/CPU, auto-scales dataset size from available RAM, and applies a resource calibration / preflight recipe check before expensive runs.
 - **Promotion gate** — candidates must beat the baseline (55% score) with an arena carry-forward floor; endgame WDL accuracy as a regression co-filter.
 - **Self-stopping POC runs** — auto-stop on gate failures, overfit, no-learn, or NaN.
+- **Observability and perf monitoring** — stage timings, inference panel, pause report, and monitor output are recorded around training/self-play runs so the loop can diagnose PID exits and restoration drift.
 
 ---
 
@@ -162,6 +165,17 @@ python play.py --ckpt model_data/current_net_trained8_iter5.pth.tar
 
 ---
 
+## Recent operational notes
+
+The repo has recently converged on a few important operational fixes that older docs did not mention:
+
+- **Curriculum phase coverage is open-ended after the steady-state phase.** Phase 3 is defined as `start_iter=35, end_iter=null`, so iterations after 60 stay in the same steady-state mix rather than silently jumping back to the global high-lichess fallback.
+- **The data-loader now normalizes source labels before weighting.** This fixes silent regressions from tags such as `self_play` and keeps the `lichess_bot` source code reserved for future bot/engine games without colliding with existing labels.
+- **Recipe-restoration checks now happen before expensive work.** `pipeline.py` validates the effective games budget, train positions, batch size, and evaluation mode before the run starts, so a calibration or restore mismatch aborts early instead of running the wrong recipe.
+- **The perf and monitor tooling is part of the main loop, not an afterthought.** Stage timings, inference panels, pause reports, and PID-exit handling are persisted to the live run artifacts so long training blocks can be diagnosed without re-running the whole experiment.
+
+---
+
 ## Model Architecture
 
 ```
@@ -277,8 +291,8 @@ Each row is an explicit choice. `0` = no documented rationale (empirically tuned
 | **16-plane input** vs AlphaZero's 119 | 16 | Antichess has no castling and mandatory captures suppress repetition — the missing planes aren't needed (ARCHITECTURE.md) |
 | **Mandatory-capture plane** | plane 13 | Capture-forcing is the defining Antichess rule; encoding it directly shapes the whole game |
 | **4672-action policy** (8×8×73) | — | Legal-move masking over the full action set; compact for Antichess's move space |
-| **12 blocks / 256 channels** | ~16M params | Min-cut methodology: single-GPU compute wall; no evidence architecture is the bottleneck (ARCHITECTURE.md) |
-| **SE bottleneck** | 64 | Standard 4:1 squeeze ratio |
+| **12 blocks / 256 channels** | 8 blocks / 128 channels / ~2.5M params | Active POC profile from settings.json (`_comment_arch`); single-GPU compute budget (ARCHITECTURE.md) |
+| **SE bottleneck** | 16 | 4:1 ratio with 128 conv channels; active from settings.json |
 | **WDL value head** | 3-way softmax | LC0-style; smoother targets than scalar win prob |
 | **Moves-left head** | sigmoid | Auxiliary target for game-length awareness |
 | **Policy:Value loss 3:1** | 1.5 : 0.5 | Policy generalizes across data sources; value targets are source-dependent and noisy |
@@ -292,9 +306,9 @@ Each row is an explicit choice. `0` = no documented rationale (empirically tuned
 | **Carry-forward floor 0.45** | — | Candidate below floor → baseline copied forward; required, not optional |
 | **Endgame validation co-filter** | −0.05 reject | Detects value-head regression on solved 3-piece endgames |
 | **POC auto-stop** | — | Stop grinding iterations on gate failure / overfit / no-learn / NaN |
-| **4-phase curriculum** | — | Lichess hoarding → transition → self-play dominant → pure self-play; expert data only bootstraps |
+| **Source mixing** | Steady-state: selfplay dominant (lichess_bot: 0.00–0.05 reserved; book/solved: 0.00–0.10); expert data no longer bootstraps (decision R1 removed Stockfish/Lichess-hoarding) |
 | **`--quiet` / `--debug` logging** | — | Minimal output for runs, maximal for debugging; fallbacks always logged |
-| **Learning rate / WD / warmup / patience** | 0.002 / 0.01 / 5 / 32 | 0 (standard DL defaults) |
+| **Learning rate / WD / warmup / patience / epochs** | 0.002 / 0.01 / 5 / 2 / 6 | UTD-repair (2026-08-29): patience 2 + 6 epochs fixes policy collapse from 24-epoch overfitting on 85-90% overlapping window |
 
 ---
 
@@ -320,7 +334,7 @@ Practical findings, in order of importance:
 
 3. **The value head needs search-useful targets, not noisy outcomes.** Lichess outcomes are blunder-decided; calibration stays ≈ chance. Deeper self-play reads (`mcts.num_reads` 200+) produce search-useful q-targets — after that the model beat its value-zeroed twin 22–0. Judge the value head by the value-zeroed benchmark delta, not outcome accuracy.
 
-4. **LC0-style training: right principle, but not "4 epochs × 100 iterations".** Continuous small steps over a rolling buffer of fresh self-play is the right anti-overfit model, but 100 full self-play iterations is a compute wall on low VRAM. Middle ground: fixed ~8–16 epochs/iteration, ~30–50 iterations, replay capped to recent ~3–5 iterations, keep the carry-forward gate.
+4. **LC0-style training: right principle, but not "6 epochs × 60 iterations".** Continuous small steps over a rolling buffer of fresh self-play is the right anti-overfit model, but 100 full self-play iterations is a compute wall on low VRAM. Middle ground: **6 epochs/iteration** (UTD-repair, settings.json), ~30–50 iterations, replay capped to recent ~3–5 iterations, keep the carry-forward gate.
 
 5. **Diagnostics.** `activation_analysis.py` renders dead %, participation ratio, weight/gradient norms, and value calibration into `diagnostics/`. Enable `diagnostics.log_activations` for per-epoch TensorBoard stats. Observed: healthy torso, collapsed SE bottleneck (participation ~2–7 of 16) — watch when scaling.
 

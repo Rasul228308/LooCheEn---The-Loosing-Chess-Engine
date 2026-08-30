@@ -3,6 +3,24 @@
 from config import load_config
 
 
+class CurriculumCoverageError(RuntimeError):
+    """Raised when an iteration at/after curriculum start matches no phase.
+
+    This is a hard error by design: silently falling back to global
+    SOURCE_FRACTION_LIMITS caused the iter-61 replay-composition
+    discontinuity (lichess fraction 0.08 -> 0.50, unique rows 85k -> 184k).
+    """
+
+
+def _phase_covers(phase, iteration):
+    """Open-ended phase support: end_iter may be null (= steady state)."""
+    start = int(phase.get("start_iter", 0))
+    end = phase.get("end_iter", None)
+    if start <= iteration and (end is None or iteration < int(end)):
+        return True
+    return False
+
+
 def _get_curriculum_globals():
     """Lazy-load curriculum config from cached config."""
     d = load_config().data
@@ -28,9 +46,9 @@ def get_curriculum_fraction_limits(iteration, lichess_exhausted=False):
 
     iteration = int(iteration)
     for phase in CURRICULUM_PHASES:
-        start = int(phase.get("start_iter", 0))
-        end = int(phase.get("end_iter", 999999))
-        if start <= iteration < end:
+        if _phase_covers(phase, iteration):
+            start = int(phase.get("start_iter", 0))
+            end = phase.get("end_iter", None)
             limits = {
                 "lichess": float(phase.get("max_lichess", SOURCE_FRACTION_LIMITS.get("lichess", 0.2))),
                 "book": float(phase.get("max_book", SOURCE_FRACTION_LIMITS.get("book", 0.1))),
@@ -51,9 +69,21 @@ def get_curriculum_fraction_limits(iteration, lichess_exhausted=False):
             if lichess_exhausted and limits["lichess"] > LICHESS_EXHAUSTED_FLOOR:
                 limits["lichess"] = LICHESS_EXHAUSTED_FLOOR
                 print(f"[Curriculum] iter {iteration}: lichess exhausted, floor={LICHESS_EXHAUSTED_FLOOR}")
-            print(f"[Curriculum] iter {iteration} phase {start}-{end}: limits={limits}")
+            if end is None:
+                print(f"[Curriculum] iter {iteration} phase {start}-steady: limits={limits}")
+            else:
+                print(f"[Curriculum] iter {iteration} phase {start}-{end}: limits={limits}")
             return limits
 
+    # HARD INVARIANT: after the curriculum begins, an unmatched iteration is a
+    # bug, not a fallback. Global limits apply only before the first phase.
+    first_start = min(int(p.get("start_iter", 0)) for p in CURRICULUM_PHASES)
+    if iteration >= first_start:
+        raise CurriculumCoverageError(
+            f"No curriculum phase covers iteration {iteration} "
+            f"(curriculum starts at {first_start}). Fix settings.json "
+            f"curriculum_phases — do not fall back to global limits."
+        )
     return SOURCE_FRACTION_LIMITS
 
 
@@ -63,10 +93,14 @@ def _find_curriculum_phase(iteration):
         return None
     iteration = int(iteration)
     for phase in CURRICULUM_PHASES:
-        start = int(phase.get("start_iter", 0))
-        end = int(phase.get("end_iter", 999999))
-        if start <= iteration < end:
+        if _phase_covers(phase, iteration):
             return phase
+    first_start = min(int(p.get("start_iter", 0)) for p in CURRICULUM_PHASES)
+    if iteration >= first_start:
+        raise CurriculumCoverageError(
+            f"No curriculum phase covers iteration {iteration} "
+            f"(curriculum starts at {first_start})."
+        )
     return None
 
 
@@ -113,6 +147,8 @@ def get_phase_config(iteration):
     }
     phase = _find_curriculum_phase(iteration)
     if phase:
+        config["phase_id"] = phase.get("id", f"phase_start_{int(phase.get('start_iter', 0))}")
         config["phase_start"] = int(phase.get("start_iter", 0))
-        config["phase_end"] = int(phase.get("end_iter", 999999))
+        config["phase_end"] = phase.get("end_iter", None)  # None = open-ended steady state
+        config["curriculum_lookup_iteration"] = int(iteration)
     return config

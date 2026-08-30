@@ -38,6 +38,9 @@ def _source_weights(source, cfg=None):
         "lichess": (d.lichess_policy_weight, d.lichess_value_weight, 0.0),
         "opening_book": (d.opening_book_policy_weight, d.opening_book_value_weight, 0.0),
         "unknown": (d.unknown_policy_weight, d.unknown_value_weight, 0.0),
+        # Reserved: Lichess bot/engine games (not present in the dataset yet).
+        # Slightly above human-lichess defaults once they exist; tune then.
+        "lichess_bot": (d.lichess_policy_weight * 1.5, d.lichess_value_weight * 1.5, 0.0),
     }
     pw, vw, mw = sw.get(source, sw["unknown"])
     return pw, vw, mw
@@ -68,6 +71,11 @@ SOURCE_CODES = {
     "opening_book": 5,
     "human": 6,
     "unknown": 7,
+    # Forward-compatibility slot: Lichess bot/engine games are NOT present in
+    # the current dataset (human_antichess_strict is human-only, all rows
+    # tagged "lichess"). Reserved so a future bot ingestion becomes a
+    # first-class source with independent quota/weights, no loader surgery.
+    "lichess_bot": 8,
 }
 SOURCE_CODE_TO_LABEL = {code: label for label, code in SOURCE_CODES.items()}
 
