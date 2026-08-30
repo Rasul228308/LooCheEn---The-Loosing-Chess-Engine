@@ -59,6 +59,9 @@ def main():
     parser.add_argument("--pid", type=int, default=None, help="pipeline PID to monitor")
     parser.add_argument("--interval", type=float, default=1.0)
     parser.add_argument("--duration", type=float, default=0.0, help="seconds; 0 = until Ctrl+C")
+    parser.add_argument("--until-pid-exit", action="store_true",
+                        help="exit as soon as --pid is gone (block 3 incident: the "
+                        "monitor sampled 12.8h of zeros after the pipeline finished)")
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
 
@@ -74,6 +77,11 @@ def main():
         writer.writerow(header)
         t_end = time.time() + args.duration if args.duration > 0 else None
         while t_end is None or time.time() < t_end:
+            if args.until_pid_exit and args.pid:
+                try:
+                    psutil.Process(args.pid)
+                except psutil.NoSuchProcess:
+                    break
             util, mem, power, clocks, temp = sample_gpu()
             row = [round(time.time(), 1), util, mem, power, clocks, temp]
             if args.pid:
