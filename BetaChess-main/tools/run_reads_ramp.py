@@ -102,6 +102,7 @@ def run_block(reads: int, end_iter: int, block_idx: int) -> None:
         proc = subprocess.run(
             [
                 sys.executable,
+                "-u",  # unbuffered stdout so the block log shows [TIME]/[BOOK] in real time
                 "pipeline.py",
                 "--games",
                 str(GAMES),
