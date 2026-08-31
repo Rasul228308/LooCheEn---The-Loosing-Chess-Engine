@@ -44,3 +44,5 @@ perf_monitor_*.csv
 _perf_worker_*.json
 pause_report.jsonl
 training_lifecycle.jsonl
+book_validation_dashboard.jsonl
+*.stage2_backup

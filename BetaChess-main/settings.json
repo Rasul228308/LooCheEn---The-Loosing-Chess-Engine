@@ -13,11 +13,11 @@
   "mcts": {
     "mode": "selfplay",
     "num_games": 300,
-    "_comment_reads": "Self-play reads scheduler: starts at num_reads_start and ramps +num_reads_ramp_per_iter per iteration up to num_reads_max (base num_reads is the fixed fallback). 200 -> 350 @ 15/iter. Native Rust backend enabled (mcts.backend).",
+    "_comment_reads": "Self-play reads scheduler: starts at num_reads_start and ramps +num_reads_ramp_per_iter per iteration up to num_reads_max (base num_reads is the fixed fallback). 50-iter cycle at the validated baseline: reads PINNED at 300 (start=300, max=300). Native Rust backend enabled (mcts.backend).",
     "num_reads": 200,
     "backend": "native",
-    "num_reads_start": 200,
-    "num_reads_max": 350,
+    "num_reads_start": 300,
+    "num_reads_max": 300,
     "num_reads_ramp_per_iter": 15,
     "game_move_limit": 80,
     "probability_of_subtree_reuse": 0.25,
@@ -326,5 +326,27 @@
     "sprt_reads": 200,
     "sprt_min_games": 20,
     "sprt_max_games": 60
+  },
+  "_comment_quality_gate": "Phase 1 self-play game-quality gate (tag-only telemetry, default off). When enabled in tag_only mode it ONLY records a per-game quality record (datasets/iterN/_gate_games_worker_*.jsonl) + a per-worker aggregate (nested 'quality_gate' in _perf_worker_*.json). It NEVER filters training data, replaces games, or touches evaluation. min_game_ply / early_threefold_max_ply are report-only in this phase. exclude_train / early_stop_replace are NOT implemented: they log a high-severity warning and degrade to tag_only (raise with strict_unimplemented_mode=true for development).",
+  "_comment_book_validation": "Unified Watkins opening-book validation (validation-only). tools/validate_book.py build decodes all proof artifacts in datasets/watkins/ (.book + .done/.proof/.rev win-trees) into one deduped, hashed corpus; score runs the candidate on a sample (single-forward by default) and appends to book_validation_dashboard.jsonl. ENABLED (Probe A): fires every iteration to track the strength signal (value_accuracy) continuously. The corpus is reusable later as weakly-supervised training data.",
+  "book_validation": {
+    "enabled": true,
+    "book_dir": "datasets/watkins",
+    "positions": 1500,
+    "reads": 0,
+    "seed": 7
+  },
+  "selfplay_quality_gate": {
+    "enabled": true,
+    "mode": "tag_only",
+    "strict_unimplemented_mode": false,
+    "min_game_ply": 30,
+    "early_threefold_max_ply": 16,
+    "replace_rejected": false,
+    "max_attempt_multiplier": 2.0,
+    "warn_repetition_rate_ply12": 0.02,
+    "warn_repetition_rate_ply20": 0.05,
+    "hold_repetition_rate": 0.1,
+    "stop_repetition_rate": 0.2
   }
 }

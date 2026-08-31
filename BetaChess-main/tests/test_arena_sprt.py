@@ -12,6 +12,10 @@ import os
 import tempfile
 import unittest
 
+import chess.variant
+import torch
+
+import encoding
 import evaluation.arena as arena_mod
 import evaluation.promotion as promotion_mod
 
@@ -112,9 +116,84 @@ class SprtDecisionTests(unittest.TestCase):
 
     def test_metadata_present(self):
         r = self._run(_stub_always_draw)
-        for key in ("p0", "p1", "elo0", "elo1", "max_pairs", "pair_outcomes", "reads", "seed", "evaluator_version"):
+        for key in ("p0", "p1", "elo0", "elo1", "max_pairs", "pair_outcomes", "reads", "seed", "evaluator_version",
+                    "fen_suite", "suite_hash", "temperature_tau"):
             self.assertIn(key, r)
         self.assertEqual(r["evaluator_version"], "sprt_v2_pair_complete")
+
+
+class BoardMutationTests(unittest.TestCase):
+    """Regression for the paired-arena g1 bug: play_eval_game must not mutate
+    the caller's start_board (it was reusing the same board object for both
+    color-swapped games, so the second game always started from the first
+    game's terminal position -> every g1 was a bogus 0-ply game)."""
+
+    class _UniformNet(torch.nn.Module):
+        def forward(self, x):
+            b = x.shape[0]
+            policy = torch.full(
+                (b, encoding.MOVE_REPRESENTATION_SIZE),
+                1.0 / encoding.MOVE_REPRESENTATION_SIZE,
+                dtype=torch.float32,
+                device=x.device,
+            )
+            value = torch.zeros((b, 3), dtype=torch.float32, device=x.device)
+            value[:, 1] = 1.0
+            moves_left = torch.zeros((b, 1), dtype=torch.float32, device=x.device)
+            return policy, value, moves_left
+
+    def test_start_board_unchanged_after_game(self):
+        start_fen = "4k3/8/8/8/8/8/8/K6k w - - 0 1"
+        board = chess.variant.AntichessBoard(start_fen)
+        net = self._UniformNet()
+        result, moves, _term = arena_mod.play_eval_game(
+            net,
+            net,
+            num_reads=8,
+            max_fullmoves=40,
+            start_board=board,
+            eval_temperature=0.0,
+            temp_first_n_plies=0,
+        )
+        self.assertGreater(len(moves), 0, "game should play to a terminal")
+        self.assertIn(result, ("1-0", "0-1", "1/2-1/2"))
+        self.assertEqual(board.fen(), start_fen, "start_board must not be mutated")
+
+
+class PgnAggregationTests(unittest.TestCase):
+    def _run(self, stub, **kw):
+        old = arena_mod.play_eval_game
+        arena_mod.play_eval_game = stub
+        try:
+            return arena_mod.evaluate_candidate_sprt(
+                CAND,
+                BASE,
+                min_games=2,
+                max_games=kw.pop("max_games", 6),
+                num_reads=1,
+                max_fullmoves=10,
+                alpha=0.05,
+                beta=0.05,
+                elo0=0.0,
+                elo1=200.0,
+                **kw,
+            )
+        finally:
+            arena_mod.play_eval_game = old
+
+    def test_sprt_writes_one_aggregated_pgn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._run(_stub_always_draw, max_games=6, pgn_dir=tmp, iteration=7)
+            files = os.listdir(tmp)
+            self.assertEqual(files, ["iter7_sprt.pgn"], "one aggregated PGN per run, no per-game files")
+            with open(os.path.join(tmp, "iter7_sprt.pgn"), encoding="utf-8") as f:
+                txt = f.read()
+            self.assertEqual(txt.count("[Event "), 6, "all 6 games in the single file")
+
+    def test_no_pgn_written_when_dir_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._run(_stub_always_draw, pgn_dir=None, iteration=8)
+            self.assertEqual(os.listdir(tmp), [])
 
 
 class ShadowGateTests(unittest.TestCase):

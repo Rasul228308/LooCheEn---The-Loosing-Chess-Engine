@@ -70,7 +70,7 @@ def play_eval_game(
     This breaks the deterministic-mirror White-wins-everything artifact while
     keeping late-game resolution deterministic.
     """
-    board = start_board if start_board is not None else chess.variant.AntichessBoard()
+    board = start_board.copy() if start_board is not None else chess.variant.AntichessBoard()
     moves = []
     tau = float(eval_temperature)
 
@@ -189,6 +189,7 @@ def evaluate_candidate(
         "draws": 0,
         "game_results": [],
     }
+    pgn_games = []
 
     # Arena repair (2026-08-28): read eval temperature & opening-suite config.
     from config import load_config
@@ -243,13 +244,9 @@ def evaluate_candidate(
             )
 
         if pgn_dir:
-            os.makedirs(pgn_dir, exist_ok=True)
             white_name = "candidate" if candidate_color == chess.WHITE else "baseline"
             black_name = "baseline" if candidate_color == chess.WHITE else "candidate"
-            pgn = game_to_pgn(moves, result, white_name, black_name)
-            pgn_path = os.path.join(pgn_dir, f"iter{iteration}_game{game_idx}.pgn")
-            with open(pgn_path, "w") as f:
-                f.write(pgn)
+            pgn_games.append(game_to_pgn(moves, result, white_name, black_name))
 
         score = score_for_candidate(result, candidate_color)
         results["games"] += 1
@@ -280,6 +277,11 @@ def evaluate_candidate(
         results["candidate_score_rate"] = results["candidate_score"] / results["games"]
     else:
         results["candidate_score_rate"] = 0.0
+
+    if pgn_dir and pgn_games:
+        os.makedirs(pgn_dir, exist_ok=True)
+        with open(os.path.join(pgn_dir, f"iter{iteration}_eval.pgn"), "w", encoding="utf-8") as f:
+            f.write("\n".join(pgn_games))
 
     return results
 
@@ -366,12 +368,16 @@ def evaluate_candidate_sprt(
     paired_fen_tau = getattr(e_cfg, "paired_opening_tau", 0.0)
     fen_suite = _load_paired_fen_suite(paired_fen_path) if paired_fen_path else None
     results["fen_suite"] = paired_fen_path
+    results["suite_hash"] = (
+        _sha1_of_file(paired_fen_path) if paired_fen_path and os.path.isfile(paired_fen_path) else None
+    )
     results["temperature_tau"] = paired_fen_tau if fen_suite else eval_tau
     sprng = np.random.RandomState(iteration * 1009)
 
     llr = 0.0
     total_score = 0.0
     games = 0
+    pgn_games = []
 
     for pair_idx in range(max_pairs):
         if fen_suite:
@@ -418,13 +424,9 @@ def evaluate_candidate_sprt(
                 )
 
             if pgn_dir:
-                os.makedirs(pgn_dir, exist_ok=True)
                 white_name = "candidate" if candidate_color == chess.WHITE else "baseline"
                 black_name = "baseline" if candidate_color == chess.WHITE else "candidate"
-                pgn = game_to_pgn(moves, result, white_name, black_name)
-                pgn_path = os.path.join(pgn_dir, f"iter{iteration}_pair{pair_idx}_g{color_idx}.pgn")
-                with open(pgn_path, "w") as f:
-                    f.write(pgn)
+                pgn_games.append(game_to_pgn(moves, result, white_name, black_name))
 
             score = score_for_candidate(result, candidate_color)
             games += 1
@@ -496,6 +498,11 @@ def evaluate_candidate_sprt(
     # Decoupled decision: promoted ONLY on ACCEPT_H1. ACCEPT_H0 = rejected,
     # MAX_GAMES = inconclusive — the raw score rate is logged, not decisive.
     results["promoted"] = results["sprt_stop_reason"] == "ACCEPT_H1"
+
+    if pgn_dir and pgn_games:
+        os.makedirs(pgn_dir, exist_ok=True)
+        with open(os.path.join(pgn_dir, f"iter{iteration}_sprt.pgn"), "w", encoding="utf-8") as f:
+            f.write("\n".join(pgn_games))
 
     return results
 

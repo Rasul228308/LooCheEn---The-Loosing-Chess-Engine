@@ -243,6 +243,54 @@ class BenchmarkSettings:
 
 
 @dataclass
+class BookValidationSettings:
+    """Unified Watkins opening-book validation (validation-only, default off).
+
+    ``build`` (``tools/validate_book.py build``) decodes every proof artifact in
+    ``book_dir`` (``.book`` + win-tree ``.done/.proof/.rev``) into one deduped,
+    hashed corpus (``book_positions.jsonl``). ``score`` runs the candidate
+    checkpoint on a sample of it (single-forward policy by default, optional
+    ``--reads`` MCTS) and appends a row to ``book_validation_dashboard.jsonl``.
+    The corpus is deliberately reusable later as weakly-supervised training data
+    (value labels are exact W/L/D).
+    """
+
+    enabled: bool = False  # per-iteration pipeline hook (mirrors search-quality bench)
+    book_dir: str = "datasets/watkins"
+    positions: int = 1500  # positions scored per run
+    reads: int = 0  # 0 = single-forward policy; >0 = low-reads MCTS
+    seed: int = 7
+
+
+@dataclass
+class SelfplayQualityGateSettings:
+    """Phase 1 self-play game-quality gate — tag-only telemetry (default off).
+
+    Observability first: when enabled in ``tag_only`` mode the gate RECORDS a
+    per-game quality record and a per-worker aggregate JSON. It NEVER filters
+    training data, replaces games, or touches evaluation in this phase.
+    ``min_game_ply`` and ``early_threefold_max_ply`` are REPORT-ONLY fields.
+
+    ``exclude_train`` / ``early_stop_replace`` are NOT implemented yet: they
+    log a high-severity warning and degrade to ``tag_only`` (see
+    ``data_generation/quality_gate.resolve_mode``). ``strict_unimplemented_mode``
+    makes development fail loudly with NotImplementedError instead.
+    """
+
+    enabled: bool = False
+    mode: str = "tag_only"  # off | tag_only | exclude_train | early_stop_replace
+    strict_unimplemented_mode: bool = False
+    min_game_ply: int = 30  # report-only safety floor (never rejects in tag_only)
+    early_threefold_max_ply: int = 16  # report-only pathological repetition bound
+    replace_rejected: bool = False  # inert until early_stop_replace is implemented
+    max_attempt_multiplier: float = 2.0  # inert until early_stop_replace is implemented
+    warn_repetition_rate_ply12: float = 0.02
+    warn_repetition_rate_ply20: float = 0.05
+    hold_repetition_rate: float = 0.10
+    stop_repetition_rate: float = 0.20
+
+
+@dataclass
 class RuntimeOverrides:
     """Mutable CLI overrides applied after settings.json is loaded.
 
@@ -293,6 +341,8 @@ class Config:
     watchdog: WatchdogSettings = field(default_factory=WatchdogSettings)
     metrics: MetricsSettings = field(default_factory=MetricsSettings)
     benchmark: BenchmarkSettings = field(default_factory=BenchmarkSettings)
+    book_validation: BookValidationSettings = field(default_factory=BookValidationSettings)
+    selfplay_quality_gate: SelfplayQualityGateSettings = field(default_factory=SelfplayQualityGateSettings)
     runtime: RuntimeOverrides = field(default_factory=RuntimeOverrides)
 
 
@@ -334,8 +384,14 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
         ),
         diagnostics=DiagnosticsSettings(**_filter_for_dataclass(DiagnosticsSettings, raw.get("diagnostics", {}))),
         benchmark=BenchmarkSettings(**_filter_for_dataclass(BenchmarkSettings, raw.get("benchmark", {}))),
+        book_validation=BookValidationSettings(
+            **_filter_for_dataclass(BookValidationSettings, raw.get("book_validation", {}))
+        ),
         watchdog=WatchdogSettings(**_filter_for_dataclass(WatchdogSettings, raw.get("watchdog", {}))),
         metrics=MetricsSettings(**_filter_for_dataclass(MetricsSettings, raw.get("metrics", {}))),
+        selfplay_quality_gate=SelfplayQualityGateSettings(
+            **_filter_for_dataclass(SelfplayQualityGateSettings, raw.get("selfplay_quality_gate", {}))
+        ),
     )
 
     import encoding

@@ -1120,7 +1120,7 @@ def load_some_previous_games(iteration):
         all_files = [
             os.path.join(prev_iter_folder, file)
             for file in os.listdir(prev_iter_folder)
-            if not file.endswith("_done")
+            if file.lower().endswith((".npz", ".pkl"))
         ]
         keep_ratio = max(0.0, 1.0 - (iteration - prev_iter) * 0.25)
         num_files_to_load = int(len(all_files) * keep_ratio)

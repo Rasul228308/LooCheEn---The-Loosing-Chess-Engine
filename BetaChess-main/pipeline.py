@@ -445,10 +445,14 @@ def _record_perf_iteration(iteration, t_iter_start, t_mcts_done, t_train_start,
             t_iter_start,
         )
         path = append_perf_row(iteration, row)
+
+        def _fmt_seconds(v):
+            return f"{v:.0f}s" if v is not None else "-"
+
         print(
-            f"[PERF] iter{iteration}: selfplay={stages['selfplay_s']:.0f}s "
-            f"train={stages['train_s']:.0f}s bench={stages['benchmark_s']:.0f}s "
-            f"sprt={stages['shadow_sprt_s']:.0f}s idle={stages['idle_s']:.0f}s -> {path}"
+            f"[PERF] iter{iteration}: selfplay={_fmt_seconds(stages['selfplay_s'])} "
+            f"train={_fmt_seconds(stages['train_s'])} bench={_fmt_seconds(stages['benchmark_s'])} "
+            f"sprt={_fmt_seconds(stages['shadow_sprt_s'])} idle={_fmt_seconds(stages['idle_s'])} -> {path}"
         )
     except Exception as exc:
         print(f"[PERF] iter{iteration}: record failed ({type(exc).__name__}: {exc})")
@@ -500,6 +504,57 @@ def _run_search_quality_bench(candidate_path, iteration):
             print(f"[BENCH-Q] iter{iteration}: benchmark failed ({result.returncode}): {result.stderr[-500:]}")
     except Exception as exc:
         print(f"[BENCH-Q] iter{iteration}: benchmark error: {type(exc).__name__}: {exc}")
+
+
+def _run_book_validation(candidate_path, iteration):
+    """Score the candidate against the unified Watkins opening-book corpus.
+
+    Gated off by default (``book_validation.enabled``). Runs in a spawn
+    subprocess (same pattern as the search-quality bench) so the tool's
+    environment never leaks into the pipeline; appends one row to
+    book_validation_dashboard.jsonl and prints a one-line summary.
+    """
+    try:
+        from config import load_config
+
+        bv = load_config().book_validation
+        if not bv.enabled:
+            return
+        corpus = os.path.join(bv.book_dir, "book_positions.jsonl")
+        if not os.path.exists(corpus):
+            print(f"[BOOK] corpus {corpus} missing; run `python tools/validate_book.py build` first")
+            return
+        t0 = time.time()
+        import subprocess
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "tools.validate_book",
+                "score",
+                "--ckpt",
+                candidate_path,
+                "--positions",
+                str(bv.positions),
+                "--reads",
+                str(bv.reads),
+                "--seed",
+                str(bv.seed),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=1800,
+        )
+        wall = time.time() - t0
+        last = (result.stdout or "").strip().splitlines()
+        summary = last[-1] if last else ""
+        print(f"[BOOK] iter{iteration}: book validation done in {wall:.0f}s")
+        print(f"  {summary}")
+        if result.returncode != 0:
+            print(f"[BOOK] iter{iteration}: book validation failed ({result.returncode}): {result.stderr[-500:]}")
+    except Exception as exc:
+        print(f"[BOOK] iter{iteration}: book validation error: {type(exc).__name__}: {exc}")
 
 
 def _fail_fast_on_noop(iteration, input_path, output_path, train_metrics):
@@ -623,6 +678,12 @@ def run_MCTS(iteration, override_games=None):
     processes = []
     reads_this_iter = _scheduled_reads(iteration)
     print(f"[MCTS] iteration {iteration}: {reads_this_iter} reads/game (scheduled)")
+    # Stable run identity shared by every spawned worker (spawned processes
+    # inherit os.environ) so quality-gate / perf records join across workers.
+    if "BETACHESS_RUN_ID" not in os.environ:
+        from tools.perf_iteration import run_id as _perf_run_id
+
+        os.environ["BETACHESS_RUN_ID"] = _perf_run_id()
     for worker_id in range(_num_processes()):
         ckpt_path = os.path.join(data_dir, f"_mcts_worker_{worker_id}_iter{iteration}_ckpt.json")
         resume_from = 0
@@ -1167,6 +1228,7 @@ Examples:
                     # progress signal (terminal W/D/L is saturated).
                     _t_bench = time.time()
                     _run_search_quality_bench(checkpoint_path(iteration + 1), iteration)
+                    _run_book_validation(checkpoint_path(iteration + 1), iteration)
                     _t_bench_done = time.time()
                     # Eval-cost soft guard: the gate should not eat more than
                     # ~20% of the generation wall; warn (never abort) so a

@@ -17,7 +17,8 @@ import chess.variant
 import torch
 
 import encoding
-from data_generation import book_starts
+from config import load_config
+from data_generation import book_starts, quality_gate
 from search import native_search
 
 # Re-export the legacy public API (tests + callers reference these on MCTS).
@@ -101,6 +102,16 @@ def update_root_node(root, selected_move, next_game_state, params=None):
     return _legacy.update_root_node(root, selected_move, next_game_state, params)
 
 
+def _gate_run_id():
+    """Run identity shared across spawned workers (set by pipeline.py)."""
+    rid = os.environ.get("BETACHESS_RUN_ID")
+    if rid:
+        return rid
+    from tools.perf_iteration import run_id
+
+    return run_id()
+
+
 def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, resume_from=0, cfg=None, num_reads=None):
     """Self-play game generation. Search internals dispatch to the native or
     legacy backend; the game orchestration, temperature sampling, and NPZ
@@ -114,6 +125,28 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
     draws = 0
     all_games = []
     total_moves = 0
+
+    # Phase 1 game-quality gate (tag-only telemetry; default off). When
+    # disabled this block leaves the loop behavior byte-for-byte unchanged.
+    gate_cfg = (cfg or load_config()).selfplay_quality_gate
+    mode_req, mode_eff, degraded = quality_gate.resolve_mode(gate_cfg)
+    if degraded is not None:
+        print(
+            f"[QUALITY-GATE] requested mode={mode_req!r} NOT implemented; "
+            f"degrading to effective mode={mode_eff!r} ({degraded})"
+        )
+    gate_enabled = gate_cfg.enabled and mode_eff == "tag_only"
+    aggregator = None
+    gate_records = []
+    gate_records_sealed = 0
+    gate_run_id = None
+    gate_model_hash = None
+    gate_search_hash = None
+    if gate_enabled:
+        aggregator = quality_gate.GameQualityAggregator(gate_cfg, mode_req, mode_eff, degraded)
+        gate_run_id = _gate_run_id()
+        gate_model_hash = quality_gate.model_state_hash(chessnet)
+        gate_search_hash = quality_gate.search_config_hash(params)
 
     # Per-call Dirichlet decay: each worker computes its own decayed alpha from
     # the base config value (no cross-call global mutation).
@@ -148,6 +181,11 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         dataset = []
         root = None
         game_moves = 0
+        if gate_enabled:
+            gate_start_fen = current_board.fen()
+            gate_start_source = "book" if used_book else "startpos"
+            gate_unique_positions = set()
+            gate_uci_moves = []
 
         while terminal_value(current_board) is None and current_board.fullmove_number <= params["game_move_limit"]:
             board_state = encoding.encode_board(current_board)
@@ -169,8 +207,14 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
             positions_generated += 1
 
             current_ply = current_board.fullmove_number
+            if gate_enabled:
+                # Canonical repetition-equivalence key of the pre-move position
+                # (excludes move counters; matches the positions in the dataset).
+                gate_unique_positions.add(quality_gate.position_key_raw(current_board))
             dataset.append([board_state, policy, side_to_move, root_q, current_ply])
             current_board.push(decoded_move)
+            if gate_enabled:
+                gate_uci_moves.append(decoded_move.uci())
             root = update_root_node(root, selected_move, current_board, params=params)
 
             total_moves += 1
@@ -196,6 +240,33 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
             f"{game_moves} moves | "
             f"W:{white_wins} D:{draws} B:{black_wins}"
         )
+
+        if gate_enabled:
+            rec = quality_gate.build_game_record(
+                run_id=gate_run_id,
+                iteration=iteration,
+                worker_id=cpu,
+                game_idx=game_idx,
+                model_hash=gate_model_hash,
+                parent_model_hash=None,
+                search_config_hash=gate_search_hash,
+                start_fen_hash=quality_gate.fen_hash(gate_start_fen),
+                start_source=gate_start_source,
+                seed=0,  # native search seed; Python temperature sampling uses the global np RNG
+                shard_id=None,  # assigned at shard-flush boundaries below
+                board=current_board,
+                game_move_limit=int(params["game_move_limit"]),
+                ply_count=game_moves,
+                unique_positions=gate_unique_positions,
+                white_value=white_value,
+                uci_moves=gate_uci_moves,
+                gate=gate_cfg,
+                mode_requested=mode_req,
+                mode_effective=mode_eff,
+                degraded_reason=degraded,
+            )
+            gate_records.append(rec)
+            aggregator.record(rec)
 
         total_plies = current_board.fullmove_number
         dataset_with_values = []
@@ -225,6 +296,11 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
             )
             shard_write_s += time.perf_counter() - _t_shard
             print(f"[CPU {cpu}] Checkpoint saved: {len(all_games)} games to {partial_path}")
+            if gate_enabled:
+                _shard_id = f"cpu{cpu}_partial_{game_idx + 1}"
+                for rec in gate_records[gate_records_sealed:]:
+                    rec["shard_id"] = _shard_id
+                gate_records_sealed = len(gate_records)
             ckpt_data = {
                 "game_idx": game_idx + 1,
                 "white_wins": white_wins,
@@ -241,6 +317,11 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         path = save_as_npz(all_games, cpu, iteration, output_dir=output_dir)
         shard_write_s += time.perf_counter() - _t_shard
         print(f"Saved {len(all_games)} games to {path}")
+        if gate_enabled:
+            _shard_id = f"cpu{cpu}"
+            for rec in gate_records[gate_records_sealed:]:
+                rec["shard_id"] = _shard_id
+            gate_records_sealed = len(gate_records)
 
     sentinel_path = os.path.join(folder, f"_mcts_worker_{cpu}_done")
     with open(sentinel_path, "w") as sf:
@@ -248,6 +329,19 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
 
     if os.path.exists(ckpt_path):
         os.remove(ckpt_path)
+
+    # Phase 1 quality-gate flush (atomic; once per worker, never per-move I/O).
+    gate_summary = None
+    if gate_enabled:
+        gate_games_path = os.path.join(folder, f"_gate_games_worker_{cpu}.jsonl")
+        lines = "".join(json.dumps(rec) + "\n" for rec in gate_records)
+        quality_gate.atomic_write_text(gate_games_path, lines)
+        gate_summary = aggregator.summary()
+        print(
+            f"[QUALITY-GATE] worker {cpu}: {gate_summary['attempted_games']} games, "
+            f"early-threefold @ply16={gate_summary['early_threefold_rate_ply16']:.3f}, "
+            f"mode={gate_summary['mode_effective']} -> {gate_games_path}"
+        )
 
     # Worker perf flush — one aggregate JSON at completion (no per-call I/O).
     _perf = {
@@ -261,6 +355,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         "shard_write_s": round(shard_write_s, 3),
         "profiler": profiler.summary_rows(),
         "infer": infer_stats.summary(),
+        "quality_gate": gate_summary,
     }
     perf_path = os.path.join(folder, f"_perf_worker_{cpu}.json")
     with open(perf_path, "w") as pf:
