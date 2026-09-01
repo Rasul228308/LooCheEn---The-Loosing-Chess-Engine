@@ -49,7 +49,7 @@ BLOCKS = [
 ]
 GAMES = 1000
 MAX_POSITIONS = 250000
-BLOCK_TIMEOUT_S = 5 * 3600  # 5 h safety net per block
+BLOCK_TIMEOUT_S = 8 * 3600  # 8 h safety net per block (2000-reads blocks run ~5.5 h)
 
 
 def set_reads(reads: int) -> None:
@@ -71,7 +71,8 @@ def last_completed() -> int:
 
 
 def block_value_accs(start_iter: int, end_iter: int):
-    """value_accuracy rows from the book dashboard for candidates iter start+1..end."""
+    """value_accuracy rows from the book dashboard for this block's OWN
+    candidates (iteration start+1..end-1 -> candidates start+2..end)."""
     if not os.path.exists(DASHBOARD):
         return []
     out = []
@@ -86,8 +87,8 @@ def block_value_accs(start_iter: int, end_iter: int):
                 it = int(name.split("iter")[1].split(".")[0])
             except (IndexError, ValueError):
                 continue
-            if start_iter < it <= end_iter:
-                out.append((it, row.get("value_accuracy"), row.get("win_top5")))
+            if start_iter + 1 < it <= end_iter:
+                out.append((it, row.get("value_accuracy"), row.get("win_move_top5")))
     return sorted(out)
 
 
@@ -99,23 +100,36 @@ def run_block(reads: int, end_iter: int, block_idx: int) -> None:
     out_path = os.path.join(LOG_DIR, f"reads_ramp_block{block_idx}_stdout.log")
     with open(out_path, "w", encoding="utf-8") as out:
         t0 = time.time()
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-u",  # unbuffered stdout so the block log shows [TIME]/[BOOK] in real time
-                "pipeline.py",
-                "--games",
-                str(GAMES),
-                "--max-positions",
-                str(MAX_POSITIONS),
-                "--end-iter",
-                str(end_iter),
-            ],
-            cwd=ROOT,
-            stdout=out,
-            stderr=subprocess.STDOUT,
-            timeout=BLOCK_TIMEOUT_S,
-        )
+        try:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-u",  # unbuffered stdout so the block log shows [TIME]/[BOOK] in real time
+                    "pipeline.py",
+                    "--games",
+                    str(GAMES),
+                    "--max-positions",
+                    str(MAX_POSITIONS),
+                    "--end-iter",
+                    str(end_iter),
+                ],
+                cwd=ROOT,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                timeout=BLOCK_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            got = last_completed()
+            msg = (
+                f"[ramp] BLOCK {block_idx}: TIMED OUT after {BLOCK_TIMEOUT_S / 3600:.0f}h "
+                f"(block too slow at reads={reads}); pipeline was killed. "
+                f"last_completed={got} (block covers {start + 1}-{end_iter - 1}). "
+                f"Resume with: python tools/run_reads_ramp.py --start-block {block_idx}"
+            )
+            print(msg, flush=True)
+            with open(OVERVIEW, "a", encoding="utf-8") as f:
+                f.write(msg + "\n")
+            raise SystemExit(msg) from None
         wall_s = time.time() - t0
     expected = end_iter - 1
     got = last_completed()
