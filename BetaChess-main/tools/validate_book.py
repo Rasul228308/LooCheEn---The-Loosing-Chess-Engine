@@ -454,7 +454,14 @@ def _compute_metrics(results, reads=0):
     }
 
 
-def score(ckpt, reads, positions, seed):
+def score_corpus(ckpt, reads=0, positions=2000, seed=7, corpus_path=CORPUS_PATH):
+    """Score a checkpoint against the book corpus and return (results, metrics).
+
+    Single shared implementation for the per-iteration dashboard hook, the
+    ``score`` CLI, and report-time paired checkpoints (temp_sweep_report) so
+    the metrics cannot diverge across contexts (move legality, perspective,
+    class filtering, top-k handling). Does NOT write the dashboard.
+    """
     import chess.variant
     import torch
 
@@ -466,7 +473,7 @@ def score(ckpt, reads, positions, seed):
     device = get_device()
     net.to(device).eval()
 
-    corpus = load_corpus(CORPUS_PATH)
+    corpus = load_corpus(corpus_path)
     usable = [r for r in corpus if r["classification"] != "contradictory"]
     rng = np.random.RandomState(seed)
     rng.shuffle(usable)
@@ -511,9 +518,15 @@ def score(ckpt, reads, positions, seed):
         )
 
     metrics = _compute_metrics(results, reads)
-    with open(CORPUS_PATH, encoding="utf-8") as f:
+    with open(corpus_path, encoding="utf-8") as f:
         metrics["corpus_hash"] = hashlib.sha256(f.read().encode()).hexdigest()[:16]
     metrics["ckpt"] = os.path.basename(ckpt)
+    return results, metrics
+
+
+def score(ckpt, reads, positions, seed):
+    """Dashboard-appending wrapper over the shared ``score_corpus`` core."""
+    _results, metrics = score_corpus(ckpt, reads=reads, positions=positions, seed=seed)
     with open(DASHBOARD_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(metrics, sort_keys=True) + "\n")
     print(json.dumps(metrics, indent=2))

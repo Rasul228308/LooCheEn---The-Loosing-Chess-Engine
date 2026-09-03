@@ -283,8 +283,9 @@
     "decay_per_iteration": 0.9,
     "data_dir": "datasets/book_starts"
   },
+  "_comment_legacy": "Legacy (trained8/b4c48) self-play generation is unused (skip_mcts_until_iter=0; the b8c128 lineage generates its own iter-0 data). Old-arch checkpoints were removed; checkpoint_path is left blank so nothing references a deleted file.",
   "legacy_generation": {
-    "checkpoint_path": "model_data/current_net_trained8_iter3.pth.tar",
+    "checkpoint_path": "",
     "output_dir": "datasets/legacy_selfplay",
     "num_iterations": 1,
     "num_workers": 4,
