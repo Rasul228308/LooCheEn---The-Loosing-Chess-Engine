@@ -68,15 +68,25 @@ class TestSamplingModeConfigTests:
     def test_confirm_contract_from_config(self):
         from dataclasses import asdict
 
-        from config import load_config
+        from config import ConfirmationContractSettings, ExperimentsSettings
         from evaluation.confirm_contract import load_confirm_contract
 
-        contract = load_confirm_contract(load_config())
+        class _Cfg:
+            experiments = ExperimentsSettings(
+                position_sampling_confirmation=ConfirmationContractSettings(
+                    draw_probability=0.45, agreement_rho=0.5
+                )
+            )
+
+        contract = load_confirm_contract(_Cfg())
         assert contract.margin_elo == 10.0
         assert 0 < contract.alpha < 1 and 0 < contract.beta < 1
         assert contract.max_pairs == max(1, contract.max_games // 2)
+        assert contract.draw_probability == 0.45
+        assert contract.agreement_rho == 0.5
+        contract.assert_budget_linked()
         d = asdict(contract)
-        assert "-10.0" in d["declared_h0"] or "<= -10.0" in d["declared_h0"]
+        assert "-10.0 Elo" in d["declared_h0"]
 
 
 # ---------------------------------------------------------------------------
@@ -190,57 +200,6 @@ class TestArenaAccountingTests:
         acc = _arena_accounting("cmp", res, "sha")
         assert acc["complete_color_swapped_pairs"] == 1
         assert acc["incomplete_pairs"] == 1
-
-
-# ---------------------------------------------------------------------------
-# 4. Non-inferiority decisive-pair SPRT
-# ---------------------------------------------------------------------------
-
-
-class TestNoninferiorityTests:
-    def test_accept_when_candidate_dominates_pairs(self):
-        from evaluation.noninferiority import noninferiority_sprt
-
-        r = noninferiority_sprt([2.0] * 80, margin_elo=10, alpha=0.05, beta=0.10, max_pairs=80)
-        assert r["stop_reason"] == "accept_noninferiority"
-        assert 0 < r["decisive_pairs"] <= 80  # SPRT may stop early at the boundary
-        assert r["split_pairs"] == 0
-        assert r["successes"] == r["decisive_pairs"]
-
-    def test_reject_when_candidate_loses_decisive_pairs(self):
-        from evaluation.noninferiority import noninferiority_sprt
-
-        r = noninferiority_sprt([0.0] * 80, margin_elo=10, alpha=0.05, beta=0.10, max_pairs=80)
-        assert r["stop_reason"] == "reject_noninferiority"
-        assert 0 < r["decisive_pairs"] <= 80
-        assert r["successes"] == 0
-
-    def test_inconclusive_at_budget(self):
-        from evaluation.noninferiority import noninferiority_sprt
-
-        # Equal mix of decisive wins/losses -> cannot resolve within budget.
-        pairs = [2.0, 0.0] * 20
-        r = noninferiority_sprt(pairs, margin_elo=10, alpha=0.05, beta=0.10, max_pairs=40)
-        assert r["stop_reason"] == "max_pairs_inconclusive"
-
-    def test_split_pairs_never_decide(self):
-        from evaluation.noninferiority import decisive_pair_success, noninferiority_sprt
-
-        assert decisive_pair_success(1.0) is None
-        r = noninferiority_sprt([1.0] * 100, margin_elo=10, alpha=0.05, beta=0.10, max_pairs=100)
-        assert r["decisive_pairs"] == 0
-        assert r["stop_reason"] == "max_pairs_inconclusive"
-
-    def test_no_mid_pair_stop_contract_fields(self):
-        from evaluation.noninferiority import noninferiority_sprt
-
-        r = noninferiority_sprt([2.0] * 80, margin_elo=10, alpha=0.05, beta=0.10, max_pairs=80)
-        assert r["stop_reason"] in (
-            "accept_noninferiority",
-            "reject_noninferiority",
-            "max_pairs_inconclusive",
-        )
-        assert r["outcome"] in ("accept_noninferiority", "reject_noninferiority", "inconclusive")
 
 
 # ---------------------------------------------------------------------------

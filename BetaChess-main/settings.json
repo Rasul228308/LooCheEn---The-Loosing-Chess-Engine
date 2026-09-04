@@ -278,12 +278,24 @@
     "paired_opening_tau": 0.0,
     "_comment_search_quality": "Frozen reference-search benchmark hook: every new candidate checkpoint is scored against the frozen search-quality suite (currently hash 09b12c149326ce7c, 120 positions) via tools/benchmark_search_quality.py in a subprocess. Dashboard rows -> search_quality_dashboard.jsonl.",
     "search_quality_bench": true,
-    "search_quality_suite": "search_quality_suite.json",
-    "_comment_confirm_contract": "PRE-REGISTERED Phase-3 confirmation contract (position-sampling A/B). Frozen BEFORE the confirmation replicate — do NOT tune after seeing its trajectory. One-sided non-inferiority on the final direct match (sample40_final vs control_final): H0: candidate Elo advantage <= -margin_elo; H1: advantage > -margin_elo. alpha/beta one-sided; confirm_max_games is the raw-game pair budget. abfull did NOT use this rule (retrospective descriptive only).",
-    "confirm_margin_elo": 10,
-    "confirm_alpha": 0.05,
-    "confirm_beta": 0.1,
-    "confirm_max_games": 4000
+    "search_quality_suite": "search_quality_suite.json"
+  },
+  "experiments": {
+    "_comment_confirmation": "PRE-REGISTERED Phase-3 confirmation contract (position-sampling A/B). Namespaced so ORDINARY pipeline/shadow runs never read or validate it; parsed only via explicit --confirm paths. draw_probability/agreement_rho must be the independently calibrated values (tools/confirm_preflight.py) before --confirm prepare accepts it. Do NOT tune after seeing the confirmation trajectory.",
+    "position_sampling_confirmation": {
+      "margin_elo": 10,
+      "alpha": 0.05,
+      "beta": 0.1,
+      "max_games": 4000,
+      "max_pairs": 2000,
+      "draw_probability": null,
+      "agreement_rho": null,
+      "protocol": "opening_bridge_paired_v1",
+      "reads": 200,
+      "evaluation_temperature": 0.5,
+      "temperature_plies": 8,
+      "post_bridge_selection": "deterministic_argmax"
+    }
   },
   "book_starts": {
     "enabled": false,

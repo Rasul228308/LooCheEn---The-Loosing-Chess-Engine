@@ -191,16 +191,40 @@ class EvaluationSettings:
     eval_temperature_first_n_plies: int = 8
     paired_openings_fen: str = "evaluation/openings/mini_suite.fen"
     paired_opening_tau: float = 0.0
-    # Pre-registered Phase-3 CONFIRMATION contract (position-sampling A/B).
-    # Frozen BEFORE the confirmation replicate runs — do not tune after seeing
-    # its trajectory. One-sided non-inferiority on the final direct match:
-    # H0: candidate Elo advantage <= -margin  vs  H1: advantage > -margin.
-    confirm_margin_elo: float = 10.0
-    confirm_alpha: float = 0.05
-    confirm_beta: float = 0.10
-    confirm_max_games: int = 4000
     search_quality_bench: bool = True
     search_quality_suite: str = "search_quality_suite.json"
+
+
+@dataclass
+class ConfirmationContractSettings:
+    """Frozen Phase-3 confirmation contract (position-sampling A/B).
+
+    Namespaced under ``experiments.position_sampling_confirmation`` and parsed
+    ONLY by explicit ``--confirm`` paths. Ordinary pipeline startup and shadow
+    SPRT never read or validate these fields. ``draw_probability`` and
+    ``agreement_rho`` must be set to the independently calibrated values before
+    ``--confirm prepare`` will accept the contract (fail closed).
+    """
+
+    margin_elo: float = 10.0
+    alpha: float = 0.05
+    beta: float = 0.10
+    max_games: int = 4000
+    max_pairs: int = 2000
+    draw_probability: float | None = None
+    agreement_rho: float | None = None
+    protocol: str = "opening_bridge_paired_v1"
+    reads: int = 200
+    evaluation_temperature: float = 0.5
+    temperature_plies: int = 8
+    post_bridge_selection: str = "deterministic_argmax"
+
+
+@dataclass
+class ExperimentsSettings:
+    """Top-level ``experiments`` namespace (confirmation-only config)."""
+
+    position_sampling_confirmation: ConfirmationContractSettings | None = None
 
 
 @dataclass
@@ -367,6 +391,7 @@ class Config:
     benchmark: BenchmarkSettings = field(default_factory=BenchmarkSettings)
     book_validation: BookValidationSettings = field(default_factory=BookValidationSettings)
     selfplay_quality_gate: SelfplayQualityGateSettings = field(default_factory=SelfplayQualityGateSettings)
+    experiments: ExperimentsSettings = field(default_factory=ExperimentsSettings)
     runtime: RuntimeOverrides = field(default_factory=RuntimeOverrides)
 
 
@@ -416,6 +441,9 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
         selfplay_quality_gate=SelfplayQualityGateSettings(
             **_filter_for_dataclass(SelfplayQualityGateSettings, raw.get("selfplay_quality_gate", {}))
         ),
+        experiments=ExperimentsSettings(
+            position_sampling_confirmation=_load_confirmation_contract(raw.get("experiments", {}))
+        ),
     )
 
     import encoding
@@ -437,11 +465,19 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
             f"settings.json mcts.position_sampling_mode={_mode!r} is not implemented; "
             f"supported modes: {list(ALLOWED_POSITION_SAMPLING_MODES)}"
         )
-    _ev = _config.evaluation
-    if not (_ev.confirm_margin_elo > 0):
-        raise ValueError("evaluation.confirm_margin_elo must be > 0 (frozen Phase-3 contract)")
-    if not (0 < _ev.confirm_alpha < 1 and 0 < _ev.confirm_beta < 1):
-        raise ValueError("evaluation.confirm_alpha/beta must be in (0, 1) (frozen Phase-3 contract)")
-    if int(_ev.confirm_max_games or 0) <= 0:
-        raise ValueError("evaluation.confirm_max_games must be > 0 (frozen Phase-3 contract)")
     return _config
+
+
+def _load_confirmation_contract(experiments_raw: dict) -> ConfirmationContractSettings | None:
+    """Lazily parse the confirmation block (never validated in ordinary runs).
+
+    ``experiments.position_sampling_confirmation`` is read ONLY on explicit
+    ``--confirm`` paths; a missing/malformed block resolves to None here and is
+    rejected later by ``evaluation.confirm_contract.load_confirm_contract``.
+    """
+    raw = experiments_raw.get("position_sampling_confirmation")
+    if not isinstance(raw, dict) or len(raw) == 0:
+        return None
+    return ConfirmationContractSettings(
+        **_filter_for_dataclass(ConfirmationContractSettings, raw)
+    )
