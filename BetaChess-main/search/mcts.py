@@ -44,6 +44,45 @@ def _backend():
     return native_search.resolve_backend()
 
 
+POSITION_SAMPLING_MODE = "evenly_spaced_v1"
+POSITION_SAMPLING_VERSION = 1
+
+
+def _evenly_spaced_keep(n: int, k: int) -> list[int]:
+    """Deterministic endpoint-inclusive evenly-spaced index selector (v1).
+
+    Returns the indices of ``dataset`` rows to KEEP when a self-play game has
+    ``n`` plies and the position-sampling cap is ``k`` (>0). ``k >= n`` keeps
+    everything. ``k < 2`` degenerates to a single sample (the game's first ply)
+    rather than emitting nothing. Index ``i`` maps to ``round(i*(n-1)/(k-1))``,
+    so the first and last plies are always retained and the span of the whole
+    game (opening through endgame) is always represented. No RNG: identical for
+    a given ``(n, k)`` everywhere, which keeps both A/B arms reproducible.
+    """
+    if k <= 0 or k >= n or n <= 0:
+        return list(range(n))
+    if k == 1:
+        return [0]
+    span = n - 1
+    step = span / float(k - 1)
+    return [int(round(i * step)) for i in range(k)]
+
+
+def _keep_within_game(dataset: list, max_positions: int) -> list:
+    """Subsample a finished game's per-ply rows to the per-game cap.
+
+    Applied to the whole per-game ``dataset`` list AFTER the game terminates
+    (value ``z`` and ``moves_left`` are computed later from the final result and
+    total plies, so dropping rows here never corrupts their semantics — the
+    position-sampling A/B only changes which correlated in-game positions reach
+    the shard). ``max_positions <= 0`` is the untouched production path.
+    """
+    if max_positions is None or int(max_positions) <= 0:
+        return dataset
+    keep = _evenly_spaced_keep(len(dataset), int(max_positions))
+    return [dataset[i] for i in keep]
+
+
 def UCT_search(
     game_state,
     num_reads,
@@ -170,6 +209,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
     infer_stats = native_search.InferStats(max_batch_size=params.get("inference_batch_size"))
     _worker_t0 = time.time()
     positions_generated = 0
+    kept_positions_total = 0
     shard_write_s = 0.0
 
     for game_idx in range(n_games):
@@ -270,6 +310,13 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
 
         total_plies = current_board.fullmove_number
         dataset_with_values = []
+        # Position-sampling A/B: drop correlated in-game rows AFTER the game
+        # ends (see _keep_within_game) so z/moves_left stay exact; kept rows are
+        # counted for the perf ledger so the candidate arm's ~40/game is auditable.
+        max_ppg = int(params.get("max_positions_per_game") or 0)
+        if max_ppg > 0:
+            dataset = _keep_within_game(dataset, max_ppg)
+        kept_positions_total += len(dataset)
         for state, policy, side_to_move, root_q, current_ply in dataset:
             z_value = white_value if side_to_move == chess.WHITE else -white_value
             q_value = root_q if side_to_move == chess.WHITE else -root_q
@@ -351,6 +398,10 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         "games": n_games,
         "moves": total_moves,
         "positions": positions_generated,
+        "positions_kept_after_sampling": kept_positions_total,
+        "max_positions_per_game": int(params.get("max_positions_per_game") or 0),
+        "position_sampling_mode": POSITION_SAMPLING_MODE,
+        "position_sampling_algorithm_version": POSITION_SAMPLING_VERSION,
         "reads_per_game": int(params["num_reads"]),
         "shard_write_s": round(shard_write_s, 3),
         "profiler": profiler.summary_rows(),

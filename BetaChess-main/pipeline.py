@@ -1030,6 +1030,19 @@ Examples:
         "restoration spec; 6 = update-ratio experiment from the 2026-08-29 diagnosis)",
     )
     parser.add_argument(
+        "--pinned-baseline",
+        default=None,
+        help="Explicit pinned baseline for the SPRT gate (position-sampling A/B: "
+        "both arms MUST share the same content-addressed anchor path; automatic "
+        "baseline resolution is prohibited for the A/B)",
+    )
+    parser.add_argument(
+        "--expected-baseline-sha256",
+        default=None,
+        help="Fail closed before the first iteration if the pinned baseline's "
+        "sha256 != this value (checkpoint identity is by hash, never filename)",
+    )
+    parser.add_argument(
         "--quiet",
         action="store_true",
         help="Minimal output: iteration number + score + time only",
@@ -1136,8 +1149,30 @@ Examples:
     except Exception as exc:
         print(f"[RESOURCE] adaptive planning skipped ({type(exc).__name__}: {exc}); using settings.json values")
 
-    # Pinned baseline for the SPRT gate (shadow mode: read-only chain).
-    _PINNED_BASELINE = _resolve_pinned_baseline()
+    # Pinned baseline for the SPRT gate. The position-sampling A/B driver always
+    # passes an explicit --pinned-baseline + --expected-baseline-sha256 so both
+    # arms evaluate against the SAME content-addressed anchor (automatic
+    # resolution would let each arm pick a different baseline and answer two
+    # different questions).
+    if args.pinned_baseline is not None:
+        _PINNED_BASELINE = args.pinned_baseline
+        print(f"[CLI] Override: pinned baseline = {args.pinned_baseline}")
+    else:
+        _PINNED_BASELINE = _resolve_pinned_baseline()
+    if args.expected_baseline_sha256 is not None:
+        from beta_chess.checkpoint import verify_checkpoint_sha256
+
+        if _PINNED_BASELINE is None:
+            print(
+                "[FAIL] --expected-baseline-sha256 given but no pinned baseline "
+                "resolved — refusing to start"
+            )
+            sys.exit(1)
+        if not verify_checkpoint_sha256(
+            _PINNED_BASELINE, args.expected_baseline_sha256, tag="pinned_baseline"
+        ):
+            sys.exit(1)
+        print(f"[PIPELINE] pinned baseline sha256 verified: {args.expected_baseline_sha256[:16]}…")
 
     checkpoint = load_checkpoint()
     start_iteration = 0

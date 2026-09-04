@@ -13,6 +13,7 @@ native_core/dist/
 # Generated training/runtime artifacts (kept local, not versioned)
 datasets/
 model_data/
+experiments/
 runs/
 test_results/
 eval_pgns/

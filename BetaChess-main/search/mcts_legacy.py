@@ -56,6 +56,17 @@ def _mcts_params(cfg=None):
         batch_size = m.inference_batch_size
         tt_capacity = m.tt_capacity or 100_000
         threads_per_worker = g.threads_per_worker or 2
+    # Position-sampling cap: env override wins so the branch driver can run
+    # 0-vs-40 per arm without mutating the shared settings.json. 0 = disabled /
+    # retain every training row; values below zero fail configuration validation.
+    max_positions_per_game = int(
+        os.environ.get("BETACHESS_MAX_POSITIONS_PER_GAME") or m.max_positions_per_game or 0
+    )
+    if max_positions_per_game < 0:
+        raise ValueError(
+            "max_positions_per_game must be >= 0 "
+            "(0 = disabled / retain every training row; k>0 is experimental branch-only)"
+        )
     return {
         "c_puct": m.c_puct,
         "fpu_reduction": m.fpu_reduction,
@@ -76,6 +87,8 @@ def _mcts_params(cfg=None):
         "num_games": m.num_games,
         "num_reads": m.num_reads,
         "game_move_limit": m.game_move_limit,
+        # Position-sampling A/B (resolved + validated above; 0 = all plies).
+        "max_positions_per_game": max_positions_per_game,
         "sp_value_initial": m.selfplay_value_weight_initial,
         "sp_value_ramp": m.selfplay_value_weight_ramp_per_iter,
         "sp_value_max": m.selfplay_value_weight_max,

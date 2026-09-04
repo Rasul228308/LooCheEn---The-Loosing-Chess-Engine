@@ -71,6 +71,33 @@ def _sha256_file(path, _bufsize=1 << 20):
     return h.hexdigest()
 
 
+def sha256_file(path, _bufsize=1 << 20):
+    """Public content hash (sha256) of a checkpoint file — provenance/identity."""
+    return _sha256_file(path, _bufsize)
+
+
+def verify_checkpoint_sha256(path, expected_hex, tag="checkpoint", _bufsize=1 << 20):
+    """Fail-closed baseline/candidate identity check.
+
+    Returns True when the file's sha256 equals ``expected_hex``; otherwise
+    prints the mismatch and returns False. Callers MUST treat a False as a
+    hard precondition failure — never evaluate or train against an unverified
+    checkpoint (the iter38 overwrite incident is the reason identity is by
+    hash, not filename).
+    """
+    if not os.path.exists(path):
+        print(f"[identity] {tag} file missing: {path} — refusing")
+        return False
+    actual = _sha256_file(path, _bufsize)
+    if actual != expected_hex.lower():
+        print(
+            f"[identity] HASH MISMATCH for {tag}: file={actual[:16]}… "
+            f"expected={expected_hex[:16]}… ({path}) — refusing"
+        )
+        return False
+    return True
+
+
 def _load_anchor_manifest():
     if os.path.exists(ANCHORS_MANIFEST):
         import json
@@ -98,8 +125,6 @@ def save_anchor_checkpoint(net, name, role="anchor"):
     with different weights creates a NEW file — existing anchor files are
     never modified or overwritten. Returns the manifest entry.
     """
-    import glob as _glob
-
     os.makedirs(ANCHORS_DIR, exist_ok=True)
     tmp = os.path.join(ANCHORS_DIR, f".tmp_{name}.pth.tar")
     try:
@@ -129,11 +154,10 @@ def save_anchor_checkpoint(net, name, role="anchor"):
         print(f"[anchor] saved {name} -> {final} (sha256 {digest[:12]})")
         return entry
     finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+        import contextlib
+
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
 
 
 def load_anchor_checkpoint(net, name, verify=True):
@@ -159,6 +183,67 @@ def anchor_protected_paths():
     import glob
 
     return glob.glob(os.path.join(ANCHORS_DIR, "*.pth.tar"))
+
+
+def anchor_existing_checkpoint(source_path, name, role="anchor", verify=True):
+    """Content-address an ALREADY-SAVED checkpoint file by copying it.
+
+    Unlike ``save_anchor_checkpoint`` (which serializes a live net), this takes
+    an existing ``.pth.tar`` on disk and stores a COPY (never a hard link, so an
+    accidental in-place overwrite of the source cannot corrupt the anchor) at
+    ``model_data/anchors/{name}_{sha12}.pth.tar``. The copy's sha256 is verified
+    against the source before the manifest entry is written. Re-anchoring the
+    same name with identical content is idempotent; different content gets a
+    longer disambiguating hash prefix and never overwrites an existing file.
+    Returns the manifest entry dict.
+    """
+    import shutil
+
+    if not os.path.exists(source_path):
+        raise FileNotFoundError(f"cannot anchor missing checkpoint: {source_path}")
+    source_digest = _sha256_file(source_path)
+    os.makedirs(ANCHORS_DIR, exist_ok=True)
+    anchor_path = None
+    for prefix_len in (12, 16, 32, 64):
+        candidate = os.path.join(ANCHORS_DIR, f"{name}_{source_digest[:prefix_len]}.pth.tar")
+        if not os.path.exists(candidate):
+            anchor_path = candidate
+            break
+        if _sha256_file(candidate) == source_digest:
+            anchor_path = candidate
+            break
+    if anchor_path is None:
+        raise RuntimeError(f"could not find a free content-addressed name for anchor {name}")
+    if not os.path.exists(anchor_path):
+        import contextlib
+
+        tmp = os.path.join(ANCHORS_DIR, f".tmp_{name}.pth.tar")
+        try:
+            shutil.copyfile(source_path, tmp)
+            if verify and _sha256_file(tmp) != source_digest:
+                raise RuntimeError(f"copy of {source_path} failed sha256 verification")
+            os.replace(tmp, anchor_path)
+        finally:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+    manifest = _load_anchor_manifest()
+    entry = {
+        "path": anchor_path.replace("\\", "/"),
+        "sha256": source_digest,
+        "role": role,
+        "immutable": True,
+        "size_bytes": os.path.getsize(source_path),
+        "saved_at_iteration_name": name,
+    }
+    manifest["anchors"][name] = entry
+    _write_anchor_manifest(manifest)
+    print(f"[anchor] copied {source_path} -> {entry['path']} (sha256 {source_digest[:12]})")
+    return entry
+
+
+def get_anchor(name):
+    """Look up an anchored checkpoint manifest entry by name (None if absent)."""
+    return _load_anchor_manifest().get("anchors", {}).get(name)
 
 
 def load_model_checkpoint(net, path, strict=True):

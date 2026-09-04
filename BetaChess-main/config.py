@@ -65,6 +65,13 @@ class MCTSSettings:
     self_play_temperature: float = 1.0
     temperature_moves: int = 12
     virtual_loss: float = 1.0
+    # Position-sampling A/B knob (one variable at a time): 0 = keep every ply of
+    # each self-play game (production behavior); k>0 = write at most k plies per
+    # game to the shards using the deterministic evenly_spaced_v1 selector
+    # (search.mcts._evenly_spaced_keep). Override per process via env
+    # BETACHESS_MAX_POSITIONS_PER_GAME so a branch driver can inject the knob
+    # per arm without mutating the shared settings.json.
+    max_positions_per_game: int = 0
     eval_temperature: float = 0.0
 
 
@@ -400,5 +407,11 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
         raise ValueError(
             f"settings.json training.input_channels={_config.training.input_channels} does not match "
             f"encoding.INPUT_CHANNELS={encoding.INPUT_CHANNELS}"
+        )
+    if int(_config.mcts.max_positions_per_game or 0) < 0:
+        raise ValueError(
+            "settings.json mcts.max_positions_per_game must be >= 0 "
+            "(0 = disabled / retain every training row of each game; "
+            "k>0 is an EXPERIMENTAL branch-only candidate, never the production default)"
         )
     return _config

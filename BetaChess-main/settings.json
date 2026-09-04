@@ -40,6 +40,8 @@
     "self_play_temperature": 1.0,
     "temperature_moves": 12,
     "virtual_loss": 1.0,
+    "_comment_positions": "Position-sampling A/B knob: 0 = all plies (production). 40 = evenly_spaced_v1 per-game subsample (min(40, plies)) written to self-play shards. Override per process via env BETACHESS_MAX_POSITIONS_PER_GAME (branch driver injects 0-vs-40 per arm; no settings.json mutation between arms).",
+    "max_positions_per_game": 0,
     "eval_temperature": 0.0
   },
   "training": {
