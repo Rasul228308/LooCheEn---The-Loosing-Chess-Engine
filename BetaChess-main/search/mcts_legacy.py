@@ -89,6 +89,7 @@ def _mcts_params(cfg=None):
         "game_move_limit": m.game_move_limit,
         # Position-sampling A/B (resolved + validated above; 0 = all plies).
         "max_positions_per_game": max_positions_per_game,
+        "position_sampling_mode": str(m.position_sampling_mode or "evenly_spaced_v1"),
         "sp_value_initial": m.selfplay_value_weight_initial,
         "sp_value_ramp": m.selfplay_value_weight_ramp_per_iter,
         "sp_value_max": m.selfplay_value_weight_max,

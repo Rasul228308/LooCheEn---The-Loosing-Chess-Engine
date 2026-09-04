@@ -860,7 +860,7 @@ def _command_prepare(args) -> int:
     anchor = _make_anchor(args)
     _write_state_cache(exp, "ANCHOR_COPIED", {"anchor": anchor["path"]})
     manifest = {
-        "schema_version": 2,
+        "schema_version": 3,
         "run_id": run_id,
         "experiment_id": f"position_sample_40_ab_{run_id}",
         "created_at_utc": _now_utc(),
@@ -888,6 +888,13 @@ def _command_prepare(args) -> int:
         "input_manifest": _freeze_input_manifest(prod_datasets),
         "state": "ANCHOR_HASH_VERIFIED",
     }
+    if args.confirm:
+        import dataclasses
+
+        from evaluation.confirm_contract import load_confirm_contract
+
+        manifest["report_kind"] = "confirmation"
+        manifest["confirm_contract"] = dataclasses.asdict(load_confirm_contract())
     _write_json_atomic(_exp_manifest_path(exp), manifest)
 
     for arm_id in ARM_ORDER:
@@ -942,6 +949,82 @@ def _command_verify(args) -> int:
     return 1
 
 
+def _command_backfill(args) -> int:
+    """Retrospective DESCRIPTIVE book-accounting addendum for an experiment.
+
+    Never rewrites the authoritative final_evaluation_report.json and never
+    interprets the completed result under any pre-registered decision rule —
+    the addendum is tagged ``retrospective_descriptive`` (abfull did NOT use the
+    Phase-3 confirmation contract). Per-pair arena raw data was not persisted
+    before Phase 2, so those fields are recorded as null with an explicit reason.
+    """
+    exp = os.path.abspath(args.exp)
+    manifest = _read_json(_exp_manifest_path(exp))
+    if manifest is None:
+        raise SystemExit(f"experiment manifest not found at {exp}")
+    report = _read_json(os.path.join(exp, "evaluation", "final_evaluation_report.json"))
+    if report is None:
+        raise SystemExit(f"final evaluation report not found for {exp}")
+
+    corpus_path = os.path.join(ROOT, "datasets", "watkins", "book_positions.jsonl")
+    from collections import Counter
+
+    counts = Counter()
+    if os.path.exists(corpus_path):
+        with open(corpus_path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                counts[rec.get("classification", "unknown")] += 1
+    corpus_hash = None
+    manifest_path = os.path.join(ROOT, "datasets", "watkins", "manifest.json")
+    if os.path.exists(manifest_path):
+        for entry in _read_json(manifest_path) or []:
+            if isinstance(entry, dict) and entry.get("corpus") == os.path.basename(corpus_path):
+                corpus_hash = entry.get("corpus_hash")
+                break
+
+    old_book = (report.get("evals") or {}).get("book_paired_bootstrap_sample40_minus_control") or {}
+    addendum = {
+        "report_kind": "retrospective_descriptive",
+        "experiment_id": manifest.get("experiment_id"),
+        "run_id": manifest.get("run_id"),
+        "generated_at_utc": _now_utc(),
+        "abfull_did_not_use_confirm_contract": True,
+        "preregistered_confirmation_required": True,
+        "book_accounting": {
+            "book_corpus_hash": corpus_hash,
+            "full_corpus_positions": sum(counts.values()) or None,
+            "eligible_labeled_positions": sum(counts[c] for c in ("won", "lost", "draw")) or None,
+            "excluded_unproven_positions": (counts.get("unproven", 0) + counts.get("contradictory", 0)) or None,
+            "class_counts": dict(counts) or None,
+            "candidate_scored_positions": old_book.get("n"),
+            "control_scored_positions": old_book.get("n"),
+            "paired_fen_set_hash": None,
+            "mean_delta_candidate_minus_control": old_book.get("mean_delta_candidate_minus_control"),
+            "bootstrap_95_ci": old_book.get("bootstrap_95_ci"),
+            "candidate_value_accuracy": old_book.get("candidate_value_accuracy"),
+            "control_value_accuracy": old_book.get("control_value_accuracy"),
+            "candidate_win_top5": old_book.get("candidate_win_top5"),
+            "control_win_top5": old_book.get("control_win_top5"),
+        },
+        "notes": [
+            "retrospective and DESCRIPTIVE only; abfull did NOT use the pre-registered confirmation rule",
+            "per-pair arena raw data (game_results/pair_outcomes) was not persisted before Phase 2 — "
+            "pair accounting fields are unavailable for abfull and are null with this reason",
+        ],
+    }
+    out = os.path.join(exp, "evaluation", "retrospective_accounting.json")
+    _write_json_atomic(out, addendum)
+    _log(f"backfill (retrospective_descriptive) -> {out}")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -958,6 +1041,13 @@ def main(argv=None) -> int:
     p_prep.add_argument("--depths", type=int, default=DEFAULT_DEPTHS)
     p_prep.add_argument("--games", type=int, default=DEFAULT_GAMES)
     p_prep.add_argument("--max-positions", type=int, default=DEFAULT_MAX_POSITIONS)
+    p_prep.add_argument(
+        "--confirm",
+        action="store_true",
+        help="tag this experiment as the pre-registered Phase-3 CONFIRMATION replicate "
+        "(freezes the settings.json confirm_* contract into the manifest; the final "
+        "direct sample40-vs-control decision then uses the non-inferiority rule)",
+    )
 
     p_run = sub.add_parser("run")
     p_run.add_argument("--exp", required=True)
@@ -979,6 +1069,12 @@ def main(argv=None) -> int:
 
     p_verify = sub.add_parser("verify")
     p_verify.add_argument("--exp", required=True)
+
+    p_backfill = sub.add_parser(
+        "backfill",
+        help="write a retrospective_descriptive book-accounting addendum for a completed experiment",
+    )
+    p_backfill.add_argument("--exp", required=True)
 
     args = ap.parse_args(argv)
     if args.cmd == "prepare":
@@ -1003,6 +1099,8 @@ def main(argv=None) -> int:
         return _command_status(args)
     if args.cmd == "verify":
         return _command_verify(args)
+    if args.cmd == "backfill":
+        return _command_backfill(args)
     return 2
 
 

@@ -12,7 +12,7 @@ from search.mcts import _evenly_spaced_keep, _keep_within_game
 # ---------------------------------------------------------------------------
 
 
-class TestEvenlySpacedKeep:
+class TestEvenlySpacedKeepTests:
     def test_keeps_all_when_cap_at_or_below_row_count(self):
         assert _evenly_spaced_keep(5, 0) == [0, 1, 2, 3, 4]
         assert _evenly_spaced_keep(5, 5) == [0, 1, 2, 3, 4]

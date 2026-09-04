@@ -68,6 +68,24 @@ def _evenly_spaced_keep(n: int, k: int) -> list[int]:
     return [int(round(i * step)) for i in range(k)]
 
 
+def check_sampling_config(max_positions_per_game, position_sampling_mode) -> int:
+    """Validate the resolved position-sampling cap+mode (shared by both backends).
+
+    Negative caps fail closed; a cap > 0 requires the implemented mode
+    (POSITION_SAMPLING_MODE), because an unknown mode must never silently change
+    which rows reach training. Returns the non-negative integer cap.
+    """
+    cap = int(max_positions_per_game or 0)
+    if cap < 0:
+        raise ValueError(f"max_positions_per_game must be >= 0, got {cap}")
+    if cap > 0 and position_sampling_mode != POSITION_SAMPLING_MODE:
+        raise ValueError(
+            f"cap {cap} requires mode {POSITION_SAMPLING_MODE!r}, got {position_sampling_mode!r} "
+            f"— unknown mode must fail closed"
+        )
+    return cap
+
+
 def _keep_within_game(dataset: list, max_positions: int) -> list:
     """Subsample a finished game's per-ply rows to the per-game cap.
 
@@ -313,7 +331,9 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         # Position-sampling A/B: drop correlated in-game rows AFTER the game
         # ends (see _keep_within_game) so z/moves_left stay exact; kept rows are
         # counted for the perf ledger so the candidate arm's ~40/game is auditable.
-        max_ppg = int(params.get("max_positions_per_game") or 0)
+        max_ppg = check_sampling_config(
+            params.get("max_positions_per_game"), params.get("position_sampling_mode")
+        )
         if max_ppg > 0:
             dataset = _keep_within_game(dataset, max_ppg)
         kept_positions_total += len(dataset)

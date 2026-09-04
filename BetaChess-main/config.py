@@ -20,6 +20,10 @@ from typing import Any
 
 SETTINGS_PATH = Path(__file__).parent / "settings.json"
 
+# Implemented position-sampling selectors. Must stay in sync with
+# search.mcts.POSITION_SAMPLING_MODE (drift-guarded by tests/test_phase2_audit.py).
+ALLOWED_POSITION_SAMPLING_MODES = ("evenly_spaced_v1",)
+
 
 # ---------------------------------------------------------------------------
 # Dataclass definitions — one per settings.json top-level key
@@ -72,6 +76,11 @@ class MCTSSettings:
     # BETACHESS_MAX_POSITIONS_PER_GAME so a branch driver can inject the knob
     # per arm without mutating the shared settings.json.
     max_positions_per_game: int = 0
+    # Sampling-mode identity for audit records. The ONLY implemented selector is
+    # "evenly_spaced_v1" (search.mcts.POSITION_SAMPLING_MODE). A cap > 0 with any
+    # other mode fails configuration validation. With cap 0 the mode is recorded
+    # but operationally inactive (every row is retained regardless of the value).
+    position_sampling_mode: str = "evenly_spaced_v1"
     eval_temperature: float = 0.0
 
 
@@ -182,6 +191,14 @@ class EvaluationSettings:
     eval_temperature_first_n_plies: int = 8
     paired_openings_fen: str = "evaluation/openings/mini_suite.fen"
     paired_opening_tau: float = 0.0
+    # Pre-registered Phase-3 CONFIRMATION contract (position-sampling A/B).
+    # Frozen BEFORE the confirmation replicate runs — do not tune after seeing
+    # its trajectory. One-sided non-inferiority on the final direct match:
+    # H0: candidate Elo advantage <= -margin  vs  H1: advantage > -margin.
+    confirm_margin_elo: float = 10.0
+    confirm_alpha: float = 0.05
+    confirm_beta: float = 0.10
+    confirm_max_games: int = 4000
     search_quality_bench: bool = True
     search_quality_suite: str = "search_quality_suite.json"
 
@@ -414,4 +431,17 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
             "(0 = disabled / retain every training row of each game; "
             "k>0 is an EXPERIMENTAL branch-only candidate, never the production default)"
         )
+    _mode = _config.mcts.position_sampling_mode
+    if _mode not in ALLOWED_POSITION_SAMPLING_MODES:
+        raise ValueError(
+            f"settings.json mcts.position_sampling_mode={_mode!r} is not implemented; "
+            f"supported modes: {list(ALLOWED_POSITION_SAMPLING_MODES)}"
+        )
+    _ev = _config.evaluation
+    if not (_ev.confirm_margin_elo > 0):
+        raise ValueError("evaluation.confirm_margin_elo must be > 0 (frozen Phase-3 contract)")
+    if not (0 < _ev.confirm_alpha < 1 and 0 < _ev.confirm_beta < 1):
+        raise ValueError("evaluation.confirm_alpha/beta must be in (0, 1) (frozen Phase-3 contract)")
+    if int(_ev.confirm_max_games or 0) <= 0:
+        raise ValueError("evaluation.confirm_max_games must be > 0 (frozen Phase-3 contract)")
     return _config
