@@ -1,0 +1,48 @@
+# tools/ — script index
+
+Flat by design (minimal-repo; no package splits). Scripts are grouped by clear
+traits below; each file stays flat but the table tells you where to look. Bulk
+generated outputs never live in `tools/` — they go to `diagnostics/` or `logs/`.
+
+| Group | File | Purpose |
+|---|---|---|
+| Runtime infra | `checkpoint_util.py` | checkpoint paths + crash/resume state |
+| Runtime infra | `startup.py` | startup banner + legacy-model info |
+| Runtime infra | `calibrate.py` | hardware/throughput calibration |
+| Runtime infra | `perf_iteration.py` | per-iteration stage/perf ledger helpers |
+| Runtime infra | `perf_monitor.py` | parallel GPU/CPU/RAM sampler |
+| Runtime infra | `pause_monitor.py` | iteration pause advisories |
+| Lineage/integrity | `trace_lineage.py` | checkpoint-hash chain continuity check |
+| Lineage/integrity | `make_anchor.py` | content-addressed immutable checkpoint anchor |
+| Lineage/integrity | `validate_shadow_sprt.py` | shadow-SPRT row-spacing validation |
+| Experiment harness | `run_positions_ab.py` | position-sampling A/B driver (prepare/run/eval/report/status/verify/backfill) |
+| Experiment harness | `run_positions_ab_eval.py` | final paired-FEN + book bootstrap evaluations |
+| Experiment harness | `ab_arm_report.py` | per-arm integrity/diversity report |
+| Experiment harness | `confirm_preflight.py` | Phase-2.5 calibration/OC preflight (blocked result) |
+| Experiment harness | `phase26_preflight.py` | Phase-2.6 fixed-budget OC preflight (blocked result) |
+| Experiment harness | `phase27_discrimination.py` | Phase-2.7 evaluator-discrimination study |
+| Experiment harness | `run_reads_ramp.py` | reads-ramp / temperature-sweep block driver |
+| Experiment harness | `temp_sweep_report.py` | temperature-sweep arm summaries |
+| Experiment harness | `ablate_mixtures.py` | offline source-mixture ablations |
+| Analysis/eval | `audit.py` | holdout + anchor/SPRT audit orchestrator |
+| Analysis/eval | `audit_evaluator.py` | evaluator integrity audit |
+| Analysis/eval | `benchmark_search_quality.py` | frozen search-quality suite scoring/compare |
+| Analysis/eval | `validate_book.py` | Watkins corpus build + candidate scoring |
+| Analysis/eval | `watkins_book.py` | Watkins proof-artifact decoder |
+| Analysis/eval | `screen_eval_suite.py` | screen FENs into a strength-discriminating suite |
+| Analysis/eval | `quality_gate_report.py` | per-iteration self-play quality-gate report |
+| Analysis/eval | `data_window_report.py` | per-window data diversity report |
+| Analysis/eval | `make_holdout.py` | frozen holdout builder |
+| Analysis/eval | `plot_metrics.py` | poc_metrics line charts |
+| Analysis/eval | `reliability.py` | value-head reliability/Brier |
+| Analysis/eval | `error_slices.py` | value error by source/phase/side |
+| Analysis/eval | `weight_symmetry.py` | duplicate-filter / lockstep-gradient detector |
+| Analysis/eval | `loss_parity.py` | sparse-vs-dense loss parity fixture |
+| Analysis/eval | `tiny_overfit.py` | tiny-overfit sanity check |
+| Play/vis shims | `play.py` | play against / self-play a model |
+| Play/vis shims | `activation_analysis.py` | activation statistics figures |
+| Superseded (archive candidates) | `bench_data.py` | legacy loader micro-bench (superseded by columnar path) |
+
+Conventions: run as `python -m tools.<name>` from the repo root so imports
+resolve; tools never hardcode absolute paths. See `tools/repo_cleanup_plan.md`
+for the disposition of superseded/transitional scripts.
