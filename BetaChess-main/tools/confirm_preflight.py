@@ -49,7 +49,7 @@ from evaluation.pair_confirm import (  # noqa: E402
     upper_one_sided_95,
 )
 
-SHADOW_FILE = os.path.join(ROOT, "shadow_sprt_validation.jsonl")
+SHADOW_FILE = os.path.join(ROOT, "datasets", "shadow_sprt_validation.jsonl")
 PROTOCOLS_DIR = os.path.join(ROOT, "protocols")
 COLOR_REVIEW_THRESHOLD = 0.05
 GOF_REPS = int(os.environ.get("CONFIRM_GOF_REPS", "10000"))
