@@ -54,6 +54,10 @@ from beta_chess.model import ChessNet
 INPUT_CHANNELS = encoding.INPUT_CHANNELS
 MOVE_REPRESENTATION_SIZE = encoding.MOVE_REPRESENTATION_SIZE
 
+# P3B observational gradient audit (default OFF; see beta_chess/gradient_audit.py).
+_GRADIENT_AUDIT_ENABLED = os.environ.get("BETACHESS_GRADIENT_AUDIT") == "1"
+_GRADIENT_AUDIT_OUT = os.environ.get("BETACHESS_GRADIENT_AUDIT_OUT") or "gradient_audit.jsonl"
+
 
 def get_best_available_device(device_setting="auto"):
     if device_setting not in ("auto", ""):
@@ -525,11 +529,50 @@ def train(net, dataset, iteration=0, cfg=None):
 
                 scaler.scale(loss).backward()
                 if (i + 1) % accum_steps == 0:
+                    # P3B observational gradient audit (default OFF). When
+                    # BETACHESS_GRADIENT_AUDIT=1 this records one durable JSONL
+                    # row per optimizer attempt WITHOUT changing optimizer,
+                    # clipping, GradScaler, or settings behavior. Evidence:
+                    # 38/60 continuation iterations logged non-finite
+                    # grad_norm_mean/max while losses and params stayed finite;
+                    # this audit exists to explain that mechanism.
+                    _ga_on = _GRADIENT_AUDIT_ENABLED
+                    _ga_out = _GRADIENT_AUDIT_OUT
+                    _ga_snapshot = None
+                    _ga_scale_before = None
+                    if _ga_on:
+                        from beta_chess import gradient_audit as _ga
+
+                        _ga_scale_before = float(scaler.get_scale())
+                        _ga_snapshot = _ga.params_snapshot(net.named_parameters())
                     scaler.unscale_(optimizer)
                     grad_total = torch.nn.utils.clip_grad_norm_(net.parameters(), t.grad_clip_norm)
                     _grad_norms.append(float(grad_total))
                     scaler.step(optimizer)
                     scaler.update()
+                    if _ga_on:
+                        from beta_chess import gradient_audit as _ga
+
+                        _ga.append_record(
+                            _ga_out,
+                            _ga.build_step_record(
+                                iteration=iteration,
+                                epoch=epoch,
+                                batch_index=i,
+                                optimizer_steps=_optimizer_steps,
+                                amp_enabled=scaler.is_enabled(),
+                                scale_before=_ga_scale_before,
+                                scale_after=float(scaler.get_scale()),
+                                unscale_called=True,
+                                preclip_total_norm=grad_total,
+                                postclip_total_norm=_ga.postclip_global_norm(net.parameters()),
+                                grad_scan=_ga.scan_named_grads(net.named_parameters()),
+                                snapshot=_ga_snapshot,
+                                parameters=net.named_parameters(),
+                                loss_finite=bool(torch.isfinite(loss).all().item()),
+                                out_path=_ga_out,
+                            ),
+                        )
                     optimizer.zero_grad(set_to_none=True)
                     _optimizer_steps += 1
                 _batches_consumed += 1
