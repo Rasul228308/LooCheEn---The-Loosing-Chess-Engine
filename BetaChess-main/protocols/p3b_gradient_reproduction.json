@@ -1,0 +1,49 @@
+{
+  "schema": "p3b_gradient_reproduction_v1",
+  "status": "COMPLETE_CLASSIFIED",
+  "scope": {
+    "depths": 3,
+    "training_inputs": [241, 242, 243],
+    "outputs": [242, 243, 244],
+    "same_effective_recipe": true,
+    "audit_enabled": true,
+    "optimizer_policy_changed": false,
+    "production_writes": false,
+    "throwaway_root": "experiments/sample40_continuation_p3b_grad_repro"
+  },
+  "seed_sha256": "d7bdf8caedfa312d8381a563de6034d652c1c13109bd2343dce6d81ff655dbb8",
+  "audit": {
+    "schema": "gradient_audit_v1",
+    "attempts_total": 1026,
+    "attempts_with_nonfinite_grad_tensors": 2,
+    "optimizer_steps_applied": 1024,
+    "optimizer_steps_not_applied": 2,
+    "preclip_norm_finite": 1024,
+    "postclip_norm_finite": 1024,
+    "post_step_params_finite": 1026,
+    "events": [
+      {"iteration": 243, "epoch": 0, "batch_index": 67, "optimizer_steps": 33,
+       "scale_before": 65536.0, "scale_after": 32768.0, "preclip_total_norm": "inf",
+       "nonfinite_grad_tensors": 1, "step_applied_inferred": false,
+       "post_step_params_finite": true, "loss_finite": true},
+      {"iteration": 243, "epoch": 1, "batch_index": 11, "optimizer_steps": 62,
+       "scale_before": 32768.0, "scale_after": 16384.0, "preclip_total_norm": "nan",
+       "nonfinite_grad_tensors": 106, "step_applied_inferred": false,
+       "post_step_params_finite": true, "loss_finite": true}
+    ]
+  },
+  "classification": "expected_gradscaler_overflow_skip_contained",
+  "classification_detail": "Non-finite gradients occurred on 2 of 1026 optimizer attempts; GradScaler halved the loss scale and skipped both steps; parameters stayed finite. The long-run non-finite grad_norm_mean/max records are the pre-clip norms of such skipped overflow steps (logging/interpretation artifact over a contained overflow event), not weight-level instability.",
+  "optimizer_reaching_nonfinite_gradient": false,
+  "recommended_actions": [
+    "Do not add a naive driver hard-stop on recorded grad_norm_* (would halt on expected skips).",
+    "If a gate is added, key on step_applied_inferred == true (non-finite gradient reaching the optimizer), which did not occur.",
+    "No clipping/manual-skip/GradScaler/production change warranted by this evidence."
+  ],
+  "residual_uncertainty": "3-iteration mechanism-level reproduction, not a full re-run; matches all recorded evidence.",
+  "artifacts": {
+    "audit_jsonl": "experiments/sample40_continuation_p3b_grad_repro/gradient_audit.jsonl",
+    "audit_summary": "diagnostics/runs/p3b_grad_repro_diag/tables/gradient_audit_summary.json",
+    "diagnostics_run": "diagnostics/runs/p3b_grad_repro_diag/"
+  }
+}

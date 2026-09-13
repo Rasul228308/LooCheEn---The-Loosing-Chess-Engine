@@ -76,14 +76,20 @@ The final c60 block mean (0.83248 vs 0.8245 seed telemetry) was a 10-iteration
 mean over 1,500-position telemetry rows and is **not** equivalent to the
 full-corpus seed-vs-final comparison above.
 
-## Unresolved issue (blocker for further long runs)
+## Gradient-norm issue (RESOLVED)
 
-38 of 60 continuation iterations recorded non-finite `grad_norm_mean`/`grad_norm_max`
-in `training_lifecycle.jsonl` while losses and parameters stayed finite. This is
-**UNRESOLVED**; the P3B audit is instrumentation-only and default-off, and the
-short isolated reproduction has not run. It must be classified
-(logging artifact / expected GradScaler skip / contained non-finite gradient /
-optimizer-reaching / unresolved) before another long unattended continuation.
+The 38/60 non-finite `grad_norm_mean`/`grad_norm_max` records in the continuation
+were investigated with the isolated P3B reproduction (3 depths, same recipe,
+`BETACHESS_GRADIENT_AUDIT=1`, throwaway root). Result: 2 of 1,026 optimizer
+attempts had non-finite gradients; GradScaler halved the loss scale and **skipped**
+both steps; post-step parameters stayed finite. Classification:
+**expected AMP/GradScaler overflow skip, contained** — the recorded non-finite
+norms are the pre-clip norm of skipped overflow steps (logging/interpretation
+artifact over a contained event), **not** weight-level instability. No clipping,
+manual-skip, GradScaler, or production change is warranted. A driver hard-stop on
+recorded `grad_norm_*` must NOT be added naively (it would halt on expected skips);
+any future gate must key on a non-finite gradient that actually reached the
+optimizer. Details: `protocols/p3b_gradient_reproduction.md`.
 
 ## Required conclusion statements
 
@@ -94,8 +100,9 @@ optimizer-reaching / unresolved) before another long unattended continuation.
 - No resolved long-horizon causal improvement over all-position training (the
   control was not trained alongside sample40 for 60 iterations).
 - Iter301: **preserve, do not promote**. Sample40 production adoption: **not yet**.
-- Next training action: short isolated P3B gradient-audit reproduction (separate
-  approval). Matched sample40-vs-all-position control only after that.
+- Next training action: matched sample40-vs-all-position control is now eligible
+  (P3B resolved); it remains gated behind explicit approval and the observed
+  sampling ledger + gradient audit should be enabled for it.
 
 ## Evidence locations
 

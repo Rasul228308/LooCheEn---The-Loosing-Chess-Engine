@@ -1498,9 +1498,9 @@ FAMILY_WRITERS = {
 # ---------------------------------------------------------------------------
 
 
-def build_monitor60_inputs():
-    """Rows from build_table (c1..c60), gate summaries, book_full, availability."""
-    exp = EXPERIMENT_DEFAULT
+def build_monitor60_inputs(exp_path=None):
+    """Rows from build_table (c1..cN), gate summaries, book_full, availability."""
+    exp = exp_path or EXPERIMENT_DEFAULT
     arm = os.path.join(exp, "sample40_evenly_spaced")
     rows_all, _manifest, gate_iters, book_full = build_table(
         exp, arm, "current_net_b8c128"
@@ -1535,33 +1535,43 @@ def build_monitor60_inputs():
                         "holdout_value_sign_acc": v.get("value_sign_acc_holdout"),
                     }
                 )
+    _n_rows = len(rows)
+    _first = min(rows) if rows else None
+    _holdout_rows = [
+        i for i, r in rows.items() if r.get("holdout_value_brier") is not None
+    ]
+    _full_first = min(book_full) if book_full else None
     availability = {
         "book_telemetry": {
-            "status": "AVAILABLE",
-            "n": 60,
+            "status": "AVAILABLE" if rows else "UNAVAILABLE",
+            "n": _n_rows,
             "sample_size": "1500 positions",
-            "earliest_iteration": 241,
-            "reason": "per-iteration book rows c1..c60",
+            "earliest_iteration": _first,
+            "reason": "per-iteration book rows",
         },
         "book_full_corpus": {
-            "status": "AVAILABLE",
+            "status": "AVAILABLE" if book_full else "UNAVAILABLE",
             "n": len(book_full),
             "sample_size": "3363",
-            "earliest_iteration": 250,
-            "reason": "block full-corpus rows at c10..c60",
+            "earliest_iteration": _full_first,
+            "reason": "block full-corpus rows",
         },
-        "search_suite": {"status": "AVAILABLE", "n": 60, "earliest_iteration": 241},
+        "search_suite": {
+            "status": "AVAILABLE",
+            "n": _n_rows,
+            "earliest_iteration": _first,
+        },
         "training_lifecycle": {
             "status": "AVAILABLE",
-            "n": 60,
-            "earliest_iteration": 241,
+            "n": _n_rows,
+            "earliest_iteration": _first,
         },
-        "perf": {"status": "AVAILABLE", "n": 60, "earliest_iteration": 241},
+        "perf": {"status": "AVAILABLE", "n": _n_rows, "earliest_iteration": _first},
         "holdout": {
-            "status": "AVAILABLE",
-            "n": 6,
-            "earliest_iteration": 250,
-            "reason": "block-end c10..c60 rows",
+            "status": "AVAILABLE" if _holdout_rows else "UNAVAILABLE",
+            "n": len(_holdout_rows),
+            "earliest_iteration": min(_holdout_rows) if _holdout_rows else None,
+            "reason": "block-end rows",
         },
         "per_layer_activation": {
             "status": "UNAVAILABLE",
@@ -1574,8 +1584,8 @@ def build_monitor60_inputs():
         },
         "game_length_termination": {
             "status": "AVAILABLE",
-            "n": 60,
-            "earliest_iteration": 241,
+            "n": _n_rows,
+            "earliest_iteration": _first,
             "reason": "gate tag-only per-game logs",
         },
         "wdl_distribution": {
@@ -1671,7 +1681,7 @@ def main(argv=None) -> int:
     provenance_source = {}
 
     if args.experiment:
-        inputs = build_monitor60_inputs()
+        inputs = build_monitor60_inputs(args.experiment)
         rows = inputs["rows"]
         availability = inputs["availability"]
         extra_full = inputs["book_full"]

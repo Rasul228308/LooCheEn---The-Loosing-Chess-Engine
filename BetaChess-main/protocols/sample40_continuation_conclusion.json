@@ -48,15 +48,19 @@
   "unresolved": {
     "nonfinite_grad_norm_iterations": 38,
     "of_iterations": 60,
-    "status": "UNRESOLVED_PENDING_P3B_REPRODUCTION",
-    "treated_benign": false
+    "status": "RESOLVED_P3B_REPRODUCTION",
+    "classification": "expected_gradscaler_overflow_skip_contained",
+    "detail": "2/1026 optimizer attempts had non-finite gradients; GradScaler skipped both steps; params stayed finite. Recorded non-finite norms are pre-clip norms of skipped overflow steps (logging artifact over a contained event).",
+    "optimizer_reaching_nonfinite_gradient": false,
+    "treated_benign": true,
+    "evidence": "protocols/p3b_gradient_reproduction.md"
   },
   "decisions": {
     "iter301": "preserve_not_promoted",
     "sample40_production_adoption": "not_yet",
     "direct_arena_claim": false,
-    "next_training_action": "short isolated P3B gradient-audit reproduction (separate approval)",
-    "matched_all_position_control": "deferred until P3B root cause and diagnostics readiness"
+    "next_training_action": "matched sample40 vs all-position control (eligible after P3B resolution; requires explicit approval)",
+    "matched_all_position_control": "eligible_pending_approval"
   },
   "artifact_locations": {
     "experiment": "experiments/sample40_continuation_monitor60/",
