@@ -1,0 +1,67 @@
+{
+  "schema": "sample40_continuation_conclusion_v1",
+  "status": "mixed_inconclusive_learning__pass_engineering",
+  "iterations": {
+    "training_input": [241, 300],
+    "output_checkpoints": [242, 301],
+    "continuation_depths": [1, 60],
+    "final_output_checkpoint": 301
+  },
+  "provenance": {
+    "seed_sha256": "d7bdf8caedfa312d8381a563de6034d652c1c13109bd2343dce6d81ff655dbb8",
+    "final_sha256": "534964c7fcd5f31a25f2c433da92a84ca0c42c36e335f78e8b590ac784aa307a",
+    "final_sha1": "ccc248738aa879a21c627f67ea574a0919c09949",
+    "settings_sha256": "ec10c8acc55b921dcf338b82ddcc955eb171615271279de547e3e2672442afbf",
+    "suite_hash": "09b12c149326ce7c",
+    "suite_reference_hash": "d1bd3e4e1c338878461a18338486e5b0eec83b82",
+    "book_corpus_sha256": "b83d1366560fe71c45ba4fc027520b6dcbbf2070648905b3e3532c5b3909f7c2",
+    "full_corpus_positions": 3363,
+    "eligible_labeled_positions": 3026,
+    "unproven_positions": 337
+  },
+  "engineering_verdict": "PASS",
+  "engineering_checks": {
+    "verified_depths": 60,
+    "production_mutation": false,
+    "auto_promotion": false,
+    "safety_gate_fired": false,
+    "cpu_scoring_exact_reproducible": true,
+    "gpu_scoring_stable_within_tolerance": true,
+    "cross_device_non_near_tie_top1_disagreements": 0
+  },
+  "learning_verdict": "mixed_inconclusive",
+  "full_corpus_descriptive": {
+    "seed_iter241": {"value_accuracy": 0.8192, "win_move_top1": 0.3447, "win_move_top5": 0.6921},
+    "archived_control_iter241": {"value_accuracy": 0.7958, "win_move_top1": 0.3405, "win_move_top5": 0.6727},
+    "final_iter301": {"value_accuracy": 0.8126, "win_move_top1": 0.3426, "win_move_top5": 0.6949}
+  },
+  "paired_bootstrap_eligible_3026": {
+    "final_minus_seed": {"point": -0.0066, "ci95": [-0.0274, 0.0142], "reading": "inconclusive_slightly_unfavorable"},
+    "final_minus_archived_control": {"point": 0.0169, "ci95": [-0.0033, 0.0367], "reading": "inconclusive_static_contextual_control"}
+  },
+  "class_tradeoff": {
+    "won": {"seed": 0.8248, "final": 0.7153, "change": -0.1095, "resolved": true},
+    "lost": {"seed": 0.8124, "final": 0.9328, "change": 0.1204, "resolved": true},
+    "tradeoff_status": "confidence_interval_resolved",
+    "note": "aggregate near-neutral result is a cancellation; do not present aggregate alone"
+  },
+  "unresolved": {
+    "nonfinite_grad_norm_iterations": 38,
+    "of_iterations": 60,
+    "status": "UNRESOLVED_PENDING_P3B_REPRODUCTION",
+    "treated_benign": false
+  },
+  "decisions": {
+    "iter301": "preserve_not_promoted",
+    "sample40_production_adoption": "not_yet",
+    "direct_arena_claim": false,
+    "next_training_action": "short isolated P3B gradient-audit reproduction (separate approval)",
+    "matched_all_position_control": "deferred until P3B root cause and diagnostics readiness"
+  },
+  "artifact_locations": {
+    "experiment": "experiments/sample40_continuation_monitor60/",
+    "p3a": "experiments/sample40_continuation_monitor60/analysis_review/01_book_comparison/",
+    "diagnostics": "diagnostics/runs/sample40_continuation_monitor60/",
+    "corrected_c60": "experiments/sample40_continuation_monitor60/reports/c60/decision_report_corrected.md"
+  }
+}
