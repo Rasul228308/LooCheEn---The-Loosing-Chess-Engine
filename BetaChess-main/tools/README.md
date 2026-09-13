@@ -24,6 +24,13 @@ generated outputs never live in `tools/` — they go to `diagnostics/` or `logs/
 | Experiment harness | `run_reads_ramp.py` | reads-ramp / temperature-sweep block driver |
 | Experiment harness | `temp_sweep_report.py` | temperature-sweep arm summaries |
 | Experiment harness | `ablate_mixtures.py` | offline source-mixture ablations |
+| Experiment harness | `compute_continuation_thresholds.py` | pre-freeze deterioration thresholds from historical block variation |
+| Experiment harness | `run_sample40_continuation.py` | monitored 60-iter sample40 continuation driver (prepare/run/status/verify/report/clean-smoke) |
+| Experiment harness | `build_continuation_report.py` | snapshots arm dashboards into a per-iteration evidence bundle + charts |
+| Experiment harness | `write_continuation_reports.py` | analytical md/json reports (thresholds/holdout/sampling/training) + bundle zip |
+| Experiment harness | `book_posthoc_compare.py` | read-only full-corpus book comparison + CPU/GPU repeatability gates + paired bootstrap (P3A) |
+| Experiment harness | `verify_p3a_regeneration.py` | compare original vs regenerated P3A canonical trees (P3A_REGENERATION_MATCH + mismatch class) |
+| Diagnostics | `generate_diagnostics.py` | default-all navigable diagnostics generator (tables/PNGs/manifests/availability/INDEX) |
 | Analysis/eval | `audit.py` | holdout + anchor/SPRT audit orchestrator |
 | Analysis/eval | `audit_evaluator.py` | evaluator integrity audit |
 | Analysis/eval | `benchmark_search_quality.py` | frozen search-quality suite scoring/compare |
