@@ -188,6 +188,7 @@ def build_fixed_context() -> dict:
         "class_counts": dict(counts),
         "settings_sha256": _sha256(os.path.join(ROOT, "settings.json")),
         "evaluator_git_sha": _git_sha(),
+        "evaluator_script_sha256": _sha256(os.path.abspath(__file__)),
         "ordered_fen_rule": "corpus file order (no shuffle, no cap)",
         "metric_definitions": {
             "value_accuracy": "fraction of won/lost labeled positions where sign(value) matches class",

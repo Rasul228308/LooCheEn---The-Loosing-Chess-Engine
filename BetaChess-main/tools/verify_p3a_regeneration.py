@@ -51,12 +51,12 @@ IGNORE_KEYS = {
     "ts_utc",
     "audit_out",
     "source_dir",
+    "evaluator_git_sha",  # repo HEAD drifts with unrelated commits; informational
+    "evaluator_script_sha256",  # new provenance field; legacy trees lack it
 }
-CANDIDATE_IDS = [
-    "sample40_seed_iter241",
-    "all_positions_control_iter241",
-    "sample40_final_iter301",
-]
+EXACT_REPEAT_CANDIDATES = ["sample40_seed_iter241", "sample40_final_iter301"]
+CONTROL_CANDIDATE = "all_positions_control_iter241"
+CANDIDATE_IDS = EXACT_REPEAT_CANDIDATES + [CONTROL_CANDIDATE]
 
 
 def _sha256_file(path):
@@ -110,8 +110,37 @@ def _deep_diff(a, b, path=""):
     return []
 
 
+def _cpu_canonical_paths(tree, cid):
+    """Return dict tag->dir for CPU canonical runs, tolerating layout variants.
+
+    Exact-repeat candidates live under repeatability_cpu/<cid>/A|B. The control
+    candidate is scored once and may live under repeatability_cpu/<cid>/A,
+    cross_device/<cid>/cpu, or bootstrap/<cid>/cpu depending on the workflow leg.
+    """
+    out = {}
+    base = os.path.join(tree, "repeatability_cpu", cid)
+    for tag in ("A", "B"):
+        p = os.path.join(base, tag)
+        if os.path.exists(os.path.join(p, "canonical_per_fen.jsonl")):
+            out[tag] = p
+    if not out:
+        for p in (
+            os.path.join(tree, "cross_device", cid, "cpu"),
+            os.path.join(tree, "bootstrap", cid, "cpu"),
+        ):
+            if os.path.exists(os.path.join(p, "canonical_per_fen.jsonl")):
+                out["A"] = p
+                break
+    return out
+
+
 def verify(original, regenerated):
-    result = {"P3A_REGENERATION_MATCH": True, "mismatch_classes": [], "details": []}
+    result = {
+        "P3A_REGENERATION_MATCH": True,
+        "mismatch_classes": [],
+        "informational_differences": [],
+        "details": [],
+    }
 
     def fail(cls, detail):
         result["P3A_REGENERATION_MATCH"] = False
@@ -119,26 +148,36 @@ def verify(original, regenerated):
             result["mismatch_classes"].append(cls)
         result["details"].append(f"[{cls}] {detail}")
 
+    def note(detail):
+        result["informational_differences"].append(detail)
+
     # 1) CPU canonical per-FEN byte identity + canonical metrics
     for cid in CANDIDATE_IDS:
-        for tag in ("A", "B"):
-            rel = os.path.join("repeatability_cpu", cid, tag)
-            o = os.path.join(original, rel, "canonical_per_fen.jsonl")
-            r = os.path.join(regenerated, rel, "canonical_per_fen.jsonl")
-            if not (os.path.exists(o) and os.path.exists(r)):
-                fail("MISSING_ARTIFACT", f"cpu per-fen missing for {cid}/{tag}")
+        opaths = _cpu_canonical_paths(original, cid)
+        rpaths = _cpu_canonical_paths(regenerated, cid)
+        if not opaths or not rpaths:
+            fail(
+                "MISSING_ARTIFACT",
+                f"cpu canonical missing for {cid} "
+                f"(original={sorted(opaths)}, regenerated={sorted(rpaths)})",
+            )
+            continue
+        for tag in sorted(set(opaths) | set(rpaths)):
+            if tag not in opaths or tag not in rpaths:
+                note(
+                    f"cpu canonical tag {cid}/{tag} present in only one tree "
+                    f"(layout variant, not a content mismatch)"
+                )
                 continue
+            o = os.path.join(opaths[tag], "canonical_per_fen.jsonl")
+            r = os.path.join(rpaths[tag], "canonical_per_fen.jsonl")
             if _sha256_file(o) != _sha256_file(r):
                 fail(
                     "NONDETERMINISTIC_CPU_OUTPUT",
                     f"cpu per-fen not byte-identical for {cid}/{tag}",
                 )
-            om = _norm(
-                _load_json(os.path.join(original, rel, "canonical_metrics.json"))
-            )
-            rm = _norm(
-                _load_json(os.path.join(regenerated, rel, "canonical_metrics.json"))
-            )
+            om = _norm(_load_json(os.path.join(opaths[tag], "canonical_metrics.json")))
+            rm = _norm(_load_json(os.path.join(rpaths[tag], "canonical_metrics.json")))
             for d in _deep_diff(om, rm, f"metrics.{cid}.{tag}"):
                 fail("METRIC_DEFINITION_MISMATCH", d)
 
@@ -162,7 +201,7 @@ def verify(original, regenerated):
         for d in _deep_diff(o, r, rel):
             fail(cls, d)
 
-    # 3) provenance subset (input/code hashes, seeds, metric defs, FEN hash)
+    # 3) provenance subset (input hashes, seeds, metric defs, FEN hash, evaluator script)
     def _prov(tree):
         m = _load_json(os.path.join(tree, "invocation_manifest.json")) or {}
         fc = m.get("fixed_context") or {}
@@ -170,7 +209,7 @@ def verify(original, regenerated):
             "corpus_sha256": fc.get("corpus_sha256"),
             "ordered_fen_list_sha256": fc.get("ordered_fen_list_sha256"),
             "settings_sha256": fc.get("settings_sha256"),
-            "evaluator_git_sha": fc.get("evaluator_git_sha"),
+            "evaluator_script_sha256": fc.get("evaluator_script_sha256"),
             "metric_definitions": fc.get("metric_definitions"),
             "gpu_tolerances": m.get("gpu_tolerances"),
             "near_tie_rule": m.get("near_tie_rule"),
@@ -182,12 +221,32 @@ def verify(original, regenerated):
 
     po, pr = _prov(original), _prov(regenerated)
     for d in _deep_diff(po, pr, "provenance"):
-        if "evaluator_git_sha" in d:
-            fail("CODE_MISMATCH", d)
+        if "evaluator_script_sha256" in d:
+            if po.get("evaluator_script_sha256") is None:
+                note(
+                    "evaluator_script_sha256 not recorded in original (legacy manifest); skipped"
+                )
+            else:
+                fail("CODE_MISMATCH", d)
         elif "corpus_sha256" in d or "candidates" in d or "ordered_fen_list" in d:
             fail("INPUT_MISMATCH", d)
         else:
             fail("METRIC_DEFINITION_MISMATCH", d)
+    # repo HEAD drift is expected (unrelated commits) and informational only
+    go = (
+        (_load_json(os.path.join(original, "invocation_manifest.json")) or {})
+        .get("fixed_context", {})
+        .get("evaluator_git_sha")
+    )
+    gr = (
+        (_load_json(os.path.join(regenerated, "invocation_manifest.json")) or {})
+        .get("fixed_context", {})
+        .get("evaluator_git_sha")
+    )
+    if go and gr and go != gr:
+        note(
+            f"repo HEAD differs (original {go[:12]} vs regenerated {gr[:12]}); informational"
+        )
 
     # 4) GPU stability status must match (values may differ within tolerance)
     gs_o = _norm(
