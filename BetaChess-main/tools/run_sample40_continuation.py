@@ -164,6 +164,12 @@ TERMINAL_FAILURES = {
 
 NO_ARENA_CLAIM = "No direct arena-strength claim is made in this run."
 
+# Fast diagnostic profiles: instrumentation/observability fixtures, NOT strength runs.
+PROFILE_PRESETS = {
+    "diagnostic_2iter": {"depths": 2, "games": 64, "max_positions": 20000},
+    "diagnostic_5iter": {"depths": 5, "games": 128, "max_positions": 40000},
+}
+
 HARD_STOPS = [
     "checkpoint hash unchanged after a depth (no-op)",
     "broken lineage chain (missing/in==out hash, missing lifecycle row, missing book/search-quality row)",
@@ -873,6 +879,11 @@ def _run_one_depth(exp: str, depth: int, global_iter: int) -> dict:
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     env = dict(os.environ)
     env["BETACHESS_MAX_POSITIONS_PER_GAME"] = str(manifest["recipe"]["knob"])
+    # Fast diagnostic profiles enable the observational gradient audit automatically
+    # (still no optimizer/clip/GradScaler/settings change; audit is read-only).
+    if manifest["recipe"].get("profile"):
+        env["BETACHESS_GRADIENT_AUDIT"] = "1"
+        env["BETACHESS_GRADIENT_AUDIT_OUT"] = os.path.join(exp, "gradient_audit.jsonl")
     t0 = time.time()
     info: dict = {"exit_code": None, "timeout": False, "slowed": False, "attempts": 0}
     with open(log_path, "w", encoding="utf-8") as out:
@@ -1526,6 +1537,16 @@ def _command_prepare(args) -> int:
     if not os.path.exists(source):
         raise SystemExit(f"base (seed) checkpoint not found: {source}")
 
+    if getattr(args, "profile", None):
+        preset = PROFILE_PRESETS[args.profile]
+        args.depths = preset["depths"]
+        args.games = preset["games"]
+        args.max_positions = preset["max_positions"]
+        _log(
+            f"profile {args.profile}: depths={args.depths} games={args.games} "
+            f"max_positions={args.max_positions} (NOT a strength comparison)"
+        )
+
     run_id = args.run_id or datetime.datetime.now(datetime.timezone.utc).strftime(
         "%Y%m%d-%H%M%S"
     )
@@ -1595,6 +1616,8 @@ def _command_prepare(args) -> int:
             "reads_pinned": 300,
             "sampling": ab._sampling_audit(KNOB),
             "pinned_baseline_fail_closed": True,
+            "profile": getattr(args, "profile", None),
+            "not_strength_comparable": bool(getattr(args, "profile", None)),
             "rollback_config": "repo settings.json keeps mcts.max_positions_per_game=0 "
             "(all-positions production rollback); never altered",
         },
@@ -2026,6 +2049,13 @@ def main(argv=None) -> int:
     p_prep.add_argument("--depths", type=int, default=DEFAULT_DEPTHS)
     p_prep.add_argument("--games", type=int, default=DEFAULT_GAMES)
     p_prep.add_argument("--max-positions", type=int, default=DEFAULT_MAX_POSITIONS)
+    p_prep.add_argument(
+        "--profile",
+        choices=sorted(PROFILE_PRESETS),
+        default=None,
+        help="fast diagnostic profile preset (instrumentation fixture; NOT a strength run); "
+        "overrides --depths/--games/--max-positions",
+    )
     p_prep.add_argument(
         "--thresholds",
         default=os.path.join(ROOT, "diagnostics", "continuation_thresholds.json"),
