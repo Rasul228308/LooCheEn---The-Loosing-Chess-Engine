@@ -178,19 +178,28 @@ The repo has recently converged on a few important operational fixes that older 
 
 ## Model Architecture
 
+Active configuration (`settings.json` → `training.*`; verified against checkpoint
+`model_config` by `tools/architecture_report.py`): **8 residual blocks × 128 channels,
+SE(16), policy 32, value_fc 64, moves_left_fc 64, WDL value head, 4672 actions,
+2,748,385 parameters** (checkpoint prefix `current_net_b8c128`).
+
 ```
 Input (16, 8, 8)
-  │  ConvBlock: Conv2d(16→256, 3×3) + BatchNorm + ReLU
+  │  ConvBlock: Conv2d(16→128, 3×3) + BatchNorm + ReLU
   ▼
-ResBlock ×12  ──  Conv(256→256, 3×3) → BN → ReLU
-                  → Conv(256→256, 3×3) → BN → Dropout2d(0.15)
-                  → SqueezeExcitation(256→64) → skip connection
+ResBlock ×8   ──  Conv(128→128, 3×3) → BN → ReLU
+                  → Conv(128→128, 3×3) → BN → Dropout2d(0.15)
+                  → SqueezeExcitation(128→16) → skip connection
   │
-  ├─ Policy head: Conv(256→64) → BN → Dropout → Conv(64→73, 1×1) → softmax
+  ├─ Policy head: Conv(128→32) → BN → Dropout → Conv(32→73, 1×1) → softmax
   │               (8×8×73 = 4672 legal-action encoding)
-  ├─ Value head:  Conv(256→32) → FC(2048→80) → FC(80→3) → softmax (Win/Draw/Loss)
-  └─ Moves-left:  Conv(256→32) → FC(2048→80) → FC(80→1) → sigmoid
+  ├─ Value head:  Conv(128→32) → FC(2048→64) → FC(64→3) → softmax (Win/Draw/Loss)
+  └─ Moves-left:  Conv(128→32) → FC(2048→64) → FC(64→1) → sigmoid
 ```
+
+> Prior "medium" profile (12 blocks × 256 channels, SE 64, value/moves-left FC 80,
+> ~16M params) is preserved only as `config.py` dataclass defaults and is **not**
+> active. See the size table below.
 
 ### Board encoding: 16 planes
 
