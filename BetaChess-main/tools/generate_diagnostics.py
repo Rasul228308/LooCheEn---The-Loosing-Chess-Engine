@@ -740,6 +740,10 @@ def run_diagnostics(opts):
     if ga_path and os.path.exists(ga_path):
         ga_files = _write_gradient_audit(out, ga_path, meta)
         family_artifacts.setdefault("representation", []).extend(ga_files)
+    ap_path = opts.get("activation_probe")
+    if ap_path and os.path.exists(ap_path):
+        ap_files = _write_activation_probe(out, ap_path)
+        family_artifacts.setdefault("representation", []).extend(ap_files)
 
     _write_navigation(out, iters, avail, family_artifacts, prov)
     _write_summary(out, rows, regimes, avail)
@@ -1372,6 +1376,66 @@ def _audit_summary_rows(path):
     return out
 
 
+def _write_activation_probe(out, probe_path):
+    """Render frozen activation-probe rows (compact per-layer summaries)."""
+    rows = list(_jsonl(probe_path))
+    if not rows:
+        return []
+    path = os.path.join(out, "tables", "activation_probe_rows.csv")
+    _write_csv_rows(path, rows, None)
+    # aggregate per layer across probes/batches
+    agg = {}
+    for r in rows:
+        layer = r.get("layer")
+        if not layer:
+            continue
+        a = agg.setdefault(
+            layer,
+            {
+                "n": 0,
+                "dead_channels_max": 0,
+                "max_abs": 0.0,
+                "mean_sum": 0.0,
+                "std_sum": 0.0,
+            },
+        )
+        a["n"] += 1
+        a["dead_channels_max"] = max(
+            a["dead_channels_max"], int(r.get("dead_channels") or 0)
+        )
+        a["max_abs"] = max(a["max_abs"], float(r.get("max_abs") or 0.0))
+        a["mean_sum"] += float(r.get("mean") or 0.0)
+        a["std_sum"] += float(r.get("std") or 0.0)
+    summary = [
+        {
+            "layer": k,
+            "n": v["n"],
+            "dead_channels_max": v["dead_channels_max"],
+            "max_abs": v["max_abs"],
+            "mean_avg": round(v["mean_sum"] / v["n"], 8),
+            "std_avg": round(v["std_sum"] / v["n"], 8),
+        }
+        for k, v in sorted(agg.items())
+    ]
+    spath = os.path.join(out, "tables", "activation_probe_layer_summary.csv")
+    _write_csv_rows(spath, summary, None)
+    dead = [s for s in summary if s["dead_channels_max"] > 0]
+    md = [
+        "# Frozen activation probe",
+        "",
+        f"- probe rows: {len(rows)}; layers: {len(summary)}",
+        f"- layers with any dead channel: {len(dead)}",
+        f"- probe manifest: {os.path.splitext(probe_path)[0]}_manifest.json",
+        "",
+        "Compact per-layer summaries only (mean/std/quantiles/near-zero/saturation/"
+        "dead-channels/channel-variance/max-abs). Production settings.json "
+        "diagnostics.log_activations remains false.",
+    ]
+    mpath = os.path.join(out, "reports", "activation_probe.md")
+    write(mpath, "\n".join(md))
+    return [path, spath, mpath]
+
+
 def _write_gradient_audit(out, audit_path, meta=None):
     """Render a P3B gradient_audit_v1 JSONL into tables/plots (post-reproduction)."""
     import math as _m
@@ -1661,6 +1725,11 @@ def main(argv=None) -> int:
         help="path to a gradient_audit_v1 JSONL (P3B reproduction) to render",
     )
     ap.add_argument(
+        "--activation-probe",
+        default=None,
+        help="path to an activation_probe_v1 JSONL (frozen probe) to render",
+    )
+    ap.add_argument(
         "--backfill-book-predictions",
         action="store_true",
         help="run read-only value-head inference on retained checkpoints for "
@@ -1791,6 +1860,7 @@ def main(argv=None) -> int:
         ),
         "book_full_rows": extra_full,
         "gradient_audit": args.gradient_audit,
+        "activation_probe": args.activation_probe,
     }
     out = run_diagnostics(opts)
     if args.backfill_book_predictions:

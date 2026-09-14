@@ -31,6 +31,7 @@ generated outputs never live in `tools/` — they go to `diagnostics/` or `logs/
 | Experiment harness | `book_posthoc_compare.py` | read-only full-corpus book comparison + CPU/GPU repeatability gates + paired bootstrap (P3A) |
 | Experiment harness | `verify_p3a_regeneration.py` | compare original vs regenerated P3A canonical trees (P3A_REGENERATION_MATCH + mismatch class) |
 | Analysis/eval | `architecture_report.py` | active config vs dataclass defaults vs checkpoint architecture verification |
+| Analysis/eval | `activation_probe.py` | frozen-probe compact per-layer activation summaries (read-only) |
 | Diagnostics | `generate_diagnostics.py` | default-all navigable diagnostics generator (tables/PNGs/manifests/availability/INDEX) |
 | Analysis/eval | `audit.py` | holdout + anchor/SPRT audit orchestrator |
 | Analysis/eval | `audit_evaluator.py` | evaluator integrity audit |
