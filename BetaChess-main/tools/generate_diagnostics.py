@@ -391,6 +391,24 @@ def _build_availability(
         ),
         "earliest_iteration": None,
     }
+    a["ply_range_splits"] = {
+        "status": "UNAVAILABLE",
+        "reason": "evaluator rows did not retain per-position ply metadata; requires the next "
+        "run with the observed sampling ledger + context-tagged evaluator rows",
+        "earliest_iteration": None,
+    }
+    a["replay_age_distribution"] = {
+        "status": "UNAVAILABLE",
+        "reason": "data loader records only aggregate replay_rows_loaded, not per-row age; "
+        "requires loader instrumentation in a future run",
+        "earliest_iteration": None,
+    }
+    a["source_mix_distribution"] = {
+        "status": "PARTIAL",
+        "reason": "lifecycle records external_data_count/replay_rows_loaded and a coarse "
+        "source_histogram; full per-source row mix requires loader instrumentation",
+        "earliest_iteration": None,
+    }
     return a
 
 
@@ -1616,6 +1634,82 @@ def _write_gradient_audit(out, audit_path, meta=None):
     return files
 
 
+def wdl_class_diagnostics(records):
+    """Class-level predicted-WDL + calibration diagnostics from per-position records.
+
+    ``records``: list of dicts with ``true_class`` in {won,lost,unproven} and
+    predicted probabilities ``p_win``/``p_draw``/``p_loss``. Unproven positions get
+    descriptive distributions only (NO accuracy/calibration/confusion truth row).
+    """
+    classes = ("won", "lost", "unproven")
+    per_class = {}
+    confusion = {t: {"win": 0, "draw": 0, "loss": 0} for t in classes}
+    for cls in classes:
+        rs = [r for r in records if r.get("true_class") == cls]
+        if not rs:
+            continue
+
+        def _qs(key, _rs=rs):
+            vals = sorted(float(r[key]) for r in _rs)
+            n = len(vals)
+            return {
+                "mean": round(statistics.fmean(vals), 6),
+                "median": round(vals[n // 2], 6),
+                "p05": round(vals[int(0.05 * (n - 1))], 6),
+                "p95": round(vals[int(0.95 * (n - 1))], 6),
+            }
+
+        preds = []
+        confs = []
+        for r in rs:
+            probs = {
+                "win": float(r["p_win"]),
+                "draw": float(r["p_draw"]),
+                "loss": float(r["p_loss"]),
+            }
+            pred = max(probs, key=probs.get)
+            preds.append(pred)
+            confs.append(probs[pred])
+            confusion[cls][pred] += 1
+        entry = {
+            "n": len(rs),
+            "p_win": _qs("p_win"),
+            "p_draw": _qs("p_draw"),
+            "p_loss": _qs("p_loss"),
+            "pred_argmax_distribution": {
+                k: preds.count(k) for k in ("win", "draw", "loss")
+            },
+            "confidence_mean": round(statistics.fmean(confs), 6),
+        }
+        if cls in ("won", "lost"):
+            # binary calibration on the true outcome (win=1 for won, 0 for lost)
+            y = 1.0 if cls == "won" else 0.0
+            brier = statistics.fmean((float(r["p_win"]) - y) ** 2 for r in rs)
+            correct = sum(1 for r in rs if (r["p_win"] > r["p_loss"]) == (cls == "won"))
+            entry["value_head_correct"] = round(correct / len(rs), 6)
+            entry["brier_p_win"] = round(brier, 6)
+            # 10-bin ECE on p_win confidence
+            bins = [[] for _ in range(10)]
+            for r in rs:
+                p = min(0.999999, max(0.0, float(r["p_win"])))
+                bins[int(p * 10)].append((p, y))
+            ece = 0.0
+            for b in bins:
+                if not b:
+                    continue
+                conf = statistics.fmean(p for p, _ in b)
+                acc = statistics.fmean(t for _, t in b)
+                ece += (len(b) / len(rs)) * abs(conf - acc)
+            entry["ece_p_win_10bin"] = round(ece, 6)
+        per_class[cls] = entry
+    return {
+        "per_class": per_class,
+        "confusion_true_class_vs_pred_argmax": confusion,
+        "note": "Unproven positions are descriptive-only: no accuracy, calibration, or "
+        "confusion truth row is computed for them.",
+    }
+
+
 def _write_family_context_splits(out, rows, regimes, meta):
     path = os.path.join(out, "availability", "context_splits.md")
     write(
@@ -1745,6 +1839,18 @@ def build_monitor60_inputs(exp_path=None):
         "context_splits": {
             "status": "UNAVAILABLE",
             "reason": "per-position ply/length metadata not retained; P3C ledger pending",
+        },
+        "ply_range_splits": {
+            "status": "UNAVAILABLE",
+            "reason": "evaluator rows did not retain per-position ply metadata",
+        },
+        "replay_age_distribution": {
+            "status": "UNAVAILABLE",
+            "reason": "loader records aggregate replay_rows_loaded only; per-row age not captured",
+        },
+        "source_mix_distribution": {
+            "status": "PARTIAL",
+            "reason": "coarse lifecycle source counts only; full per-source mix needs loader instrumentation",
         },
     }
     full_rows_for_table = [
@@ -1971,6 +2077,79 @@ def _read_suite_hash(source_dir):
     return None
 
 
+def _write_wdl_class_artifacts(out, cid, diag):
+    """Write per-checkpoint class-level predicted-WDL/calibration tables + chart."""
+    d = os.path.join(out, "backfill_book_predictions", cid)
+    os.makedirs(d, exist_ok=True)
+    _json_dump(os.path.join(d, "wdl_class_diagnostics.json"), diag)
+    rows = []
+    for cls, e in diag["per_class"].items():
+        rows.append(
+            {
+                "true_class": cls,
+                "n": e["n"],
+                "p_win_mean": e["p_win"]["mean"],
+                "p_draw_mean": e["p_draw"]["mean"],
+                "p_loss_mean": e["p_loss"]["mean"],
+                "pred_argmax_win": e["pred_argmax_distribution"].get("win"),
+                "pred_argmax_draw": e["pred_argmax_distribution"].get("draw"),
+                "pred_argmax_loss": e["pred_argmax_distribution"].get("loss"),
+                "value_head_correct": e.get("value_head_correct"),
+                "brier_p_win": e.get("brier_p_win"),
+                "ece_p_win_10bin": e.get("ece_p_win_10bin"),
+            }
+        )
+    _write_csv_rows(os.path.join(d, "wdl_class_diagnostics.csv"), rows, None)
+    md = [
+        f"# Predicted-WDL / calibration by true class — {cid}",
+        "",
+        diag["note"],
+        "",
+        "| true class | n | mean p_win | mean p_draw | mean p_loss | pred win/draw/loss "
+        "| value-correct | Brier(p_win) | ECE(p_win,10) |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        md.append(
+            f"| {r['true_class']} | {r['n']} | {r['p_win_mean']} | {r['p_draw_mean']} | "
+            f"{r['p_loss_mean']} | {r['pred_argmax_win']}/{r['pred_argmax_draw']}/"
+            f"{r['pred_argmax_loss']} | {r['value_head_correct']} | {r['brier_p_win']} | "
+            f"{r['ece_p_win_10bin']} |"
+        )
+    md += [
+        "",
+        "## True-class vs predicted-argmax confusion",
+        "",
+        "| true \\ pred | win | draw | loss |",
+        "|---|---|---|---|",
+    ]
+    for cls, cm in diag["confusion_true_class_vs_pred_argmax"].items():
+        md.append(f"| {cls} | {cm['win']} | {cm['draw']} | {cm['loss']} |")
+    write(os.path.join(d, "wdl_class_diagnostics.md"), "\n".join(md))
+    try:
+        plt = _matplotlib()
+        classes = list(diag["per_class"])
+        fig, ax = plt.subplots(figsize=(7, 4))
+        width = 0.25
+        for k, key in enumerate(("p_win", "p_draw", "p_loss")):
+            ax.bar(
+                [c + (k - 1) * width for c in range(len(classes))],
+                [diag["per_class"][c][key]["mean"] for c in classes],
+                width,
+                label=key,
+            )
+        ax.set_xticks(range(len(classes)))
+        ax.set_xticklabels(classes)
+        ax.set_title(f"Mean predicted WDL by true class — {cid}")
+        ax.legend()
+        ax.grid(alpha=0.3, axis="y")
+        fig.tight_layout()
+        fig.savefig(os.path.join(d, "wdl_class_means.png"), dpi=130)
+        plt.close(fig)
+    except Exception:
+        pass
+
+
 def _run_backfill_book(out, prov):
     """Read-only value-head inference on retained checkpoints -> predicted WDL by class.
 
@@ -2011,6 +2190,7 @@ def _run_backfill_book(out, prov):
         net = load_net_from_checkpoint(ckpt)
         net.to(device).eval()
         stats = {}
+        records = []
         with torch.no_grad():
             for cls in ("won", "lost", "unproven"):
                 stats[cls] = {"p_win": [], "p_draw": [], "p_loss": []}
@@ -2025,6 +2205,14 @@ def _run_backfill_book(out, prov):
                 stats[cls]["p_win"].append(float(v[0]))
                 stats[cls]["p_loss"].append(float(v[2]))
                 stats[cls]["p_draw"].append(float(v[1]))
+                records.append(
+                    {
+                        "true_class": cls,
+                        "p_win": float(v[0]),
+                        "p_draw": float(v[1]),
+                        "p_loss": float(v[2]),
+                    }
+                )
         summary = {}
         for cls, vec in stats.items():
             if not vec["p_win"]:
@@ -2036,12 +2224,15 @@ def _run_backfill_book(out, prov):
                 "p_draw_mean": round(statistics.fmean(vec["p_draw"]), 4),
                 "note": "descriptive predicted-WDL only; NO accuracy claim for unproven class",
             }
+        diag = wdl_class_diagnostics(records)
+        _write_wdl_class_artifacts(out, cid, diag)
         out_rows.append(
             {
                 "ckpt": cid,
                 "sha256": meta["sha256_prefix"],
                 "status": "AVAILABLE",
                 "summary": summary,
+                "class_diagnostics": diag,
             }
         )
     bdir = os.path.join(out, "backfill_book_predictions")
