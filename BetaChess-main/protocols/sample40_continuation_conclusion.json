@@ -48,12 +48,14 @@
   "unresolved": {
     "nonfinite_grad_norm_iterations": 38,
     "of_iterations": 60,
-    "status": "RESOLVED_P3B_REPRODUCTION",
-    "classification": "expected_gradscaler_overflow_skip_contained",
-    "detail": "2/1026 optimizer attempts had non-finite gradients; GradScaler skipped both steps; params stayed finite. Recorded non-finite norms are pre-clip norms of skipped overflow steps (logging artifact over a contained event).",
+    "status": "MECHANISM_DEMONSTRATED_HISTORICAL_EQUIVALENCE_NOT_PROVEN",
+    "classification": "expected_gradscaler_overflow_skip_contained_mechanism_demonstrated",
+    "detail": "2/1026 optimizer attempts had non-finite gradients; GradScaler skipped both steps; params stayed finite. Historical 38/60 records are plausibly benign/contained but not proven to share the same cause.",
     "optimizer_reaching_nonfinite_gradient": false,
-    "treated_benign": true,
-    "evidence": "protocols/p3b_gradient_reproduction.md"
+    "historical_equivalence_proven": false,
+    "treated_benign": "plausibly_contained_not_proven",
+    "evidence": "protocols/p3b_gradient_reproduction.md",
+    "next_correlation": "enable audit during the next matched experiment"
   },
   "decisions": {
     "iter301": "preserve_not_promoted",

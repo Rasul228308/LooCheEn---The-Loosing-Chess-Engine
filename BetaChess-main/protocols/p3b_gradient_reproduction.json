@@ -1,6 +1,6 @@
 {
   "schema": "p3b_gradient_reproduction_v1",
-  "status": "COMPLETE_CLASSIFIED",
+  "status": "COMPLETE_MECHANISM_DEMONSTRATED_HISTORICAL_EQUIVALENCE_NOT_PROVEN",
   "scope": {
     "depths": 3,
     "training_inputs": [241, 242, 243],
@@ -32,15 +32,17 @@
        "post_step_params_finite": true, "loss_finite": true}
     ]
   },
-  "classification": "expected_gradscaler_overflow_skip_contained",
-  "classification_detail": "Non-finite gradients occurred on 2 of 1026 optimizer attempts; GradScaler halved the loss scale and skipped both steps; parameters stayed finite. The long-run non-finite grad_norm_mean/max records are the pre-clip norms of such skipped overflow steps (logging/interpretation artifact over a contained overflow event), not weight-level instability.",
+  "classification": "expected_gradscaler_overflow_skip_contained_mechanism_demonstrated",
+  "classification_detail": "Non-finite gradients occurred on 2 of 1026 optimizer attempts; GradScaler halved the loss scale and skipped both steps; parameters stayed finite. The historical 38/60 non-finite iteration records are plausibly benign/contained, but this short reproduction does not prove every historical non-finite iteration had the same cause (rates differ: 38/60 iterations vs 2/1026 attempts over 3 depths).",
   "optimizer_reaching_nonfinite_gradient": false,
+  "historical_equivalence_proven": false,
   "recommended_actions": [
     "Do not add a naive driver hard-stop on recorded grad_norm_* (would halt on expected skips).",
     "If a gate is added, key on step_applied_inferred == true (non-finite gradient reaching the optimizer), which did not occur.",
+    "Enable the audit during the next real matched experiment to correlate per-iteration recorded grad_norm state with non-finite attempts, GradScaler scale reductions, skipped steps, and post-step parameter finiteness.",
     "No clipping/manual-skip/GradScaler/production change warranted by this evidence."
   ],
-  "residual_uncertainty": "3-iteration mechanism-level reproduction, not a full re-run; matches all recorded evidence.",
+  "residual_uncertainty": "3-iteration mechanism-level reproduction, not a full re-run; historical equivalence not proven.",
   "artifacts": {
     "audit_jsonl": "experiments/sample40_continuation_p3b_grad_repro/gradient_audit.jsonl",
     "audit_summary": "diagnostics/runs/p3b_grad_repro_diag/tables/gradient_audit_summary.json",

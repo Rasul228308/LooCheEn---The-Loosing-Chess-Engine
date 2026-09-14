@@ -76,20 +76,23 @@ The final c60 block mean (0.83248 vs 0.8245 seed telemetry) was a 10-iteration
 mean over 1,500-position telemetry rows and is **not** equivalent to the
 full-corpus seed-vs-final comparison above.
 
-## Gradient-norm issue (RESOLVED)
+## Gradient-norm issue (mechanism demonstrated; historical equivalence not proven)
 
-The 38/60 non-finite `grad_norm_mean`/`grad_norm_max` records in the continuation
-were investigated with the isolated P3B reproduction (3 depths, same recipe,
-`BETACHESS_GRADIENT_AUDIT=1`, throwaway root). Result: 2 of 1,026 optimizer
-attempts had non-finite gradients; GradScaler halved the loss scale and **skipped**
-both steps; post-step parameters stayed finite. Classification:
-**expected AMP/GradScaler overflow skip, contained** — the recorded non-finite
-norms are the pre-clip norm of skipped overflow steps (logging/interpretation
-artifact over a contained event), **not** weight-level instability. No clipping,
-manual-skip, GradScaler, or production change is warranted. A driver hard-stop on
-recorded `grad_norm_*` must NOT be added naively (it would halt on expected skips);
-any future gate must key on a non-finite gradient that actually reached the
-optimizer. Details: `protocols/p3b_gradient_reproduction.md`.
+The isolated P3B reproduction (3 depths, same recipe, `BETACHESS_GRADIENT_AUDIT=1`,
+throwaway root) demonstrated an **expected AMP/GradScaler containment mechanism**:
+2 of 1,026 optimizer attempts had non-finite gradients; GradScaler halved the loss
+scale and **skipped** both steps; post-step parameters stayed finite. The recorded
+non-finite `grad_norm_mean`/`max` are the pre-clip norms of such skipped overflow
+steps, which can produce non-finite norms without parameter instability.
+
+This makes the historical 38/60 records **plausibly benign/contained**, but the short
+reproduction does **not** prove every historical non-finite iteration had the same
+cause (rates differ: 38/60 iterations vs 2/1,026 attempts). Enable the audit during
+the next real matched experiment to correlate per-iteration recorded `grad_norm`
+state with non-finite attempts, GradScaler scale reductions, actual skipped steps,
+and post-step parameter finiteness. Practical conclusion unchanged: **do not** add a
+naive stop gate on recorded `grad_norm_*`; any gate must key on a non-finite gradient
+that actually reached the optimizer. Details: `protocols/p3b_gradient_reproduction.md`.
 
 ## Required conclusion statements
 

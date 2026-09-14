@@ -1,6 +1,6 @@
 # P3B gradient-audit reproduction — root-cause classification
 
-Status: **COMPLETE — classified.**
+Status: **COMPLETE — mechanism demonstrated; historical equivalence not proven.**
 Scope: 2–5 isolated iterations, same effective recipe, throwaway root, audit enabled;
 **no** optimizer/clipping/GradScaler/manual-skip changes; no production writes.
 
@@ -37,33 +37,43 @@ The two non-finite events (both in iteration 243):
 
 ## Classification
 
-**Expected AMP/GradScaler overflow with automatic step skip; non-finite gradients
-were contained and never reached the optimizer.**
+**Demonstrated mechanism: expected AMP/GradScaler overflow with automatic step
+skip (contained). The historical 38/60 records are plausibly benign/contained, but
+this short reproduction does not prove every historical non-finite iteration had
+the same cause.**
+
+What the reproduction establishes:
 
 - `GradScaler` halved the loss scale on each event (65536→32768→16384), the standard
   overflow response.
 - Both attempts are `parameters_unchanged` (the optimizer step did not apply), and
   post-step parameters remained finite.
-- The recorded `grad_norm_mean`/`grad_norm_max` non-finite values in the long
-  continuation are the **pre-clip total norm of such skipped overflow steps**
-  (`clip_grad_norm_` return captured before `GradScaler.step` decides to skip), so a
-  single skipped step makes that iteration's recorded mean/max non-finite. This is
-  therefore primarily a **logging/interpretation artifact layered on a real but
-  contained overflow event**, not weight-level numerical instability.
+- The recorded `grad_norm_mean`/`grad_norm_max` non-finite values are the **pre-clip
+  total norm of such skipped overflow steps** (`clip_grad_norm_` return captured
+  before `GradScaler.step` decides to skip), so a single skipped step can make that
+  iteration's recorded mean/max non-finite.
+
+What the reproduction does **not** establish:
+
+- The historical continuation had **38 of 60 iterations** with non-finite recorded
+  norms; this reproduction observed **2 non-finite attempts out of 1,026** across
+  3 depths. Those rates are not equivalent, and the short run cannot prove that
+  every historical non-finite iteration arose from the same mechanism.
+
+To fully close this, enable the audit during the next real matched experiment and
+directly correlate, per iteration: recorded `grad_norm` state vs non-finite optimizer
+attempts vs GradScaler scale reductions vs actual skipped steps vs post-step
+parameter finiteness.
 
 ## Implications
 
 - **Do not** add a naive driver hard-stop on non-finite recorded `grad_norm_*`: it
   would halt on expected GradScaler skips. If a gate is ever added, it must key on
-  `step_applied_inferred == true` (i.e. a non-finite gradient that actually reached
-  the optimizer), which did not occur here.
+  `step_applied_inferred == true` (a non-finite gradient that actually reached the
+  optimizer), which did not occur here.
 - No change to clipping, manual skipping, GradScaler handling, or production
   configuration is warranted by this evidence.
-- The long continuation's 38/60 non-finite *iterations* are consistent with this
-  mechanism (≥1 skipped overflow step in those iterations); the per-step rate here is
-  2/1,026. Frequency varies by run; the mechanism did not poison weights in either.
-- Residual uncertainty: this is a 3-iteration reproduction, not a full re-run; the
-  classification is mechanism-level and matches all recorded evidence.
+- Residual uncertainty: 3-iteration mechanism-level reproduction, not a full re-run.
 
 ## Artifacts
 
