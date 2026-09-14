@@ -9,10 +9,8 @@ keep_last=10 + a protected set that is never deleted.
 import os
 import shutil
 import tempfile
-import tempfile
 import unittest
 import unittest.mock
-import unittest
 
 from beta_chess.checkpoint import _cleanup_old_checkpoints
 
@@ -63,7 +61,7 @@ class CleanupOldCheckpointsTests(unittest.TestCase):
         # No file removed
         names = self._names()
         self.assertEqual(len(names), 6)
-        # Reports would-delete entries (oldest 3) 
+        # Reports would-delete entries (oldest 3)
         self.assertEqual(len(doomed), 3)
         self.assertIn("current_net_b8c128_iter8.pth.tar", [os.path.basename(p) for p in doomed])
 
@@ -91,6 +89,7 @@ class AnchorManifestCleanupIntegrationTests(unittest.TestCase):
 
     def setUp(self):
         import torch
+
         from beta_chess import checkpoint as cp
         from beta_chess.model import ChessNet
 
@@ -103,7 +102,10 @@ class AnchorManifestCleanupIntegrationTests(unittest.TestCase):
         # Isolate the manifest/anchors dir inside the temp model_data.
         self._patches = [
             unittest.mock.patch.object(cp, "ANCHORS_DIR", os.path.join(self._tmp, "model_data", "anchors")),
-            unittest.mock.patch.object(cp, "ANCHORS_MANIFEST", os.path.join(self._tmp, "model_data", "anchors", "anchors.json")),
+            unittest.mock.patch.object(
+                cp, "ANCHORS_MANIFEST",
+                os.path.join(self._tmp, "model_data", "anchors", "anchors.json"),
+            ),
         ]
         for p in self._patches:
             p.start()
@@ -167,8 +169,8 @@ class AnchorManifestCleanupIntegrationTests(unittest.TestCase):
         # 6. load_anchor_checkpoint verifies the hash before loading.
         net2 = self.cp.ChessNet() if hasattr(self.cp, "ChessNet") else None
         if net2 is None:
-            from beta_chess.model import ChessNet as _CN
-            net2 = _CN()
+            from beta_chess.model import ChessNet
+            net2 = ChessNet()
         ok = cp.load_anchor_checkpoint(net2, name)
         self.assertTrue(ok)
 

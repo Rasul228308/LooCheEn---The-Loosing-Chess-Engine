@@ -13,15 +13,15 @@ import pytest
 
 from beta_chess.curriculum import (
     CurriculumCoverageError,
+    _find_curriculum_phase,
     get_curriculum_fraction_limits,
     get_phase_config,
-    _find_curriculum_phase,
 )
 
 
 @pytest.fixture()
 def real_phases():
-    with open("settings.json", "r", encoding="utf-8") as f:
+    with open("settings.json", encoding="utf-8") as f:
         settings = json.load(f)
     phases = settings["data"]["curriculum_phases"]
     return phases
@@ -150,7 +150,7 @@ def test_phase_config_at_40(real_phases, monkeypatch):
 # --- Forward-compat source slot ----------------------------------------------
 
 def test_lichess_bot_source_code_reserved():
-    from beta_chess.data_loader import SOURCE_CODES, SOURCE_CODE_TO_LABEL, _normalize_source
+    from beta_chess.data_loader import SOURCE_CODE_TO_LABEL, SOURCE_CODES, _normalize_source
     assert SOURCE_CODES["lichess_bot"] == 8
     assert SOURCE_CODE_TO_LABEL[8] == "lichess_bot"
     assert _normalize_source("lichess_bot") == 8

@@ -53,3 +53,17 @@ generated outputs never live in `tools/` — they go to `diagnostics/` or `logs/
 Conventions: run as `python -m tools.<name>` from the repo root so imports
 resolve; tools never hardcode absolute paths. See `tools/repo_cleanup_plan.md`
 for the disposition of superseded/transitional scripts.
+
+Pre-commit: the Git root is the OUTER folder and tracked source lives under
+`BetaChess-main/`. `.pre-commit-config.yaml` (repo root) pins the ruff hook
+(ruff v0.15.21, line-length 120) and is the enforced lint gate. Black is NOT
+enforced because the tracked codebase is not black-formatted; run it manually
+on new files. Setup/fallback:
+
+```
+python -m pre_commit install --install-hooks   # one-time
+python -m pre_commit run --all-files            # full lint
+```
+
+Offline fallback (hook envs cannot be built): run `python -m ruff check` on
+changed files. Do not commit with `PRE_COMMIT_ALLOW_NO_CONFIG=1`.

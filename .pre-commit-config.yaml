@@ -1,0 +1,22 @@
+# Pre-commit configuration for the BetaChess repository.
+#
+# Git root here is the OUTER folder; tracked source lives under BetaChess-main/.
+# Preflight (2026-09-14): `git rev-parse --show-toplevel` = the outer repo root,
+# and `git ls-files` paths are prefixed `BetaChess-main/`. No `files:` filter is
+# applied so the hooks run on all normal tracked files.
+#
+# Policy: enforce the repository's ACTUAL lint standard — ruff with line-length
+# 120 (pyproject.toml). Black is intentionally NOT enforced here: 97 of 113
+# tracked Python files are not black-formatted, so a black hook would force a
+# repo-wide reformat unrelated to any change. Formatting with black remains an
+# advisory/manual step for new files.
+#
+# Pinned revisions. Run `pre-commit run --all-files` after cloning; if hook
+# environments cannot be built offline, use the documented fallback in
+# tools/README.md (run `python -m ruff check` manually).
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.21
+    hooks:
+      - id: ruff
+        args: [--fix, --exit-non-zero-on-fix]

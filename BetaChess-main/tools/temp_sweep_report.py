@@ -173,12 +173,20 @@ def _decision(summaries: dict) -> dict:
                 return "value_accuracy < prod ctrl12 - 0.02"
             if s["win_top5_mean"] < ctrl12["win_top5_mean"] - STRENGTH_TOL:
                 return "win_top5 < prod ctrl12 - 0.02"
-        if ctrl30 and ctrl30["policy_ce_mean"] is not None and s["policy_ce_mean"] is not None:
-            if s["policy_ce_mean"] > ctrl30["policy_ce_mean"] + POLICY_TOL:
-                return "policy_ce > ctrl30 + 0.05"
-        if ctrl30 and ctrl30["policy_kl_mean"] is not None and s["policy_kl_mean"] is not None:
-            if s["policy_kl_mean"] > ctrl30["policy_kl_mean"] + POLICY_TOL:
-                return "policy_kl > ctrl30 + 0.05"
+        if (
+            ctrl30
+            and ctrl30["policy_ce_mean"] is not None
+            and s["policy_ce_mean"] is not None
+            and s["policy_ce_mean"] > ctrl30["policy_ce_mean"] + POLICY_TOL
+        ):
+            return "policy_ce > ctrl30 + 0.05"
+        if (
+            ctrl30
+            and ctrl30["policy_kl_mean"] is not None
+            and s["policy_kl_mean"] is not None
+            and s["policy_kl_mean"] > ctrl30["policy_kl_mean"] + POLICY_TOL
+        ):
+            return "policy_kl > ctrl30 + 0.05"
         if ctrl30:
             recs = _gate_records_for(s["pipeline_iterations"])
             ctrl_recs = _gate_records_for(ctrl30["pipeline_iterations"])
@@ -287,7 +295,9 @@ def _plot_png(summaries: dict, path: str) -> None:
         ("fraction_in_top_prefixes", "Repeated-prefix concentration", "fraction", None),
         ("policy_kl_mean", "Policy KL", "policy_kl", None),
     ]
-    for (key, title, ylabel, hline), ax in zip(_plot, [ax for row in axes for ax in row]):
+    for (key, title, ylabel, hline), ax in zip(
+        _plot, [ax for row in axes for ax in row], strict=False
+    ):
         vals = [s.get(key) for s in stage1]
         if not all(v is not None for v in vals):
             ax.text(0.5, 0.5, "no data", ha="center", transform=ax.transAxes)

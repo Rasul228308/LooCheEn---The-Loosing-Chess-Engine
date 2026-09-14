@@ -27,6 +27,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -413,24 +414,18 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
     try:
         import psutil
 
-        try:
+        with contextlib.suppress(Exception):
             parent = psutil.Process(proc.pid)
             for child in parent.children(recursive=True):
-                try:
+                with contextlib.suppress(Exception):
                     child.kill()
-                except Exception:
-                    pass
             parent.kill()
-        except Exception:
-            pass
     except ImportError:
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
         else:
-            try:
+            with contextlib.suppress(Exception):
                 proc.kill()
-            except Exception:
-                pass
     for _ in range(20):
         if proc.poll() is not None:
             break
@@ -725,9 +720,7 @@ def _passes_screening(summary: dict, ctrl: dict) -> bool:
         return False
     if summary["early_threefold16"] is None or ctrl["early_threefold16"] is None:
         return False
-    if summary["early_threefold16"] >= ctrl["early_threefold16"]:
-        return False
-    return True
+    return summary["early_threefold16"] < ctrl["early_threefold16"]
 
 
 def _append_stage2_arms(plan: dict) -> None:

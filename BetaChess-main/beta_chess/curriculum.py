@@ -16,9 +16,7 @@ def _phase_covers(phase, iteration):
     """Open-ended phase support: end_iter may be null (= steady state)."""
     start = int(phase.get("start_iter", 0))
     end = phase.get("end_iter", None)
-    if start <= iteration and (end is None or iteration < int(end)):
-        return True
-    return False
+    return start <= iteration and (end is None or iteration < int(end))
 
 
 def _get_curriculum_globals():
