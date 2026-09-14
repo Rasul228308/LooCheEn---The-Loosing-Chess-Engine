@@ -708,6 +708,12 @@ def _run_one_depth(exp: str, arm_id: str, depth: int, global_iter: int, anchor: 
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     env = dict(os.environ)
     env["BETACHESS_MAX_POSITIONS_PER_GAME"] = str(knob)
+    # Matched-control/diagnostic runs: when the audit is enabled, give each arm its
+    # own audit file so rows are unambiguously attributable (no behavior change).
+    if env.get("BETACHESS_GRADIENT_AUDIT") == "1":
+        env["BETACHESS_GRADIENT_AUDIT_OUT"] = os.path.join(
+            exp, f"gradient_audit_{arm_id}.jsonl"
+        )
     t0 = time.time()
     info: dict = {"exit_code": None, "timeout": False, "slowed": False, "attempts": 0}
     with open(log_path, "w", encoding="utf-8") as out:
