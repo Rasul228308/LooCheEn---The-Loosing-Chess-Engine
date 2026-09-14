@@ -1027,6 +1027,95 @@ def cmd_followup_checkpoint_table(out, recs, ctx) -> int:
     return 0
 
 
+def cmd_compare_two(ckpt_a, ckpt_b, label_a, label_b, out_dir) -> int:
+    """Score two arbitrary checkpoints over the full ordered corpus and report
+    full-corpus metrics plus class-stratified + win-move paired bootstraps."""
+    import torch
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    recs = load_corpus_records()
+    rows_a = canonical_rows(score_records(ckpt_a, recs, device_str=device))
+    rows_b = canonical_rows(score_records(ckpt_b, recs, device_str=device))
+    metrics_a, metrics_b = compute_metrics(rows_a), compute_metrics(rows_b)
+    by_a = {r["fen_hash"]: r for r in rows_a}
+    by_b = {r["fen_hash"]: r for r in rows_b}
+    result = {
+        "schema": "book_two_checkpoint_class_compare_v1",
+        "generated_at_utc": _now_utc(),
+        "evaluator_script_sha256": _sha256(os.path.abspath(__file__)),
+        "corpus_sha256": _sha256(CORPUS_PATH),
+        "ordered_fen_list_sha256": ordered_fen_list_hash(recs),
+        "a": {
+            "label": label_a,
+            "path": os.path.abspath(ckpt_a).replace("\\", "/"),
+            "sha256": _sha256(ckpt_a),
+            "full_corpus_metrics": metrics_a,
+        },
+        "b": {
+            "label": label_b,
+            "path": os.path.abspath(ckpt_b).replace("\\", "/"),
+            "sha256": _sha256(ckpt_b),
+            "full_corpus_metrics": metrics_b,
+        },
+        "paired_bootstrap": {},
+        "note": "Descriptive; no arena/promotion claim. Won/lost reported separately; "
+        "unproven excluded from accuracy.",
+    }
+    for stratum in ("all_labeled", "won", "lost"):
+        sel_a = {
+            h: r
+            for h, r in by_a.items()
+            if stratum == "all_labeled" or r.get("classification") == stratum
+        }
+        sel_b = {
+            h: r
+            for h, r in by_b.items()
+            if stratum == "all_labeled" or r.get("classification") == stratum
+        }
+        result["paired_bootstrap"][f"value_accuracy_{stratum}"] = _paired_bootstrap(
+            sel_a, sel_b, _value_correct
+        )
+    for metric, ind in (("win_top1", _win_top1_hit), ("win_top5", _win_top5_hit)):
+        sel_a = {h: r for h, r in by_a.items() if r.get("winning_moves")}
+        sel_b = {h: r for h, r in by_b.items() if r.get("winning_moves")}
+        result["paired_bootstrap"][metric] = _paired_bootstrap(sel_a, sel_b, ind)
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, "two_checkpoint_class_compare.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=1, sort_keys=True, default=str)
+    md = [
+        f"# Two-checkpoint book comparison: {label_a} − {label_b}",
+        "",
+        f"- A: {label_a} sha256 {result['a']['sha256'][:16]}",
+        f"- B: {label_b} sha256 {result['b']['sha256'][:16]}",
+        f"- corpus {result['corpus_sha256'][:16]}; ordered FENs {result['ordered_fen_list_sha256'][:16]}",
+        "",
+        "| metric | n | mean Δ (A−B) | 95% CI |",
+        "|---|---|---|---|",
+    ]
+    for k, v in result["paired_bootstrap"].items():
+        ci = v.get("bootstrap_95_ci")
+        md.append(
+            f"| {k} | {v['n']} | {v['mean_delta_final_minus_base']} | "
+            f"[{ci[0]}, {ci[1]}]"
+            if ci
+            else f"| {k} | {v['n']} | {v['mean_delta_final_minus_base']} | - |"
+        )
+    md += [
+        "",
+        "Full-corpus value_accuracy: "
+        f"A={metrics_a['value_accuracy']} B={metrics_b['value_accuracy']}; "
+        f"win_top5 A={metrics_a['win_move_top5']} B={metrics_b['win_move_top5']}.",
+        "No arena/promotion claim.",
+    ]
+    with open(
+        os.path.join(out_dir, "two_checkpoint_class_compare.md"), "w", encoding="utf-8"
+    ) as f:
+        f.write("\n".join(md) + "\n")
+    print("\n".join(md))
+    return 0
+
+
 def write_invocation_manifest(out, recs, ctx) -> None:
     os.makedirs(out, exist_ok=True)
     manifest = {
@@ -1218,6 +1307,12 @@ def main(argv=None) -> int:
     sub.add_parser("summary")
     sub.add_parser("followup-class-bootstrap")
     sub.add_parser("followup-checkpoint-table")
+    p_two = sub.add_parser("compare-two")
+    p_two.add_argument("--ckpt-a", required=True)
+    p_two.add_argument("--ckpt-b", required=True)
+    p_two.add_argument("--label-a", default="A")
+    p_two.add_argument("--label-b", default="B")
+    p_two.add_argument("--out-dir", default=None)
     p_all = sub.add_parser("run-all")
     p_all.add_argument("--skip-cpu", action="store_true")
     p_all.add_argument(
@@ -1251,6 +1346,10 @@ def main(argv=None) -> int:
         return cmd_followup_class_bootstrap(out, recs, ctx)
     if args.cmd == "followup-checkpoint-table":
         return cmd_followup_checkpoint_table(out, recs, ctx)
+    if args.cmd == "compare-two":
+        return cmd_compare_two(
+            args.ckpt_a, args.ckpt_b, args.label_a, args.label_b, args.out_dir or out
+        )
     if args.cmd == "run-all":
         legs = _run_all_legs(out, skip_cpu=args.skip_cpu, no_summary=args.no_summary)
         executed = [leg[-1] for leg in legs]
