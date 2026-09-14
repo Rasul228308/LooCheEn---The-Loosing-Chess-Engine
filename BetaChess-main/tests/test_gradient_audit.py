@@ -46,6 +46,9 @@ class TestScanTests:
         assert scan["nonfinite_names"] == ["0.weight"]
         assert scan["nonfinite_element_total"] >= 1
         assert scan["per_layer_max_abs_finite"] is not None
+        assert "0.weight" in scan["per_layer_l2_norm"]
+        assert scan["per_layer_nonfinite_count"]["0.weight"] >= 1
+        assert 0.0 <= scan["per_layer_zero_frac"]["0.weight"] <= 1.0
 
     def test_finite_grads_scan_clean(self):
         net = _tiny_net()

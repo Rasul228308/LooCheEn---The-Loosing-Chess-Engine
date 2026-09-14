@@ -43,6 +43,9 @@ def scan_named_grads(parameters) -> dict:
     nonfinite_names = []
     nonfinite_total = 0
     per_layer_max_abs = {}
+    per_layer_l2 = {}
+    per_layer_zero_frac = {}
+    per_layer_nonfinite = {}
     total_grad_tensors = 0
     for name, p in parameters:
         g = p.grad
@@ -55,6 +58,9 @@ def scan_named_grads(parameters) -> dict:
         if n_nonfinite:
             nonfinite_total += n_nonfinite
             nonfinite_names.append(name)
+        per_layer_nonfinite[name] = n_nonfinite
+        per_layer_zero_frac[name] = round(float((ag == 0).float().mean().item()), 8)
+        per_layer_l2[name] = round(float(g.detach().float().norm().item()), 8)
         n_finite = int(finite.sum().item())
         if n_finite:
             per_layer_max_abs[name] = float(ag[finite].max().item())
@@ -66,6 +72,9 @@ def scan_named_grads(parameters) -> dict:
         "per_layer_max_abs_finite": {
             k: round(v, 8) for k, v in per_layer_max_abs.items()
         },
+        "per_layer_l2_norm": per_layer_l2,
+        "per_layer_zero_frac": per_layer_zero_frac,
+        "per_layer_nonfinite_count": per_layer_nonfinite,
     }
 
 
