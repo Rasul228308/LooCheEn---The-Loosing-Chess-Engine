@@ -730,7 +730,7 @@ def run_diagnostics(opts):
     # family tables/plots that the caller enabled
     enabled = opts.get("enabled") or set(FAMILIES)
     family_artifacts = {}
-    meta = {"footer": prov.get("footer", "")}
+    meta = {"footer": prov.get("footer", ""), "source_dir": opts.get("source_dir")}
     for fam in FAMILIES:
         if fam not in enabled:
             continue
@@ -1190,7 +1190,92 @@ def _write_family_sampling(out, rows, regimes, meta):
         meta,
     )
     files.append(os.path.join(out, "plots", "sampling_entropy.png"))
+
+    # Observed per-game sampling ledger (P3C) when present in the source.
+    ledger = _load_sampling_ledger(meta.get("source_dir"))
+    if ledger:
+        led_rows = []
+        for it in sorted(ledger):
+            a = ledger[it]
+            sel = a["selected"] or 1
+            led_rows.append(
+                {
+                    "iteration": it,
+                    "games": a["games"],
+                    "stored_positions": a["stored"],
+                    "selected_positions": a["selected"],
+                    "observed_retention": (
+                        round(a["selected"] / a["stored"], 4) if a["stored"] else None
+                    ),
+                    "mean_game_length": (
+                        round(a["game_length_sum"] / a["games"], 2)
+                        if a["games"]
+                        else None
+                    ),
+                    "early_frac": round(a["early"] / sel, 4),
+                    "middle_frac": round(a["middle"] / sel, 4),
+                    "late_frac": round(a["late"] / sel, 4),
+                    "sampling_limit": a["max_limit"],
+                }
+            )
+        tpath = os.path.join(out, "tables", "sampling_ledger_per_iteration.csv")
+        _write_csv_rows(tpath, led_rows, None)
+        line_chart(
+            os.path.join(out, "plots", "sampling_ledger_observed.png"),
+            {
+                "observed retention (selected/stored)": [
+                    (r["iteration"], r["observed_retention"]) for r in led_rows
+                ],
+                "late-game selected share": [
+                    (r["iteration"], r["late_frac"]) for r in led_rows
+                ],
+            },
+            "Observed per-game sampling ledger (P3C)",
+            "fraction",
+            meta,
+            direction_note="observed, not rule-predicted",
+        )
+        files += [tpath, os.path.join(out, "plots", "sampling_ledger_observed.png")]
     return files
+
+
+def _load_sampling_ledger(source_dir):
+    """Aggregate observed per-game sampling ledgers under datasets/iter*/."""
+    if not source_dir:
+        return {}
+    import glob as _glob
+
+    out = {}
+    for path in _glob.glob(
+        os.path.join(source_dir, "datasets", "iter*", "_sampling_ledger_worker_*.jsonl")
+    ):
+        m = re.search(r"iter(\d+)", os.path.basename(os.path.dirname(path)))
+        it = int(m.group(1)) if m else None
+        if it is None:
+            continue
+        agg = out.setdefault(
+            it,
+            {
+                "games": 0,
+                "stored": 0,
+                "selected": 0,
+                "early": 0,
+                "middle": 0,
+                "late": 0,
+                "game_length_sum": 0,
+                "max_limit": 0,
+            },
+        )
+        for r in _jsonl(path):
+            agg["games"] += 1
+            agg["stored"] += int(r.get("stored_positions") or 0)
+            agg["selected"] += int(r.get("selected_positions") or 0)
+            agg["early"] += int(r.get("early_selected") or 0)
+            agg["middle"] += int(r.get("middle_selected") or 0)
+            agg["late"] += int(r.get("late_selected") or 0)
+            agg["game_length_sum"] += int(r.get("game_length") or 0)
+            agg["max_limit"] = max(agg["max_limit"], int(r.get("sampling_limit") or 0))
+    return out
 
 
 def _write_family_representation(out, rows, regimes, meta):
@@ -1861,6 +1946,7 @@ def main(argv=None) -> int:
         "book_full_rows": extra_full,
         "gradient_audit": args.gradient_audit,
         "activation_probe": args.activation_probe,
+        "source_dir": source_dir,
     }
     out = run_diagnostics(opts)
     if args.backfill_book_predictions:

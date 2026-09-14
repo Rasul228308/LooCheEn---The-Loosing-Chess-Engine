@@ -8,6 +8,7 @@ here, so existing callers and tests keep working unchanged. Backend selection:
 env ``BETACHESS_MCTS_BACKEND`` -> ``settings.json`` ``mcts.backend`` -> legacy.
 """
 
+import hashlib
 import json
 import os
 import time
@@ -99,6 +100,45 @@ def _keep_within_game(dataset: list, max_positions: int) -> list:
         return dataset
     keep = _evenly_spaced_keep(len(dataset), int(max_positions))
     return [dataset[i] for i in keep]
+
+
+def build_sampling_ledger_row(
+    iteration, cpu, game_idx, model_hash, game_length, keep_idx,
+    selected_plies, termination_reason, unique_position_count, max_ppg,
+):
+    """Compact observed per-game sampling evidence (P3C). Pure/testable."""
+    total = int(game_length) if game_length else 0
+    third = total / 3.0 if total else 0.0
+    early = mid = late = 0
+    for ply in selected_plies:
+        if third and ply < third:
+            early += 1
+        elif third and ply < 2 * third:
+            mid += 1
+        else:
+            late += 1
+    return {
+        "schema": "sampling_ledger_v1",
+        "game_id": f"iter{iteration}_cpu{cpu}_g{game_idx}",
+        "worker_id": cpu,
+        "iteration": int(iteration),
+        "model_hash": model_hash,
+        "game_length": total,
+        "stored_positions": len(keep_idx),
+        "selected_positions": len(selected_plies),
+        "selected_index_hash": hashlib.sha1(
+            ",".join(str(i) for i in keep_idx).encode("utf-8")
+        ).hexdigest()[:16],
+        "first_selected_ply": (selected_plies[0] if selected_plies else None),
+        "last_selected_ply": (selected_plies[-1] if selected_plies else None),
+        "early_selected": early,
+        "middle_selected": mid,
+        "late_selected": late,
+        "termination_reason": termination_reason,
+        "unique_position_count": unique_position_count,
+        "sampling_mode": POSITION_SAMPLING_MODE if int(max_ppg) > 0 else "all_plies",
+        "sampling_limit": int(max_ppg),
+    }
 
 
 def UCT_search(
@@ -196,6 +236,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
     aggregator = None
     gate_records = []
     gate_records_sealed = 0
+    ledger_records = []  # P3C observed per-game sampling ledger (buffered, flushed once)
     gate_run_id = None
     gate_model_hash = None
     gate_search_hash = None
@@ -334,8 +375,28 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         max_ppg = check_sampling_config(
             params.get("max_positions_per_game"), params.get("position_sampling_mode")
         )
+        stored_count = len(dataset)
         if max_ppg > 0:
+            keep_idx = _evenly_spaced_keep(stored_count, max_ppg)
             dataset = _keep_within_game(dataset, max_ppg)
+        else:
+            keep_idx = list(range(stored_count))
+        selected_plies = [int(row[4]) for row in dataset]
+        _gate_last = gate_records[-1] if (gate_enabled and gate_records) else None
+        ledger_records.append(
+            build_sampling_ledger_row(
+                iteration=iteration,
+                cpu=cpu,
+                game_idx=game_idx,
+                model_hash=gate_model_hash,
+                game_length=total_plies,
+                keep_idx=keep_idx,
+                selected_plies=selected_plies,
+                termination_reason=(_gate_last or {}).get("termination_reason"),
+                unique_position_count=(_gate_last or {}).get("unique_position_count"),
+                max_ppg=max_ppg,
+            )
+        )
         kept_positions_total += len(dataset)
         for state, policy, side_to_move, root_q, current_ply in dataset:
             z_value = white_value if side_to_move == chess.WHITE else -white_value
@@ -410,6 +471,14 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
             f"mode={gate_summary['mode_effective']} -> {gate_games_path}"
         )
 
+    # P3C observed per-game sampling ledger — one atomic flush per worker.
+    if ledger_records:
+        ledger_path = os.path.join(folder, f"_sampling_ledger_worker_{cpu}.jsonl")
+        lines = "".join(json.dumps(rec, sort_keys=True) + "\n" for rec in ledger_records)
+        with open(ledger_path, "w", encoding="utf-8") as lf:
+            lf.write(lines)
+        print(f"[SAMPLING-LEDGER] worker {cpu}: {len(ledger_records)} games -> {ledger_path}")
+
     # Worker perf flush — one aggregate JSON at completion (no per-call I/O).
     _perf = {
         "cpu": cpu,
@@ -419,6 +488,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         "moves": total_moves,
         "positions": positions_generated,
         "positions_kept_after_sampling": kept_positions_total,
+        "sampling_ledger_rows": len(ledger_records),
         "max_positions_per_game": int(params.get("max_positions_per_game") or 0),
         "position_sampling_mode": POSITION_SAMPLING_MODE,
         "position_sampling_algorithm_version": POSITION_SAMPLING_VERSION,
