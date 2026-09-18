@@ -75,6 +75,7 @@ FAMILIES = [
     "context_splits",
     "training",
     "sampling",
+    "replay_age",
     "representation",
     "search_holdout",
     "resources",
@@ -132,6 +133,16 @@ def _jsonl(path):
                 yield json.loads(line)
             except (json.JSONDecodeError, ValueError):
                 continue
+
+
+def _read_lifecycle_map(source_dir):
+    """{iteration: row} from <source_dir>/training_lifecycle.jsonl (observed facts only)."""
+    out = {}
+    for row in _jsonl(os.path.join(source_dir, "training_lifecycle.jsonl")):
+        it = row.get("iteration")
+        if it is not None:
+            out[int(it)] = row
+    return out
 
 
 def _num(value):
@@ -321,6 +332,25 @@ def _earliest_with(d, keys):
     )
 
 
+def _replay_age_iters(source_dir, lifecycle):
+    """Iterations with an observed replay-provenance record (glob only, cheap)."""
+    iters = []
+    for path in glob.glob(
+        os.path.join(source_dir, "datasets", "iter*", "_replay_provenance_sources.jsonl")
+    ):
+        m = re.search(r"iter(\d+)", os.path.dirname(path))
+        if m:
+            iters.append(int(m.group(1)))
+    for it, row in (lifecycle or {}).items():
+        if isinstance(row, dict) and row.get("replay_provenance"):
+            iters.append(int(it))
+    return sorted(set(iters))
+
+
+def _replay_age_present(source_dir, lifecycle):
+    return bool(_replay_age_iters(source_dir, lifecycle))
+
+
 def _build_availability(
     source_dir, lifecycle, book_tele, book_full, suite_iters, perf, holdout
 ):
@@ -398,10 +428,30 @@ def _build_availability(
         "earliest_iteration": None,
     }
     a["replay_age_distribution"] = {
-        "status": "UNAVAILABLE",
-        "reason": "data loader records only aggregate replay_rows_loaded, not per-row age; "
-        "requires loader instrumentation in a future run",
-        "earliest_iteration": None,
+        "status": (
+            "AVAILABLE"
+            if _replay_age_present(source_dir, lifecycle)
+            else "BACKFILL_AVAILABLE"
+        ),
+        "reason": (
+            None
+            if _replay_age_present(source_dir, lifecycle)
+            else "no groups observed in this source: datasets/iter*/_replay_provenance_sources.jsonl "
+            "is absent and training_lifecycle.jsonl carries no replay_provenance summary",
+        ),
+        "prerequisites": (
+            None
+            if _replay_age_present(source_dir, lifecycle)
+            else "a run performed after the P4-extension instrumentation landed (recorder is "
+            "default-on); historical runs cannot be backfilled because the loader never recorded "
+            "insertion iterations, and age is explicitly NOT estimated from directory names"
+        ),
+        "granularity": "shard-group (insertion iteration) — not per board row",
+        "earliest_iteration": (
+            min(_replay_age_iters(source_dir, lifecycle))
+            if _replay_age_iters(source_dir, lifecycle)
+            else None
+        ),
     }
     a["source_mix_distribution"] = {
         "status": "PARTIAL",
@@ -671,6 +721,23 @@ def _metric_dictionary():
             "definition": "mean entropy of per-game self-play target policies",
             "source": "training_lifecycle.jsonl",
         },
+        {
+            "metric": "replay_rows_retained_age_bucket",
+            "unit": "rows",
+            "direction": "context needed",
+            "definition": "replay rows retained in the training window per replay-age bucket "
+            "(current, 1-2, 3-5, 6-10, 11+ iterations); group-level observed deltas that sum to "
+            "the retained replay window",
+            "source": "datasets/iter*/_replay_provenance_sources.jsonl",
+        },
+        {
+            "metric": "replay_age_availability",
+            "unit": "enum",
+            "direction": "context needed",
+            "definition": "OBSERVED_AT_SHARD_GROUP_LEVEL | PARTIAL | LEGACY_AGE_UNAVAILABLE | "
+            "UNAVAILABLE; legacy groups never have their age estimated",
+            "source": "datasets/iter*/_replay_provenance_sources.jsonl",
+        },
     ]
 
 
@@ -748,7 +815,11 @@ def run_diagnostics(opts):
     # family tables/plots that the caller enabled
     enabled = opts.get("enabled") or set(FAMILIES)
     family_artifacts = {}
-    meta = {"footer": prov.get("footer", ""), "source_dir": opts.get("source_dir")}
+    meta = {
+        "footer": prov.get("footer", ""),
+        "source_dir": opts.get("source_dir"),
+        "lifecycle_rows": opts.get("lifecycle_rows") or {},
+    }
     for fam in FAMILIES:
         if fam not in enabled:
             continue
@@ -1296,6 +1367,235 @@ def _load_sampling_ledger(source_dir):
     return out
 
 
+# ---------------------------------------------------------------------------
+# replay provenance / age (P4-extension instrumentation)
+# ---------------------------------------------------------------------------
+
+
+def _load_replay_provenance(source_dir, lifecycle=None):
+    """Aggregate observed replay-provenance records per iteration.
+
+    Two observed sources, in priority order:
+      1. ``<source>/datasets/iter*/_replay_provenance_sources.jsonl`` — the primary
+         group-level observation written by ``beta_chess/replay_provenance.py``.
+      2. the ``replay_provenance`` summary embedded in ``training_lifecycle.jsonl``
+         (used when the per-iteration observation file is absent).
+
+    Returns ``{iteration: {"source", "summary", "rows", "externals"}}``. Legacy
+    groups keep ``LEGACY_AGE_UNAVAILABLE`` — age is never estimated.
+    """
+    out = {}
+    for path in sorted(
+        glob.glob(os.path.join(source_dir, "datasets", "iter*", "_replay_provenance_sources.jsonl"))
+    ):
+        m = re.search(r"iter(\d+)", os.path.dirname(path))
+        if not m:
+            continue
+        it = int(m.group(1))
+        records = list(_jsonl(path))
+        recs = [r for r in records if r.get("source_class") == "replay"]
+        # rows_running_after_cap is a running total per step; the newest group is
+        # first in the observed walk, so a descending walk yields additive deltas
+        # whose sum equals the final retained replay window.
+        prev = 0
+        for r in sorted(recs, key=lambda x: -(x.get("insertion_iteration") or 0)):
+            cur = int(r.get("rows_running_after_cap") or 0)
+            r["_retained_delta"] = max(0, cur - prev)
+            prev = cur
+        buckets = {}
+        for r in recs:
+            label = r.get("age_bucket") or "unavailable"
+            b = buckets.setdefault(
+                label,
+                {
+                    "n_source_groups": 0,
+                    "rows_loaded": 0,
+                    "rows_retained": 0,
+                    "rows_discarded_by_cap": 0,
+                },
+            )
+            b["n_source_groups"] += 1
+            b["rows_loaded"] += int(r.get("rows_loaded") or 0)
+            b["rows_retained"] += int(r.get("_retained_delta") or 0)
+            b["rows_discarded_by_cap"] += int(r.get("rows_discarded_by_cap") or 0)
+        observed = sum(1 for r in recs if r.get("age_status") == "OBSERVED")
+        ages = [r.get("age_iterations") for r in recs if r.get("age_iterations") is not None]
+        out[it] = {
+            "source": "replay_provenance_jsonl",
+            "path": path.replace("\\", "/"),
+            "rows": recs,
+            "externals": [r for r in records if r.get("source_class") == "external"],
+            "summary": {
+                "n_source_groups": len(recs),
+                "age_buckets": buckets,
+                "age_min": min(ages) if ages else None,
+                "age_max": max(ages) if ages else None,
+                "replay_rows_loaded_raw": sum(int(r.get("rows_loaded") or 0) for r in recs),
+                "replay_rows_retained": prev,
+                "replay_window_cap": (recs[-1].get("replay_window_cap") if recs else None),
+                "observed_groups": observed,
+                "legacy_groups": len(recs) - observed,
+                "availability": (
+                    "OBSERVED_AT_SHARD_GROUP_LEVEL"
+                    if recs and observed == len(recs)
+                    else "PARTIAL"
+                    if observed
+                    else "LEGACY_AGE_UNAVAILABLE"
+                    if recs
+                    else "UNAVAILABLE"
+                ),
+            },
+        }
+    for it, row in sorted((lifecycle or {}).items()):
+        if it in out or not isinstance(row, dict):
+            continue
+        summ = row.get("replay_provenance")
+        if not summ:
+            continue
+        out[it] = {
+            "source": "training_lifecycle_summary",
+            "path": "training_lifecycle.jsonl",
+            "rows": [],
+            "externals": [],
+            "summary": {
+                "n_source_groups": summ.get("n_source_groups"),
+                "age_buckets": {
+                    k: {
+                        "n_source_groups": v.get("n_source_groups"),
+                        "rows_loaded": v.get("rows_loaded"),
+                        "rows_retained": v.get("rows_retained"),
+                        "rows_discarded_by_cap": v.get("rows_discarded_by_cap"),
+                    }
+                    for k, v in (summ.get("age_buckets_detail") or {}).items()
+                },
+                "age_min": None,
+                "age_max": None,
+                "replay_rows_loaded_raw": summ.get("replay_rows_loaded_raw"),
+                "replay_rows_retained": summ.get("replay_rows_retained"),
+                "replay_window_cap": summ.get("replay_window_cap"),
+                "observed_groups": None,
+                "legacy_groups": None,
+                "availability": summ.get("per_row_age_availability"),
+            },
+        }
+    return out
+
+
+def _write_family_replay_age(out, rows, regimes, meta):
+    """Replay age/source exposure family (group-level observed provenance)."""
+    prov = _load_replay_provenance(meta.get("source_dir"), meta.get("lifecycle_rows"))
+    files = []
+    if not prov:
+        p = os.path.join(out, "availability", "replay_age_availability.md")
+        write(
+            p,
+            "# Replay age / provenance — UNAVAILABLE\n\n"
+            "No `datasets/iter*/_replay_provenance_sources.jsonl` and no `replay_provenance` "
+            "lifecycle summary were found for this source. Per-age replay exposure is reported "
+            "UNAVAILABLE rather than estimated from directory names or file timestamps.\n\n"
+            "The recorder is default-on (`BETACHESS_REPLAY_PROVENANCE=1`); it is written for "
+            "runs performed after the P4-extension instrumentation landed.\n",
+        )
+        return [p]
+
+    buckets_order = ["current", "1-2", "3-5", "6-10", "11+", "unavailable"]
+    table_rows = []
+    for it in sorted(prov):
+        s = prov[it]["summary"]
+        rec = {
+            "iteration": it,
+            "observation_source": prov[it]["source"],
+            "availability": s["availability"],
+            "n_source_groups": s["n_source_groups"],
+            "age_min": s["age_min"],
+            "age_max": s["age_max"],
+            "replay_rows_loaded_raw": s["replay_rows_loaded_raw"],
+            "replay_rows_retained": s["replay_rows_retained"],
+            "replay_window_cap": s["replay_window_cap"],
+            "legacy_groups": s["legacy_groups"],
+        }
+        for b in buckets_order:
+            v = (s.get("age_buckets") or {}).get(b) or {}
+            rec[f"rows_loaded_{b}"] = v.get("rows_loaded")
+            rec[f"rows_retained_{b}"] = v.get("rows_retained")
+        table_rows.append(rec)
+    tpath = os.path.join(out, "tables", "replay_age_per_iteration.csv")
+    _write_csv_rows(tpath, table_rows, None)
+    files.append(tpath)
+    jpath = os.path.join(out, "tables", "replay_age_per_iteration.json")
+    _json_dump(jpath, table_rows)
+    files.append(jpath)
+
+    series = {
+        f"retained rows age {b}": [
+            (it, (prov[it]["summary"].get("age_buckets") or {}).get(b, {}).get("rows_retained"))
+            for it in sorted(prov)
+        ]
+        for b in buckets_order
+    }
+    ppath = os.path.join(out, "plots", "replay_age.png")
+    line_chart(
+        ppath,
+        series,
+        "Observed replay exposure by age bucket (group-level, not per-row)",
+        "rows retained in the replay window",
+        meta,
+        direction_note=(
+            "age = selection_iteration - insertion_iteration; legacy groups are never estimated"
+        ),
+    )
+    files.append(ppath)
+
+    obs_sources = sorted({v["source"] for v in prov.values()})
+    legacy_iters = [
+        it for it in sorted(prov) if prov[it]["summary"]["availability"] == "LEGACY_AGE_UNAVAILABLE"
+    ]
+    latest = prov[max(prov)]
+    md = [
+        "# Replay age / provenance",
+        "",
+        f"- iterations with observed provenance records: **{len(prov)}**",
+        f"- observation sources: {', '.join(obs_sources)}",
+        f"- latest iteration {max(prov)}: availability {latest['summary']['availability']}, "
+        f"{latest['summary']['n_source_groups']} source groups",
+        f"- replay window cap (last recorded): {latest['summary']['replay_window_cap']}",
+        f"- iterations with legacy (age-unavailable) groups: {legacy_iters or 'none'}",
+        "",
+        "Boundaries: age = `selection_iteration - insertion_iteration` iterations; buckets are",
+        "`current` (0), `1-2`, `3-5`, `6-10`, `11+`. Rows inside one `datasets/iterK` group share",
+        "the insertion iteration, so age is exact per group and no board tensor is duplicated.",
+        "A group is labelled OBSERVED only when the arm's own `training_lifecycle.jsonl`",
+        "corroborates the insertion directory; otherwise age is `LEGACY_AGE_UNAVAILABLE` and is",
+        "never inferred. Per-bucket `rows_retained` are additive deltas and sum to the retained",
+        "window. External rows carry `NOT_APPLICABLE_EXTERNAL` (not iteration-indexed).",
+        "",
+        "Descriptive data-exposure evidence only — not a strength, promotion, or adoption signal.",
+    ]
+    mpath = os.path.join(out, "reports", "replay_age.md")
+    write(mpath, "\n".join(md) + "\n")
+    files.append(mpath)
+    apath = os.path.join(out, "availability", "replay_age_availability.md")
+    write(
+        apath,
+        "\n".join(
+            [
+                "# Replay age availability",
+                "",
+                "| iteration | observation source | availability | groups | legacy groups |",
+                "|---|---|---|---:|---:|",
+            ]
+            + [
+                f"| {it} | {prov[it]['source']} | {prov[it]['summary']['availability']} | "
+                f"{prov[it]['summary']['n_source_groups']} | {prov[it]['summary']['legacy_groups']} |"
+                for it in sorted(prov)
+            ]
+        )
+        + "\n",
+    )
+    files.append(apath)
+    return files
+
+
 def _write_family_representation(out, rows, regimes, meta):
     files = []
     finite = {
@@ -1730,6 +2030,7 @@ FAMILY_WRITERS = {
     "context_splits": _write_family_context_splits,
     "training": _write_family_training,
     "sampling": _write_family_sampling,
+    "replay_age": _write_family_replay_age,
     "representation": _write_family_representation,
     "search_holdout": _write_family_search_holdout,
     "resources": _write_family_resources,
@@ -1845,8 +2146,19 @@ def build_monitor60_inputs(exp_path=None):
             "reason": "evaluator rows did not retain per-position ply metadata",
         },
         "replay_age_distribution": {
-            "status": "UNAVAILABLE",
-            "reason": "loader records aggregate replay_rows_loaded only; per-row age not captured",
+            "status": "AVAILABLE" if _replay_age_iters(arm, None) else "BACKFILL_AVAILABLE",
+            "granularity": "shard-group (insertion iteration) — not per board row",
+            "reason": None
+            if _replay_age_iters(arm, None)
+            else "no datasets/iter*/_replay_provenance_sources.jsonl in this arm; recorder landed "
+            "with the P4-extension instrumentation, so earlier iterations cannot be backfilled "
+            "(age is never estimated from directory names)",
+            "prerequisites": None
+            if _replay_age_iters(arm, None)
+            else "a run performed after the P4-extension instrumentation landed",
+            "earliest_iteration": (
+                min(_replay_age_iters(arm, None)) if _replay_age_iters(arm, None) else None
+            ),
         },
         "source_mix_distribution": {
             "status": "PARTIAL",
@@ -2053,6 +2365,7 @@ def main(argv=None) -> int:
         "gradient_audit": args.gradient_audit,
         "activation_probe": args.activation_probe,
         "source_dir": source_dir,
+        "lifecycle_rows": _read_lifecycle_map(source_dir),
     }
     out = run_diagnostics(opts)
     if args.backfill_book_predictions:

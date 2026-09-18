@@ -33,6 +33,7 @@ generated outputs never live in `tools/` — they go to `diagnostics/` or `logs/
 | Analysis/eval | `architecture_report.py` | active config vs dataclass defaults vs checkpoint architecture verification |
 | Analysis/eval | `activation_probe.py` | frozen-probe compact per-layer activation summaries (read-only) |
 | Analysis/eval | `replay_data_report.py` | read-only replay/data-exposure measurement (age UNAVAILABLE, not estimated) |
+| Analysis/eval | `performance_decomposition.py` | read-only stage + self-play subcomponent decomposition (per-worker medians; descriptive only, not an optimization decision) |
 | Diagnostics | `generate_diagnostics.py` | default-all navigable diagnostics generator (tables/PNGs/manifests/availability/INDEX) |
 | Analysis/eval | `audit.py` | holdout + anchor/SPRT audit orchestrator |
 | Analysis/eval | `audit_evaluator.py` | evaluator integrity audit |
@@ -56,6 +57,57 @@ generated outputs never live in `tools/` — they go to `diagnostics/` or `logs/
 Conventions: run as `python -m tools.<name>` from the repo root so imports
 resolve; tools never hardcode absolute paths. See `tools/repo_cleanup_plan.md`
 for the disposition of superseded/transitional scripts.
+
+## Replay-age provenance (P4 extension)
+
+`beta_chess/replay_provenance.py` records the observed provenance of the replay
+window per training iteration: insertion iteration, selection iteration,
+generator checkpoint hash (where the arm's own `training_lifecycle.jsonl`
+corroborates it), current/replay/external classification, effective keep ratio,
+and rows entering/retained by the replay cap. Records are written once per
+iteration, atomically, to `datasets/iter<N>/_replay_provenance_sources.jsonl`
+(gitignored), and a compact summary is embedded in `training_lifecycle.jsonl`.
+
+- Age is `selection_iteration - insertion_iteration` in iterations; buckets are
+  `current` (0), `1-2`, `3-5`, `6-10`, `11+` (exact boundaries in
+  `AGE_BUCKETS`).
+- Age is authoritative ONLY for newly instrumented rows. Legacy groups with no
+  corroborating lifecycle row are marked `LEGACY_AGE_UNAVAILABLE` and their age
+  is never estimated from directory names or file timestamps. External rows are
+  `NOT_APPLICABLE_EXTERNAL` (not iteration-indexed).
+- The recorder is default-on (`BETACHESS_REPLAY_PROVENANCE=1`); set `=0` to
+  disable. It is observational only: it never changes row selection, the replay
+  cap, source weights, or ordering (tested by
+  `tests/test_replay_provenance.py::LoaderIntegrationTests`).
+- The diagnostics family is `--replay_age` in `tools/generate_diagnostics.py`
+  (`tables/replay_age_per_iteration.csv`, `plots/replay_age.png`,
+  `reports/replay_age.md`, availability matrix row `replay_age_distribution`).
+
+## Performance decomposition (P4 Phase C; measurement only)
+
+`python tools/performance_decomposition.py --source-dir <arm_root> [--source-dir
+<arm2>] [--run-id <id>]` reads `perf_iteration_*.jsonl` and
+`datasets/iter*/_perf_worker_*.json` and writes `tables/*.csv|.json`,
+`reports/performance_decomposition.md`, and `plots/*.png` **only beneath the
+requested run root**.
+
+- Stage medians rank self-play / training / benchmark / shadow-SPRT wall time.
+- Self-play is decomposed with **per-worker medians** because workers run in
+  parallel: an iteration's self-play wall is `max(worker_wall_s)`, so phases
+  summed across workers are parallel aggregate work, reported separately
+  (`phase_seconds_summed_across_workers_median`), never as wall time.
+- Throughput (`nn_evals_per_s`, `mcts_reads_per_s`, `positions_per_s`) is a
+  per-iteration rate: that iteration's work over that iteration's slowest
+  worker wall, median across iterations. `*_total` fields sum across
+  iterations.
+- Dimensions that existing telemetry does not record (leaf-dedup rate, TT
+  hit/miss, GPU/CPU utilization, discrete native->Python dispatch wait) are
+  reported as explicit `UNAVAILABLE`/`PARTIAL` entries with reasons — never
+  estimated.
+- Interpretation rule: the profiler is descriptive evidence. Measured
+  bottlenecks do not justify an optimization; the combined MCTS+NN figure does
+  not prove that Rust search or NN inference alone is the bottleneck, and no
+  optimization is performed in this pass.
 
 Pre-commit: the Git root is the OUTER folder and tracked source lives under
 `BetaChess-main/`. `.pre-commit-config.yaml` (repo root) pins the ruff hook

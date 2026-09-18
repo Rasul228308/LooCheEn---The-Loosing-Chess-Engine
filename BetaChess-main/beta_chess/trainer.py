@@ -173,6 +173,8 @@ def train(net, dataset, iteration=0, cfg=None):
     _source_histogram = {}
     codes, counts = np.unique(cd.sources, return_counts=True)
     _source_histogram = {int(c): int(n) for c, n in zip(codes, counts, strict=False)}
+    _fresh_slice_rows = len(cd)  # current-generation slice, BEFORE replay mixing
+    _replay_provenance_summary = None
 
     _t0 = time.time()
     ablation_pool = getattr(rt, "ablation_pool", None) or "mixture" if getattr(rt, "ablation_pool", None) is not None else None
@@ -183,6 +185,11 @@ def train(net, dataset, iteration=0, cfg=None):
         previous_games, external_cd, lichess_exhausted = None, None, False
         print(f"[Ablation] ablation_pool={ablation_pool}: internal replay/external mixing skipped")
     else:
+        # P4-extension observability: open a bounded recorder for this iteration's
+        # replay selection. Observational only (never changes selection/caps).
+        from beta_chess import replay_provenance as _replay_provenance
+
+        _replay_provenance.begin(iteration)
         previous_games = load_some_previous_games(iteration - 1)
         if previous_games is not None and len(previous_games) > 0:
             cd = _concat_columnar([cd, previous_games])
@@ -206,6 +213,15 @@ def train(net, dataset, iteration=0, cfg=None):
         print(
             f"[TIMING] load_external_training_rows = {time.time() - _t0:.1f}s, "
             f"{len(external_cd) if external_cd is not None else 0} rows"
+        )
+        # Close the provenance recorder: writes the compact per-group JSONL under
+        # datasets/iter{N}/ and returns the lifecycle summary (never raises).
+        try:
+            _replay_provenance.record_external_rows(external_cd)
+        except Exception as _prov_exc:  # pragma: no cover - observability only
+            print(f"[REPLAY-PROVENANCE] external row record skipped: {_prov_exc}")
+        _replay_provenance_summary = _replay_provenance.finish(
+            iteration, current_generation_rows=_fresh_slice_rows
         )
     # Columnar arrays need no early-free dance: dropping the references
     # here frees plain numpy buffers (the legacy rows/external objects that
@@ -1030,6 +1046,7 @@ def train(net, dataset, iteration=0, cfg=None):
             "max_train_positions": max_train,
             "external_rows_loaded": _external_rows_loaded,
             "replay_rows_loaded": _replay_rows_loaded,
+            "replay_provenance": _replay_provenance_summary,
             "effective_epochs": int(t.num_epochs),
             "effective_batch_size": int(batch_size),
             "effective_grad_accum": int(accum_steps),

@@ -343,6 +343,9 @@ def _record_training_lifecycle(iteration, input_path, output_path, train_metrics
         "effective_replay_window": _effective_replay_window(),
         "external_data_count": train_metrics.get("external_rows_loaded"),
         "replay_rows_loaded": train_metrics.get("replay_rows_loaded"),
+        # P4-extension: compact observed replay provenance/age summary (group-level;
+        # legacy rows stay explicitly age-unavailable). Observability only.
+        "replay_provenance": train_metrics.get("replay_provenance"),
         "device": str(DEVICE),
         # Per-checkpoint monitoring (2026-08-29: these were computed in
         # train_metrics but NOT persisted — fixed so the next block records

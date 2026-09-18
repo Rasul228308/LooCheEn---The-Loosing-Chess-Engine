@@ -1111,10 +1111,23 @@ def load_some_previous_games(iteration):
     loaded_cd = None
     total_loaded_files = 0
 
+    # P4-extension observability: record the provenance/age of each replay group
+    # the loop below already selects. Pure bookkeeping (no RNG use, no ordering
+    # or cap change); None when the recorder is disabled.
+    _prov = None
+    try:
+        from beta_chess import replay_provenance as _rp
+
+        _prov = _rp.current()
+    except Exception:
+        _prov = None
+
     for prev_iter in range(iteration, -1, -1):
         prev_iter_folder = f"datasets/iter{prev_iter}"
 
         if not os.path.exists(prev_iter_folder):
+            if _prov is not None:
+                _prov.note_missing_dir(prev_iter)
             continue
 
         all_files = [
@@ -1129,15 +1142,22 @@ def load_some_previous_games(iteration):
         print(f"loading {num_files_to_load} files from iter{prev_iter}")
 
         if num_files_to_load < 1:
+            if _prov is not None:
+                _prov.note_stop(
+                    prev_iter, "keep_ratio_zero" if all_files else "no_replay_shard_files"
+                )
             break
 
         files_to_load = random.sample(all_files, num_files_to_load)
 
+        rows_before = 0 if loaded_cd is None else len(loaded_cd)
+        rows_loaded = 0
         for file in files_to_load:
             try:
                 cd = _load_training_shard(file, "self_play")
                 if cd is not None and len(cd) > 0:
                     loaded_cd = cd if loaded_cd is None else _concat_columnar([loaded_cd, cd])
+                    rows_loaded += len(cd)
             except Exception as e:
                 print(f"Error loading {file}: {e}")
 
@@ -1145,6 +1165,18 @@ def load_some_previous_games(iteration):
         # stays bounded while walking back through the iteration folders.
         if loaded_cd is not None:
             loaded_cd = _cap_columnar(loaded_cd, _max_replay)
+
+        if _prov is not None:
+            _prov.record_replay_group(
+                insertion_iteration=prev_iter,
+                keep_ratio=keep_ratio,
+                files_considered=len(all_files),
+                files_selected=num_files_to_load,
+                rows_loaded=rows_loaded,
+                rows_before_cap=rows_before,
+                rows_after_cap=0 if loaded_cd is None else len(loaded_cd),
+                replay_window_cap=int(_max_replay),
+            )
 
     print(f"loaded {total_loaded_files} files")
     return loaded_cd

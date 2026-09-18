@@ -1,0 +1,128 @@
+{
+  "schema": "p4_matched_sampling_control_extension_protocol_v1",
+  "title": "Matched sample40 vs all-position control - c11-c20 extension protocol",
+  "status": "FROZEN_BEFORE_TRAINING",
+  "additive_to": "protocols/matched_control_design.md",
+  "basis": {
+    "permitted_iterations_per_arm": [10, 20],
+    "c10_result": "overall inconclusive",
+    "c10_evidence": {
+      "depths_verified": "10/10 per arm",
+      "overall_book_delta": "+0.0073 [-0.0116, +0.0271] (inconclusive)",
+      "won_class_delta": "+0.0377 [+0.0132, +0.0634] (resolved, sample40 better)",
+      "lost_class_delta": "-0.0303 [-0.0598, +0.0007] (borderline)",
+      "arena_sample40_vs_control": "0.544 / 1000 games (inconclusive, diagnostic only)"
+    }
+  },
+  "extension": {
+    "target_total_depths": 20,
+    "new_depths": "c11-c20",
+    "anchor_policy": "continue from existing shared immutable anchor lineage; no new anchor, no restart, no checkpoint substitution",
+    "recipe_changes": "none (no recipe, metric, threshold, or selection-rule change)",
+    "arms": {
+      "sample40_evenly_spaced": {
+        "max_positions_per_game": 40,
+        "sampling_mode": "evenly_spaced_v1"
+      },
+      "control_all_positions": {
+        "max_positions_per_game": 0,
+        "sampling_mode": "all_rows"
+      }
+    }
+  },
+  "pre_extension_provenance": {
+    "anchor_sha256": "ed1a4c6447b76338ba2dbb8aee18796858bcdc6b3e0e4a60d00f95d16ba4398b",
+    "control_c10_output_iter246_sha256": "a20b9c9b89482c1872159be667e682d0d0182a7b9b25a06e9f975d3834fb2ee6",
+    "sample40_c10_output_iter246_sha256": "e80d35567f0016e3a0d9fc266683b6b02ae61d74f9cce0ef006ef85d6940ae97",
+    "settings_sha256": "ec10c8acc55b921dcf338b82ddcc955eb171615271279de547e3e2672442afbf",
+    "search_suite_sha256": "c2aff2943620be4e4f9f1e66b881da61f1e8453944b34c4b47b7c85d751a6a2d",
+    "book_corpus_sha256": "b83d1366560fe71c45ba4fc027520b6dcbbf2070648905b3e3532c5b3909f7c2",
+    "git_sha_at_freeze": "04f692c327598c5f37ee9bec44333427fca3ec2c",
+    "replay_provenance_schema": "replay_provenance_v1",
+    "replay_provenance_version": 1,
+    "sampling_ledger_schema": "sampling_ledger_v1",
+    "gradient_audit_schema": "gradient_audit_v1"
+  },
+  "observability": {
+    "replay_provenance": {
+      "module": "beta_chess/replay_provenance.py",
+      "default": "enabled",
+      "opt_out_env": "BETACHESS_REPLAY_PROVENANCE=0",
+      "record_file": "datasets/iter<N>/_replay_provenance_sources.jsonl",
+      "lifecycle_field": "replay_provenance",
+      "age_buckets": ["current", "1-2", "3-5", "6-10", "11+"],
+      "legacy_policy": "LEGACY_AGE_UNAVAILABLE - age never estimated from directory names or timestamps",
+      "external_policy": "NOT_APPLICABLE_EXTERNAL",
+      "changes_selection": false
+    },
+    "gradient_audit": {
+      "env": "BETACHESS_GRADIENT_AUDIT=1",
+      "scope": "isolated matched-control driver environment per arm",
+      "per_arm_file": "gradient_audit_<arm>.jsonl",
+      "settings_json_untouched": true
+    },
+    "activation_probe": {
+      "probe_list": "frozen list/hash, identical for both arms",
+      "cadence": "final c20 checkpoint"
+    },
+    "sampling_ledger": {
+      "schema": "sampling_ledger_v1",
+      "mode": "buffered, per-game, atomic flush"
+    },
+    "performance_decomposition": {
+      "tool": "tools/performance_decomposition.py",
+      "c1_c10_baseline_run": "diagnostics/runs/p4_perf_decomposition",
+      "role": "descriptive measurement only; no optimization performed",
+      "required_language": "the combined MCTS+NN figure must not be presented as proof that Rust search or NN inference alone is the bottleneck"
+    }
+  },
+  "endpoint": {
+    "primary": "c20 checkpoint per arm",
+    "intermediate_c11_c19": "diagnostic trajectory evidence only; no post-hoc winner selection",
+    "bootstrap": {"resamples": 10000, "seed": 7, "paired_per_fen": true}
+  },
+  "classifications": [
+    "SAMPLE40_BROADLY_FAVORABLE",
+    "SAMPLE40_CLASS_TRADEOFF",
+    "ALL_POSITIONS_BROADLY_FAVORABLE",
+    "ALL_POSITIONS_CLASS_TRADEOFF",
+    "INCONCLUSIVE",
+    "MIXED_EXTERNAL_EVIDENCE",
+    "OPERATIONAL_FAILURE"
+  ],
+  "analysis_rules": [
+    "won and lost class conclusions are never averaged into a favourable aggregate narrative when they disagree",
+    "no direct arena-strength claim; direct arena is diagnostic-only and never a promotion or adoption signal",
+    "no automatic promotion, production adoption, or checkpoint selection",
+    "a class tradeoff is not equivalent to overall model improvement",
+    "a non-firing catastrophic-deterioration gate is not evidence of efficacy",
+    "replay age is observed only for newly instrumented data; legacy rows remain explicitly unavailable",
+    "GradScaler-contained skipped steps are reported separately from loss/parameter instability",
+    "matched 20-iteration comparison from one shared immutable anchor; no architecture-scale, replay-scale, or bot-data conclusion"
+  ],
+  "hard_stops": [
+    "checkpoint output hash equals input hash on a claimed-completed iteration",
+    "broken lineage or missing required lifecycle/checkpoint evidence",
+    "missing required book/suite/holdout/ledger/audit/performance record for a completed depth",
+    "non-finite loss",
+    "non-finite parameters after an optimizer attempt",
+    "gradient-audit write failure or undeterminable post-step finiteness",
+    "invalid sparse-policy integrity",
+    "sampling/provenance schema mismatch",
+    "recipe mismatch across arms beyond the declared sampling intervention",
+    "frozen evaluator/corpus/holdout/probe hash change",
+    "production mutation",
+    "unrecoverable worker failure after bounded retry",
+    "disk/resource exhaustion threatening artifacts"
+  ],
+  "explicit_non_stops": [
+    "arena score",
+    "book dip",
+    "inconclusive bootstrap",
+    "won/lost tradeoff",
+    "search/holdout regression without an integrity failure",
+    "temporary loss-gap widening",
+    "GradScaler-contained skipped steps with finite post-step parameters"
+  ],
+  "end_state": "DECISION_REVIEW_REQUIRED"
+}
