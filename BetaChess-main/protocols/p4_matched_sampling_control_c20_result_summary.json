@@ -1,0 +1,29 @@
+{
+  "experiment_id": "position_sample_40_ab_control_10iter",
+  "extension": "c11-c20_matched_sampling_control",
+  "classification": "BLOCKED_INCONSISTENT_STATE",
+  "c20_endpoint_hashes": {
+    "sample40_evenly_spaced": "NOT_AVAILABLE - c11-c20 never launched",
+    "control_all_positions": "NOT_AVAILABLE - c11-c20 never launched"
+  },
+  "c10_endpoint_hashes": {
+    "sample40_evenly_spaced": "E80D35567F0016E3A0D9FC266683B6B02AE61D74F9CCE0EF006EF85D6940AE97",
+    "control_all_positions": "A20B9C9B89482C1872159BE667E682D0D0182A7B9B25A06E9F975D3834FB2EE6"
+  },
+  "shared_anchor_hash": "ED1A4C6447B76338BA2DBB8AEE18796858BCDC6B3E0E4A60D00F95D16BA4398B",
+  "recipe_identity": "matched-sampling-control: 1000 games/iter, 300 reads, 6 epochs, lr=0.002, shadow promotion; sample40=BETACHESS_MAX_POSITIONS_PER_GAME=40+evenly_spaced_v1, control=BETACHESS_MAX_POSITIONS_PER_GAME=0+all_plies",
+  "c20_classification": "BLOCKED_INCONSISTENT_STATE - c11-c20 extension was preflighted and authorized but never launched",
+  "bootstrap_results": "NOT_AVAILABLE - c20 endpoints do not exist",
+  "suite_holdout_summary": "NOT_AVAILABLE - c20 endpoints do not exist",
+  "sampling_replay_provenance_status": "c1-c10 replay provenance present in arm directories; c11-c20 absent",
+  "gradient_activation_summary": {
+    "c1_c10_present": true,
+    "c11_c20_absent": true,
+    "note": "Gradient audit files cover iter 236-245 only for both arms"
+  },
+  "performance_summary": "NOT_AVAILABLE for c11-c20; c1-c10 performance decomposition exists at diagnostics/runs/p4_perf_decomposition/",
+  "no_arena_no_adoption": "No arena evaluation. No adoption. No promotion. No checkpoint pointer update.",
+  "next_recommendation": "DECISION_REVIEW_REQUIRED. The c11-c20 extension was never started. Options: (1) Launch c11-c20 via existing matched-control driver from verified c10 states if scientific value justifies, (2) Analyze c1-c10 as a 10-depth matched-control experiment, (3) Close experiment without c11-c20.",
+  "production_unchanged": true,
+  "generated_utc": "2026-09-19T20:27:52.062001+00:00"
+}

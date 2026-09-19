@@ -19,4 +19,5 @@ repos:
     rev: v0.15.21
     hooks:
       - id: ruff
+        types: [python]
         args: [--fix, --exit-non-zero-on-fix]
