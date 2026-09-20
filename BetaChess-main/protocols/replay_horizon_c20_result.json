@@ -1,0 +1,83 @@
+{
+  "schema": "replay_horizon_c20_result_v1",
+  "status": "DECISION_REVIEW_REQUIRED",
+  "decision": "CONTROL_RETAINED",
+  "candidate_supported": false,
+  "experiment_root": "experiments/position_sampling_ab_large_replay_c20_audited",
+  "code_revision": "c69ec22a837eefe31d54f5bf8cf1fffe844bde81",
+  "anchor_sha256": "dda0428a2320b2f721fd386c703a124b379c9bd3493c52f5e45def4f30389e49",
+  "execution": {
+    "transitions_per_arm": 10,
+    "depths": "21-30",
+    "global_iterations": "256-265",
+    "run_state": "run_verified",
+    "hard_failures": 0,
+    "retries": 0,
+    "resumes": 0,
+    "started_utc": "2026-09-20T17:58:56+00:00",
+    "finished_utc": "2026-09-20T22:50:33+00:00",
+    "wall_time": "~4h52m"
+  },
+  "production_protection": {
+    "settings_sha256": "ec10c8acc55b921d",
+    "settings_unchanged": true,
+    "max_replay_positions": 15000,
+    "replay_generation_aware_key_present": false,
+    "pointers_unchanged": true,
+    "baselines_unchanged": true,
+    "promotion_or_adoption": false
+  },
+  "replay_behavior": {
+    "control": {"mode": "legacy", "effective_replay_window": 15000, "replay_rows_loaded": 15000, "stop": "keep_ratio_zero"},
+    "candidate": {
+      "mode": "generation_aware",
+      "effective_replay_window": 244496,
+      "generations_used_each_transition": 4,
+      "hard_ceiling_rows": 250000,
+      "cap_exceeded": false,
+      "legacy_fallback": false,
+      "generation_ids_by_iteration": {
+        "256": [255, 254, 253, 252],
+        "257": [256, 255, 254, 253],
+        "258": [257, 256, 255, 254],
+        "259": [258, 257, 256, 255],
+        "260": [259, 258, 257, 256],
+        "261": [260, 259, 258, 257],
+        "262": [261, 260, 259, 258],
+        "263": [262, 261, 260, 259],
+        "264": [263, 262, 261, 260],
+        "265": [264, 263, 262, 261]
+      },
+      "replay_rows_by_iteration": {
+        "256": 243629, "257": 244088, "258": 244496, "259": 244496, "260": 244496,
+        "261": 244496, "262": 244496, "263": 244496, "264": 244160, "265": 244239
+      }
+    }
+  },
+  "endpoint": {
+    "primary": "paired_full_corpus_labeled_book_value",
+    "method": {"positions": 3363, "eligible_labeled": 3026, "resamples": 10000, "seed": 7, "paired_per_fen": true},
+    "overall": {"mean_delta_candidate_minus_control": -0.0588, "bootstrap_95_ci": [-0.0810, -0.0373], "reading": "resolved_control_better"},
+    "won_class": {"mean_delta_candidate_minus_control": 0.0018, "bootstrap_95_ci": [-0.0287, 0.0311], "reading": "inconclusive"},
+    "lost_class": {"mean_delta_candidate_minus_control": -0.1337, "bootstrap_95_ci": [-0.1647, -0.1027], "reading": "resolved_control_better"},
+    "value_accuracy": {"candidate": 0.7680, "control": 0.8268},
+    "book_win_top5": {"candidate": 0.5340, "control": 0.6845}
+  },
+  "secondary_unavailable": [
+    "frozen search-quality suite",
+    "holdout policy/value calibration",
+    "explicit replay-age distribution tables"
+  ],
+  "final_checkpoint_lineage": {
+    "control": "current_net_b8c128_iter266.pth.tar 82c32fa9f7acd00a",
+    "candidate": "current_net_b8c128_iter266.pth.tar 7808ff943ae2a1fd"
+  },
+  "c20_input_integrity_caveat": "The original c20 solved_val input tree has a preserved metadata/mtime verification warning; historical content identity is unresolved. This experiment did not modify those inputs; conclusions are conditional on the recorded c20 lineage and manifest evidence.",
+  "limitations": [
+    "endpoint executed via arm-aware run_replay_horizon_ab.py eval (run_positions_ab.py eval is hardcoded to sampling arm names); same frozen corpus/method",
+    "result specific to the fixed all-position c20 recipe and this endpoint",
+    "c20 input content identity unresolved"
+  ],
+  "adoption_rule": "no automatic production adoption; separate explicit approval required",
+  "next_decision_required": "accept CONTROL_RETAINED and close, or approve a separate follow-up; do not change production replay policy without explicit approval"
+}

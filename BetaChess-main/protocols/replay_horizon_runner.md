@@ -1,7 +1,8 @@
 # Replay-horizon AB runner (prelaunch integration)
 
-Status: **PREPARED_NOT_LAUNCHED**. No training, self-play, evaluation, or arena
-run has been started. Launching either arm requires separate explicit approval.
+Status: **EXECUTED — see `protocols/replay_horizon_c20_result.md`.** The prepared
+experiment ran to completion (20/20 transitions, `run_verified`); endpoint
+evaluation resolved in favor of the control (legacy replay). No production change.
 
 ## 1. Purpose
 
@@ -118,5 +119,7 @@ not proven.
 
 ## 9. Decision
 
-**DECISION_REVIEW_REQUIRED.** No arm launched. Await explicit approval for the
-launch plan above.
+**COMPLETED.** The run executed all 20 transitions with no hard failure; the
+pre-registered endpoint favored the control. Result and required decision:
+`protocols/replay_horizon_c20_result.md`. No production adoption; separate
+explicit approval required for any production replay-policy change.

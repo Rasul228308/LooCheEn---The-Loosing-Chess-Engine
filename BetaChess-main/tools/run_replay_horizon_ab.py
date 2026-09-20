@@ -242,6 +242,12 @@ def _prepare(args) -> int:
         },
         "config_diff": diff,
         "input_manifest": inputs_manifest,
+        "c20_input_integrity_caveat": (
+            "Inherited from the audited c20 lineage: the original c20 solved_val input tree "
+            "has a preserved metadata/mtime verification warning; historical content identity "
+            "is unresolved. This experiment did not modify those inputs; conclusions are "
+            "conditional on the recorded c20 lineage and manifest evidence."
+        ),
         "state": "PREPARED",
     }
     ab._write_json_atomic(os.path.join(exp, "experiment_manifest.json"), manifest)
@@ -419,6 +425,99 @@ def _run(args) -> int:
     return 0
 
 
+def _eval(args) -> int:
+    """Pre-registered endpoint evaluation for the replay-horizon experiment.
+
+    Reuses the frozen book corpus and paired-bootstrap methodology
+    (10,000 resamples, seed 7) from ``tools/run_positions_ab_eval`` with the
+    control/candidate arm names. The primary endpoint is paired full-corpus
+    labeled-book value; won/lost classes are reported separately.
+    """
+    import random
+    import statistics
+
+    from tools import run_positions_ab_eval as ev
+    from tools.validate_book import score_corpus
+
+    exp = os.path.abspath(args.exp)
+    manifest = ab._read_json(os.path.join(exp, "experiment_manifest.json"))
+    if manifest is None:
+        raise SystemExit(f"manifest not found: {exp}")
+    depths = int(manifest["recipe"]["depths"])
+    control = ev._arm_final(exp, CONTROL, depths)
+    candidate = ev._arm_final(exp, CANDIDATE, depths)
+    positions = int(args.positions)
+    seed = int(args.seed)
+
+    book = ev._book_accounting(
+        candidate["output_checkpoint_path"],
+        control["output_checkpoint_path"],
+        ev.BOOK_CORPUS_PATH,
+        positions,
+        seed,
+    )
+
+    res_c, _ = score_corpus(candidate["output_checkpoint_path"], reads=0, positions=positions, seed=seed)
+    res_b, _ = score_corpus(control["output_checkpoint_path"], reads=0, positions=positions, seed=seed)
+    by_c = {r["fen"]: r for r in res_c}
+    by_b = {r["fen"]: r for r in res_b}
+    target = {"won": 1.0, "lost": -1.0, "draw": 0.0}
+
+    def _correct(r):
+        t = target.get(r.get("classification"))
+        if t is None:
+            return None
+        if t == 0.0:
+            return abs(r["value"]) < 0.1
+        return t * r["value"] > 0
+
+    def _paired(classes=None):
+        diffs = []
+        for fen, rc in by_c.items():
+            rb = by_b.get(fen)
+            if rb is None:
+                continue
+            if classes and rc.get("classification") not in classes:
+                continue
+            cc, cb = _correct(rc), _correct(rb)
+            if cc is None or cb is None:
+                continue
+            diffs.append(int(cc) - int(cb))
+        if not diffs:
+            return {"n": 0, "mean_delta_candidate_minus_control": None, "bootstrap_95_ci": None}
+        rng = random.Random(seed)
+        boots = sorted(statistics.fmean(rng.choices(diffs, k=len(diffs))) for _ in range(ev.BOOTSTRAP_RESAMPLES))
+        return {
+            "n": len(diffs),
+            "mean_delta_candidate_minus_control": round(statistics.fmean(diffs), 4),
+            "bootstrap_95_ci": [round(boots[50], 4), round(boots[ev.BOOTSTRAP_RESAMPLES - 51], 4)],
+        }
+
+    report = {
+        "schema": "replay_horizon_evaluation_v1",
+        "run_id": manifest["run_id"],
+        "evaluated_at_utc": _now(),
+        "anchor_sha256": manifest["anchor"]["sha256"],
+        "control": {"path": control["output_checkpoint_path"], "sha256": control["output_checkpoint_sha256"]},
+        "candidate": {"path": candidate["output_checkpoint_path"], "sha256": candidate["output_checkpoint_sha256"]},
+        "primary_endpoint": "paired_full_corpus_labeled_book_value",
+        "book_paired_bootstrap": book,
+        "class_stratified_paired": {
+            "overall": _paired(None),
+            "won_class": _paired({"won"}),
+            "lost_class": _paired({"lost"}),
+        },
+        "method": {"positions": positions, "seed": seed, "resamples": ev.BOOTSTRAP_RESAMPLES, "paired_per_fen": True},
+        "c20_input_integrity_caveat": manifest.get("c20_input_integrity_caveat")
+        or "c20 solved_val metadata/mtime warning preserved; content identity unresolved",
+    }
+    out_dir = os.path.join(exp, "evaluation")
+    os.makedirs(out_dir, exist_ok=True)
+    ab._write_json_atomic(os.path.join(out_dir, "replay_horizon_evaluation.json"), report)
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -442,6 +541,11 @@ def main(argv=None) -> int:
     r = sub.add_parser("run")
     r.add_argument("--exp", required=True)
 
+    e = sub.add_parser("eval")
+    e.add_argument("--exp", required=True)
+    e.add_argument("--positions", type=int, default=3363)
+    e.add_argument("--seed", type=int, default=7)
+
     args = ap.parse_args(argv)
     if args.cmd == "prepare":
         return _prepare(args)
@@ -451,6 +555,8 @@ def main(argv=None) -> int:
         return _status(args)
     if args.cmd == "run":
         return _run(args)
+    if args.cmd == "eval":
+        return _eval(args)
     return 2
 
 
