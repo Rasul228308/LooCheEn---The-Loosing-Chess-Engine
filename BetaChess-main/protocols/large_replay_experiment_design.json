@@ -1,0 +1,92 @@
+{
+  "schema": "large_replay_experiment_design_v1",
+  "generated_utc": "2026-09-20T14:50:00+00:00",
+  "status": "DESIGN_ONLY_PENDING_PREFLIGHT_RESULTS_AND_EXPLICIT_USER_APPROVAL",
+  "launched": false,
+  "scientific_basis": {
+    "sampling": "all positions retained (max_positions_per_game=0)",
+    "sample40_revisited": false,
+    "replay_preflight": "current replay cap 15000 rows is 0.245 of one fresh generation (~61124 rows); 4-generation buffer 244496 rows costs ~15.5s load+dedup and ~1.0 GB RAM"
+  },
+  "fixed_recipe": {
+    "max_positions_per_game": 0,
+    "architecture": "8x128 SE(16)",
+    "games_per_iteration": 1000,
+    "reads": 300,
+    "epochs": 6,
+    "learning_rate": 0.002,
+    "temperature": 1.0,
+    "batch_size": 256,
+    "source_mix": "unchanged (lichess/external curriculum unchanged)",
+    "evaluators": "unchanged",
+    "arena_gate": false,
+    "bot_engine_data": false,
+    "architecture_scaling": false,
+    "value_target_change": false
+  },
+  "shared_anchor": {
+    "checkpoint": "control_all_positions c20 endpoint (iter256)",
+    "sha256": "dda0428a2320b2f721fd386c703a124b379c9bd3493c52f5e45def4f30389e49",
+    "mutable_pointer": false
+  },
+  "arms": {
+    "control": {
+      "replay_generation_aware": false,
+      "max_replay_positions": 15000,
+      "behavior": "legacy loader, preserved exactly"
+    },
+    "large_replay": {
+      "replay_generation_aware": true,
+      "max_replay_positions": 244496,
+      "replay_target_generations": 4,
+      "replay_per_generation_positions": 0,
+      "selection": "newest-generation-first, explicit global cap"
+    }
+  },
+  "single_changed_variable": "replay horizon/capacity and its generation-aware retention policy",
+  "iteration_budget": "10 per arm",
+  "required_instrumentation": [
+    "replay provenance and row-age records",
+    "per-game sampling ledger",
+    "gradient audit",
+    "activation probes",
+    "lifecycle/lineage verification",
+    "book, frozen suite, and holdout evaluation",
+    "performance decomposition",
+    "train/validation losses by head",
+    "source/replay/current-generation contribution"
+  ],
+  "primary_endpoint": "full-corpus paired labeled-book value accuracy at final checkpoints with won/lost class-stratified paired bootstrap (10000 resamples, seed 7)",
+  "secondary_endpoints": [
+    "book top-1/top-5",
+    "frozen search-quality policy/value metrics",
+    "frozen holdout metrics",
+    "value calibration by true won/lost class",
+    "replay-age distribution and effective unique exposure",
+    "training resource cost per iteration",
+    "gradient/AMP event rates"
+  ],
+  "decision_rules": [
+    "large replay favorable only if it improves or preserves overall and class-specific external metrics without a resolved contradictory regression within resource limits",
+    "value gain with a large policy/search/holdout regression is MIXED_EXTERNAL_EVIDENCE, not adoption",
+    "a class tradeoff is not an overall improvement",
+    "a non-firing safety gate is not evidence of efficacy",
+    "direct arena is diagnostic-only",
+    "no automatic production adoption"
+  ],
+  "resource_guardrails": {
+    "global_cap_max_rows": 250000,
+    "replay_load_dedup_max_s": 30,
+    "replay_ram_max_mb": 1500,
+    "measured_replay_cost": {"total_s": 15.497, "est_columnar_mb": 986.0},
+    "per_generation_quota_available": true
+  },
+  "expected_compute_cost": "2 arms x 10 iterations, approximately 3-5 hours",
+  "accept_reject_inconclusive": {
+    "accept": "improves or preserves primary book value endpoint within resource limits",
+    "reject": "resolved primary-endpoint regression or resource-limit breach",
+    "inconclusive": "confidence intervals include 0"
+  },
+  "launch_rule": "do not execute; wait for explicit user approval; execution must use the driver-owned gradient-audit preflight and paired-depth audit gate",
+  "decision": "DECISION_REVIEW_REQUIRED"
+}
