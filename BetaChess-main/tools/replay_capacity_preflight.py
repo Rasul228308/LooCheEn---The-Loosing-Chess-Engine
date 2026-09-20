@@ -108,42 +108,103 @@ def _discover_generations(arm_root: str, newest: int, scan: int) -> list:
     return gens
 
 
-def _load_and_measure(paths: list, cap: int, arm_root: str) -> dict:
-    """Load real shards, concat, cap, dedup; return wall time + estimated RAM."""
+def _fingerprint(cd) -> str:
+    """Cheap deterministic fingerprint of a ColumnarData (first/last row bytes)."""
+    import hashlib
+
+    import numpy as np
+
+    if cd is None or len(cd) == 0:
+        return "empty"
+    states = np.ascontiguousarray(cd.states)
+    head = states[: min(64, len(states))].tobytes()
+    tail = states[-min(64, len(states)) :].tobytes()
+    h = hashlib.sha256()
+    h.update(str(len(states)).encode())
+    h.update(head)
+    h.update(tail)
+    return h.hexdigest()[:16]
+
+
+def _measure_generation_aware(
+    arm_root: str,
+    iteration: int,
+    cap: int,
+    horizon: int,
+    per_gen: int = 0,
+    seed: int = 7,
+    hard: int = 0,
+    allow_above: bool = False,
+) -> dict:
+    """Measure the ACTUAL generation-aware loader path (read-only).
+
+    Builds a minimal cfg namespace and calls the production helper so the
+    measured selection is exactly the training path (seeded per-generation cap).
+    """
+    import types
+
     from beta_chess import data_loader as dl
 
+    cfg = types.SimpleNamespace(
+        training=types.SimpleNamespace(
+            max_replay_positions=cap,
+            replay_generation_horizon=horizon,
+            replay_per_generation_positions=per_gen,
+            replay_hard_max_positions=hard,
+            replay_allow_above_hard_max=allow_above,
+            replay_selection_seed=seed,
+        )
+    )
     rss0 = _rss_mb()
-    t0 = time.perf_counter()
-    cd = None
-    loaded_rows = 0
-    for p in paths:
-        shard = dl._load_training_shard(p, "self_play")
-        if shard is None or len(shard) == 0:
-            continue
-        loaded_rows += len(shard)
-        cd = shard if cd is None else dl._concat_columnar([cd, shard])
-    t_load = time.perf_counter() - t0
+    prev = os.getcwd()
+    os.chdir(arm_root)
+    try:
+        t0 = time.perf_counter()
+        cd, gens_used = dl._load_replay_generation_aware(iteration, cfg, cap, None)
+        load_s = time.perf_counter() - t0
+    finally:
+        os.chdir(prev)
     rss1 = _rss_mb()
     if cd is None:
-        return {"loaded_rows": 0}
+        return {"loaded_rows": 0, "generations_used": gens_used}
     t1 = time.perf_counter()
-    cd = dl._cap_columnar(cd, cap) if cap and len(cd) > cap else cd
-    t_cap = time.perf_counter() - t1
-    t2 = time.perf_counter()
     deduped = dl.dedup_columnar(cd)
-    t_dedup = time.perf_counter() - t2
+    dedup_s = time.perf_counter() - t1
     mem = dl._estimate_columnar_memory(deduped)
     return {
-        "loaded_rows": loaded_rows,
-        "capped_rows": len(cd),
+        "cap_rows": cap,
+        "horizon": horizon,
+        "per_generation_cap_rows": per_gen,
+        "seed": seed,
+        "generations_used": gens_used,
+        "selected_rows": len(cd),
         "deduped_rows": len(deduped),
-        "load_s": round(t_load, 3),
-        "cap_s": round(t_cap, 3),
-        "dedup_s": round(t_dedup, 3),
-        "total_s": round(t_load + t_cap + t_dedup, 3),
+        "load_s": round(load_s, 3),
+        "dedup_s": round(dedup_s, 3),
+        "total_s": round(load_s + dedup_s, 3),
         "est_columnar_mb": round(mem / (1024 * 1024), 1),
         "rss_delta_mb": (round(rss1 - rss0, 1) if (rss1 is not None and rss0 is not None) else None),
+        "fingerprint": _fingerprint(deduped),
     }
+
+
+def _legacy_measure(arm_root: str, iteration: int) -> dict:
+    """Measure the actual legacy loader at the production cap (read-only)."""
+    from beta_chess import data_loader as dl
+
+    prev = os.getcwd()
+    os.chdir(arm_root)
+    try:
+        t0 = time.perf_counter()
+        cd = dl.load_some_previous_games(iteration)
+        elapsed = time.perf_counter() - t0
+        return {
+            "rows": (len(cd) if cd is not None else 0),
+            "elapsed_s": round(elapsed, 3),
+            "fingerprint": _fingerprint(cd),
+        }
+    finally:
+        os.chdir(prev)
 
 
 def main(argv=None) -> int:
@@ -157,6 +218,13 @@ def main(argv=None) -> int:
     ap.add_argument("--target-generations", type=float, default=4.0)
     ap.add_argument("--hard-max-rows", type=int, default=250000)
     ap.add_argument("--benchmark", action="store_true", help="load/dedup real shards for the recommended capacity")
+    ap.add_argument("--benchmark-all", action="store_true", help="benchmark every candidate capacity")
+    ap.add_argument("--repeat", type=int, default=1, help="repeat the recommended benchmark to prove determinism")
+    ap.add_argument(
+        "--legacy-compare",
+        action="store_true",
+        help="also measure the actual legacy loader at the production cap",
+    )
     args = ap.parse_args(argv)
 
     arm_root = os.path.abspath(os.path.join(args.exp, args.arm))
@@ -197,46 +265,70 @@ def main(argv=None) -> int:
     candidates = uniq
 
     rows = []
+    selections = {}
     for name, cap in candidates:
         selection = rc.select_generation_aware(
             rc.generation_inventory({g["iteration"]: g["rows"] for g in gens}),
             current_iteration=args.newest_iter + 1,
             global_cap=cap,
         )
-        gens_used = selection.generations_used
+        selections[name] = selection
+        age_rows = {}
+        for s in selection.selected:
+            age_rows[s.age_bucket] = age_rows.get(s.age_bucket, 0) + s.selected_rows
         rows.append(
             [
                 name,
                 cap,
                 selection.total_rows,
-                gens_used,
+                selection.generations_used,
                 selection.oldest_age_iterations,
                 rc.generations_for_capacity(fresh_median, cap),
+                age_rows.get("current", 0),
+                age_rows.get("1-2", 0),
+                age_rows.get("3-5", 0),
+                age_rows.get("6-10", 0),
+                age_rows.get("11+", 0),
             ]
         )
 
     with open(os.path.join(out, "tables", "capacity_preflight.csv"), "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
         w.writerow(["candidate", "global_cap_rows", "selected_rows", "generations_used",
-                    "oldest_age_iterations", "approximate_generations"])
+                    "oldest_age_iterations", "approximate_generations",
+                    "age_current_rows", "age_1_2_rows", "age_3_5_rows", "age_6_10_rows", "age_11plus_rows"])
         w.writerows(rows)
 
+    def _bench(cap):
+        return _measure_generation_aware(
+            arm_root, args.newest_iter, cap, horizon=args.scan_generations, per_gen=0, seed=7
+        )
+
     benchmark = None
+    benchmarks_by_name = {}
     recommended_cap = dict(candidates).get("4_generations", fresh_median * 4)
     recommended_cap = min(recommended_cap, args.hard_max_rows)
-    if args.benchmark:
-        paths = []
-        selected = rc.select_generation_aware(
-            rc.generation_inventory({g["iteration"]: g["rows"] for g in gens}),
-            current_iteration=args.newest_iter + 1,
-            global_cap=recommended_cap,
-            per_generation_cap=0,
-        )
-        want = {s.insertion_iteration for s in selected.selected}
-        for g in gens:
-            if g["iteration"] in want:
-                paths.extend(g["paths"])
-        benchmark = _load_and_measure(paths, recommended_cap, arm_root)
+    if args.benchmark_all:
+        for name, cap in candidates:
+            benchmarks_by_name[name] = _bench(cap)
+    if args.benchmark or args.benchmark_all:
+        benchmark = benchmarks_by_name.get("4_generations") or _bench(recommended_cap)
+
+    deterministic = None
+    if args.repeat and args.repeat > 1:
+        prints = [_bench(recommended_cap) for _ in range(args.repeat)]
+        fingerprints = [p.get("fingerprint") for p in prints]
+        deterministic = {
+            "repeat": args.repeat,
+            "fingerprints": fingerprints,
+            "repeatable": len(set(fingerprints)) == 1,
+        }
+
+    legacy = None
+    if args.legacy_compare:
+        legacy = _legacy_measure(arm_root, args.newest_iter)
+        legacy["iteration"] = args.newest_iter
+        legacy["note"] = "actual legacy loader at the production cap (read-only)"
 
     recommended = {
         "schema": "recommended_large_replay_capacity_v1",
@@ -253,6 +345,9 @@ def main(argv=None) -> int:
         "hard_max_rows": args.hard_max_rows,
         "per_generation_cap_rows": 0,
         "benchmark": benchmark,
+        "benchmarks_by_candidate": benchmarks_by_name,
+        "deterministic_repeatability": deterministic,
+        "legacy_baseline": legacy,
         "note": (
             "Generation-aware capacity: retain explicit recent generations under the global cap; "
             "no arbitrary raw row count. The recommended cap stays within the declared hard ceiling."
@@ -307,17 +402,46 @@ def main(argv=None) -> int:
         f"- retained recent generations (at observed fresh size): {recommended['recommended_generations_retained']}",
         f"- hard ceiling (rows): {args.hard_max_rows}",
     ]
+    if benchmarks_by_name:
+        md += [
+            "",
+            "## Benchmark by candidate (actual generation-aware loader, real shards)",
+            "",
+            "| candidate | selected rows | generations | deduped | load s | dedup s | est MB |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for name, b in benchmarks_by_name.items():
+            md.append(
+                f"| {name} | {b.get('selected_rows')} | {b.get('generations_used')} | {b.get('deduped_rows')} | "
+                f"{b.get('load_s')} | {b.get('dedup_s')} | {b.get('est_columnar_mb')} |"
+            )
     if benchmark:
         md += [
             "",
             "## Benchmark (real shards, recommended capacity)",
             "",
-            f"- loaded {benchmark.get('loaded_rows')} rows; capped {benchmark.get('capped_rows')}; "
+            f"- selected {benchmark.get('selected_rows')} rows over {benchmark.get('generations_used')} generations; "
             f"deduped {benchmark.get('deduped_rows')}",
-            f"- load {benchmark.get('load_s')}s, cap {benchmark.get('cap_s')}s, dedup {benchmark.get('dedup_s')}s, "
+            f"- load {benchmark.get('load_s')}s, dedup {benchmark.get('dedup_s')}s, "
             f"total {benchmark.get('total_s')}s",
             f"- estimated ColumnarData RAM {benchmark.get('est_columnar_mb')} MB "
             f"(process RSS delta {benchmark.get('rss_delta_mb')} MB)",
+        ]
+    if deterministic:
+        md += [
+            "",
+            "## Deterministic repeatability",
+            "",
+            f"- repeats: {deterministic['repeat']}; fingerprints: {deterministic['fingerprints']}; "
+            f"repeatable: {deterministic['repeatable']}",
+        ]
+    if legacy:
+        md += [
+            "",
+            "## Legacy baseline (read-only)",
+            "",
+            f"- legacy loader rows: {legacy['rows']}; elapsed {legacy['elapsed_s']}s; "
+            f"fingerprint {legacy['fingerprint']}",
         ]
     md += ["", "Read-only: no replay store, dataset, checkpoint, or production file was modified.", ""]
     with open(os.path.join(out, "capacity_preflight.md"), "w", encoding="utf-8") as f:

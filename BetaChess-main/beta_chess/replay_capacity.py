@@ -185,6 +185,26 @@ def capacity_for_generations(fresh_rows_per_iteration: int, target_generations: 
     return max(0, rows)
 
 
+def resolve_capacity(max_replay_positions: int, hard_max_positions: int = 0, allow_above_hard_max: bool = False) -> int:
+    """Resolve the effective loader global cap under the safety ceiling.
+
+    - Returns ``max_replay_positions`` clamped to ``hard_max_positions``.
+    - Raises when the requested cap exceeds the ceiling and the explicit
+      ``allow_above_hard_max`` override is not set (fail closed).
+    """
+    cap = max(0, int(max_replay_positions or 0))
+    hard = int(hard_max_positions or 0)
+    if hard > 0:
+        if cap > hard and not allow_above_hard_max:
+            raise ValueError(
+                f"max_replay_positions={cap} exceeds replay_hard_max_positions={hard}; "
+                "set replay_allow_above_hard_max=true to override explicitly"
+            )
+        if not allow_above_hard_max:
+            cap = min(cap, hard)
+    return cap
+
+
 def generation_inventory(generation_rows: dict) -> list:
     """Build ``ReplayGeneration`` records from a ``{iteration: rows}`` mapping."""
     return [ReplayGeneration(insertion_iteration=int(k), available_rows=int(v)) for k, v in generation_rows.items()]

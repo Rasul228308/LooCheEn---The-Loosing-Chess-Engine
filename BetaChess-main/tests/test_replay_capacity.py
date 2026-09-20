@@ -81,50 +81,226 @@ def test_generation_inventory_from_mapping():
     assert inv[1].insertion_iteration == 245
 
 
-def test_load_some_previous_games_dispatches_generation_aware(monkeypatch):
-    import config as config_module
-    from beta_chess import data_loader as dl
+def test_resolve_capacity_clamps_and_fails_closed():
+    import pytest
+
+    assert rc.resolve_capacity(244496, 250000) == 244496
+    # above the ceiling without the explicit override -> fail closed
+    with pytest.raises(ValueError):
+        rc.resolve_capacity(300000, 250000, allow_above_hard_max=False)
+    # explicit override keeps the requested cap
+    assert rc.resolve_capacity(300000, 250000, allow_above_hard_max=True) == 300000
+    # no ceiling -> unchanged
+    assert rc.resolve_capacity(15000, 0) == 15000
+
+
+def _write_shard(path, n, seed=0):
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    np.savez(
+        path,
+        states=rng.random((n, 8, 8, 16), dtype=np.float32),
+        policy_indices=np.zeros(n, dtype=np.int64),
+        policy_probs=np.ones(n, dtype=np.float32),
+        policy_row_ptr=np.arange(n + 1, dtype=np.int64),
+        values=np.zeros(n, dtype=np.float32),
+    )
+
+
+def _build_tree(root, spec):
+    """spec: {iteration: rows} with a single shard per iteration."""
+    import os
+
+    for it, rows in spec.items():
+        d = os.path.join(root, "datasets", f"iter{it}")
+        os.makedirs(d, exist_ok=True)
+        _write_shard(os.path.join(d, "shard_0.npz"), rows, seed=it)
+
+
+def _fake_cfg(**training):
+    from config import DataSettings
 
     class _T:
-        max_replay_positions = 12345
-        replay_generation_aware = True
-        replay_per_generation_positions = 4000
-        replay_target_generations = 4
+        max_replay_positions = 15000
+        replay_generation_aware = False
+        replay_generation_horizon = 0
+        replay_per_generation_positions = 0
+        replay_hard_max_positions = 250000
+        replay_selection_seed = 0
+        replay_allow_above_hard_max = False
+        replay_generation_fallback_legacy = False
+
+    for k, v in training.items():
+        setattr(_T, k, v)
 
     class _Cfg:
         training = _T()
+        data = DataSettings()
 
+    return _Cfg()
+
+
+def _use_cfg(monkeypatch, cfg):
+    import config as config_module
+
+    monkeypatch.setattr(config_module, "load_config", lambda *a, **k: cfg)
+
+
+def test_load_some_previous_games_dispatches_generation_aware(monkeypatch):
+    from beta_chess import data_loader as dl
+
+    cfg = _fake_cfg(max_replay_positions=12345, replay_generation_aware=True)
+    _use_cfg(monkeypatch, cfg)
     calls = {}
 
-    def _fake(iteration, cfg, max_replay, prov):
+    def _fake(iteration, cfg_, max_replay, prov):
         calls["args"] = (iteration, max_replay)
-        return "GENERATION_AWARE"
+        return ("GENERATION_AWARE", 2)
 
     monkeypatch.setattr(dl, "_load_replay_generation_aware", _fake)
-    monkeypatch.setattr(config_module, "load_config", lambda: _Cfg())
     assert dl.load_some_previous_games(7) == "GENERATION_AWARE"
     assert calls["args"] == (7, 12345)
 
 
 def test_load_some_previous_games_legacy_default(monkeypatch, tmp_path):
-    import config as config_module
     from beta_chess import data_loader as dl
 
-    class _T:
-        max_replay_positions = 15000
-        replay_generation_aware = False
-
-    class _Cfg:
-        training = _T()
-
+    cfg = _fake_cfg(max_replay_positions=15000, replay_generation_aware=False)
+    _use_cfg(monkeypatch, cfg)
     called = {"gen": False}
 
     def _fake(*a, **k):
         called["gen"] = True
-        return "GEN"
+        return ("GEN", 1)
 
     monkeypatch.setattr(dl, "_load_replay_generation_aware", _fake)
-    monkeypatch.setattr(config_module, "load_config", lambda: _Cfg())
     monkeypatch.chdir(tmp_path)  # no datasets/ dirs -> legacy loop returns None
     assert dl.load_some_previous_games(3) is None
     assert called["gen"] is False
+
+
+def test_generation_aware_loader_respects_horizon(monkeypatch, tmp_path):
+    from beta_chess import data_loader as dl
+
+    _build_tree(str(tmp_path), {13: 3, 12: 2, 11: 5})
+    cfg = _fake_cfg(
+        replay_generation_aware=True,
+        replay_generation_horizon=2,
+        max_replay_positions=1000,
+    )
+    _use_cfg(monkeypatch, cfg)
+    monkeypatch.chdir(tmp_path)
+    cd = dl.load_some_previous_games(13)
+    assert len(cd) == 5  # generations 13 (3) + 12 (2) only
+
+
+def test_generation_aware_loader_respects_global_cap(monkeypatch, tmp_path):
+    from beta_chess import data_loader as dl
+
+    _build_tree(str(tmp_path), {13: 3, 12: 2, 11: 5})
+    cfg = _fake_cfg(
+        replay_generation_aware=True,
+        replay_generation_horizon=3,
+        max_replay_positions=4,  # hard cap below the 10 available rows
+    )
+    _use_cfg(monkeypatch, cfg)
+    monkeypatch.chdir(tmp_path)
+    cd = dl.load_some_previous_games(13)
+    assert len(cd) == 4
+
+
+def test_generation_aware_loader_seeded_determinism(monkeypatch, tmp_path):
+    from beta_chess import data_loader as dl
+
+    _build_tree(str(tmp_path), {13: 5})
+    cfg = _fake_cfg(
+        replay_generation_aware=True,
+        replay_generation_horizon=1,
+        replay_per_generation_positions=3,  # forces within-generation subsampling
+        max_replay_positions=1000,
+        replay_selection_seed=1234,
+    )
+    _use_cfg(monkeypatch, cfg)
+    monkeypatch.chdir(tmp_path)
+    a = dl.load_some_previous_games(13)
+    b = dl.load_some_previous_games(13)
+    assert len(a) == 3 == len(b)
+    assert (a.states == b.states).all()
+
+
+def test_generation_aware_no_generations_fails_closed(monkeypatch, tmp_path):
+    from beta_chess import data_loader as dl
+
+    cfg = _fake_cfg(replay_generation_aware=True, replay_generation_horizon=4, max_replay_positions=1000)
+    _use_cfg(monkeypatch, cfg)
+    monkeypatch.chdir(tmp_path)
+    import pytest
+
+    with pytest.raises(RuntimeError):
+        dl.load_some_previous_games(13)
+
+
+def test_generation_aware_fallback_legacy_allows_empty(monkeypatch, tmp_path):
+    from beta_chess import data_loader as dl
+
+    cfg = _fake_cfg(
+        replay_generation_aware=True,
+        replay_generation_horizon=4,
+        max_replay_positions=1000,
+        replay_generation_fallback_legacy=True,
+    )
+    _use_cfg(monkeypatch, cfg)
+    monkeypatch.chdir(tmp_path)
+    assert dl.load_some_previous_games(13) is None
+
+
+def test_config_validation_rejects_bad_replay_settings(tmp_path):
+    import json
+
+    import config as config_module
+
+    def _write(training_extra):
+        p = tmp_path / "settings.json"
+        payload = {
+            "general": {},
+            "mcts": {"max_positions_per_game": 0},
+            "training": {"input_channels": 16, **training_extra},
+        }
+        p.write_text(json.dumps(payload), encoding="utf-8")
+        return p
+
+    saved = config_module._config
+
+    def _load(training_extra):
+        config_module._config = None
+        try:
+            return config_module.load_config(_write(training_extra))
+        finally:
+            config_module._config = saved
+
+    import pytest
+
+    # generation-aware requires a positive horizon
+    with pytest.raises(ValueError):
+        _load({"replay_generation_aware": True, "replay_generation_horizon": 0, "max_replay_positions": 1000})
+    # cap above the ceiling without the explicit override fails closed
+    with pytest.raises(ValueError):
+        _load({"max_replay_positions": 300000, "replay_hard_max_positions": 250000})
+    # explicit override is accepted
+    cfg = _load(
+        {"max_replay_positions": 300000, "replay_hard_max_positions": 250000, "replay_allow_above_hard_max": True}
+    )
+    assert cfg.training.max_replay_positions == 300000
+    # a valid 4-generation configuration loads
+    cfg2 = _load(
+        {
+            "replay_generation_aware": True,
+            "replay_generation_horizon": 4,
+            "max_replay_positions": 244496,
+            "replay_hard_max_positions": 250000,
+            "replay_selection_seed": 7,
+        }
+    )
+    assert cfg2.training.replay_generation_horizon == 4
+    assert cfg2.training.max_replay_positions == 244496

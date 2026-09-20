@@ -1019,15 +1019,18 @@ def _estimate_columnar_memory(cd):
     )
 
 
-def _cap_columnar(cd, limit):
+def _cap_columnar(cd, limit, rng=None):
     """Cap a ColumnarData by random row selection (index slice, no row objects).
 
     Legacy _cap_rows does random.sample over the row list; the columnar twin
-    samples positions and slices the arrays.
+    samples positions and slices the arrays. ``rng`` defaults to the module-level
+    ``random`` (preserving legacy behavior exactly); the generation-aware replay
+    path passes a seeded ``random.Random`` so selection is reproducible.
     """
     if limit <= 0 or len(cd) <= limit:
         return cd
-    idx = np.sort(random.sample(range(len(cd)), limit))
+    sampler = rng if rng is not None else random
+    idx = np.sort(sampler.sample(range(len(cd)), limit))
     return _slice_columnar(cd, idx)
 
 
@@ -1096,16 +1099,28 @@ def policy_target_stats(cd):
 def _load_replay_generation_aware(iteration, cfg, _max_replay, _prov):
     """Generation-aware replay selection: explicit recent generations + quotas.
 
-    Newest generation first; each generation is taken in full up to
-    ``training.replay_per_generation_positions`` and the shared global
-    ``training.max_replay_positions`` cap. Stops at
-    ``training.replay_target_generations`` fresh generations. Mirrors
-    ``beta_chess.replay_capacity.select_generation_aware`` (the tested policy);
-    this streaming form loads one generation at a time to bound peak memory.
+    Newest generation first; each generation is taken up to
+    ``training.replay_per_generation_positions`` (0 = the whole generation) and
+    the shared global ``training.max_replay_positions`` cap, bounded by
+    ``training.replay_hard_max_positions``. Stops at
+    ``training.replay_generation_horizon`` fresh generations. Row selection is
+    seeded by ``training.replay_selection_seed`` for reproducible identity/order.
+    Mirrors ``beta_chess.replay_capacity.select_generation_aware`` (the tested
+    policy); this streaming form loads one generation at a time to bound memory.
+
+    Returns ``(loaded_cd, generations_used)`` so the caller can fail closed (or
+    take the documented legacy fallback) when no generation is found.
     """
+    from beta_chess.replay_capacity import resolve_capacity
+
     t = cfg.training
     per_gen = int(getattr(t, "replay_per_generation_positions", 0) or 0)
-    max_gens = int(getattr(t, "replay_target_generations", 0) or 0)
+    max_gens = int(getattr(t, "replay_generation_horizon", 0) or 0)
+    hard = int(getattr(t, "replay_hard_max_positions", 0) or 0)
+    allow_above = bool(getattr(t, "replay_allow_above_hard_max", False))
+    seed = int(getattr(t, "replay_selection_seed", 0) or 0)
+    global_cap = resolve_capacity(_max_replay, hard, allow_above)
+    rng = random.Random(seed)
     loaded_cd = None
     total_loaded_files = 0
     gens_used = 0
@@ -1113,9 +1128,9 @@ def _load_replay_generation_aware(iteration, cfg, _max_replay, _prov):
     for prev_iter in range(iteration, -1, -1):
         if max_gens and gens_used >= max_gens:
             if _prov is not None:
-                _prov.note_stop(prev_iter, "generation_limit")
+                _prov.note_stop(prev_iter, "generation_horizon")
             break
-        if _max_replay and total_rows >= _max_replay:
+        if global_cap and total_rows >= global_cap:
             if _prov is not None:
                 _prov.note_stop(prev_iter, "global_cap")
             break
@@ -1152,11 +1167,11 @@ def _load_replay_generation_aware(iteration, cfg, _max_replay, _prov):
             continue
         quota = per_gen if per_gen > 0 else rows_available
         take = min(int(quota), int(rows_available))
-        if _max_replay:
-            take = min(take, int(_max_replay) - total_rows)
+        if global_cap:
+            take = min(take, int(global_cap) - total_rows)
         if take <= 0:
             continue
-        selected_cd = _cap_columnar(gen_cd, take)
+        selected_cd = _cap_columnar(gen_cd, take, rng=rng)
         loaded_cd = selected_cd if loaded_cd is None else _concat_columnar([loaded_cd, selected_cd])
         total_rows += len(selected_cd)
         gens_used += 1
@@ -1171,10 +1186,13 @@ def _load_replay_generation_aware(iteration, cfg, _max_replay, _prov):
                 rows_loaded=len(selected_cd),
                 rows_before_cap=rows_available,
                 rows_after_cap=total_rows,
-                replay_window_cap=int(_max_replay),
+                replay_window_cap=int(global_cap),
             )
-    print(f"loaded {total_loaded_files} files (generation-aware: {gens_used} generations, {total_rows} rows)")
-    return loaded_cd
+    print(
+        f"loaded {total_loaded_files} files (generation-aware: {gens_used} generations, "
+        f"{total_rows}/{global_cap} rows, seed={seed})"
+    )
+    return loaded_cd, gens_used
 
 
 def load_some_previous_games(iteration):
@@ -1208,7 +1226,18 @@ def load_some_previous_games(iteration):
         _prov = None
 
     if bool(getattr(_cfg.training, "replay_generation_aware", False)):
-        return _load_replay_generation_aware(iteration, _cfg, _max_replay, _prov)
+        gen_cd, gens_used = _load_replay_generation_aware(iteration, _cfg, _max_replay, _prov)
+        if gens_used > 0:
+            return gen_cd
+        if not bool(getattr(_cfg.training, "replay_generation_fallback_legacy", False)):
+            raise RuntimeError(
+                "generation-aware replay found no replay generations (datasets/iterN shards); "
+                "set training.replay_generation_fallback_legacy=true to permit the legacy fallback"
+            )
+        print(
+            "[REPLAY] generation-aware replay found no generations; "
+            "replay_generation_fallback_legacy=true -> legacy fallback"
+        )
 
     for prev_iter in range(iteration, -1, -1):
         prev_iter_folder = f"datasets/iter{prev_iter}"

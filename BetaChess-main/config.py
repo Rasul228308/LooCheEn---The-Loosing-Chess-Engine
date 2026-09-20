@@ -120,10 +120,15 @@ class TrainingSettings:
     # Generation-aware replay capacity (P4 replay-horizon workstream). Default
     # False preserves the legacy random keep-ratio loader exactly. When True the
     # loader retains explicit recent generations under a per-generation quota and
-    # the same global ``max_replay_positions`` cap (see beta_chess/replay_capacity.py).
+    # the shared global ``max_replay_positions`` cap, bounded by
+    # ``replay_hard_max_positions`` (see beta_chess/replay_capacity.py).
     replay_generation_aware: bool = False
+    replay_generation_horizon: int = 0
     replay_per_generation_positions: int = 0
-    replay_target_generations: int = 0
+    replay_hard_max_positions: int = 250000
+    replay_selection_seed: int = 0
+    replay_allow_above_hard_max: bool = False
+    replay_generation_fallback_legacy: bool = False
     _force_num_workers: int | None = None
 
 
@@ -472,6 +477,29 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
             f"settings.json mcts.position_sampling_mode={_mode!r} is not implemented; "
             f"supported modes: {list(ALLOWED_POSITION_SAMPLING_MODES)}"
         )
+
+    _t = _config.training
+    if int(_t.replay_selection_seed or 0) < 0:
+        raise ValueError("settings.json training.replay_selection_seed must be >= 0")
+    _hard = int(_t.replay_hard_max_positions or 0)
+    _cap = int(_t.max_replay_positions or 0)
+    if _hard > 0 and _cap > _hard and not bool(_t.replay_allow_above_hard_max):
+        raise ValueError(
+            f"settings.json training.max_replay_positions={_cap} exceeds "
+            f"training.replay_hard_max_positions={_hard}; set "
+            "training.replay_allow_above_hard_max=true to override explicitly"
+        )
+    if bool(_t.replay_generation_aware):
+        if int(_t.replay_generation_horizon or 0) < 1:
+            raise ValueError(
+                "settings.json training.replay_generation_horizon must be >= 1 "
+                "when training.replay_generation_aware is enabled"
+            )
+        if _cap <= 0:
+            raise ValueError(
+                "settings.json training.max_replay_positions must be > 0 "
+                "when training.replay_generation_aware is enabled"
+            )
     return _config
 
 
