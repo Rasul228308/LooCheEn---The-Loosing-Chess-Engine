@@ -1093,6 +1093,90 @@ def policy_target_stats(cd):
     }
 
 
+def _load_replay_generation_aware(iteration, cfg, _max_replay, _prov):
+    """Generation-aware replay selection: explicit recent generations + quotas.
+
+    Newest generation first; each generation is taken in full up to
+    ``training.replay_per_generation_positions`` and the shared global
+    ``training.max_replay_positions`` cap. Stops at
+    ``training.replay_target_generations`` fresh generations. Mirrors
+    ``beta_chess.replay_capacity.select_generation_aware`` (the tested policy);
+    this streaming form loads one generation at a time to bound peak memory.
+    """
+    t = cfg.training
+    per_gen = int(getattr(t, "replay_per_generation_positions", 0) or 0)
+    max_gens = int(getattr(t, "replay_target_generations", 0) or 0)
+    loaded_cd = None
+    total_loaded_files = 0
+    gens_used = 0
+    total_rows = 0
+    for prev_iter in range(iteration, -1, -1):
+        if max_gens and gens_used >= max_gens:
+            if _prov is not None:
+                _prov.note_stop(prev_iter, "generation_limit")
+            break
+        if _max_replay and total_rows >= _max_replay:
+            if _prov is not None:
+                _prov.note_stop(prev_iter, "global_cap")
+            break
+        folder = os.path.join("datasets", f"iter{prev_iter}")
+        if not os.path.isdir(folder):
+            if _prov is not None:
+                _prov.note_missing_dir(prev_iter)
+            continue
+        all_files = [
+            os.path.join(folder, f)
+            for f in os.listdir(folder)
+            if f.lower().endswith((".npz", ".pkl"))
+        ]
+        if not all_files:
+            if _prov is not None:
+                _prov.note_stop(prev_iter, "no_replay_shard_files")
+            continue
+        gen_cd = None
+        rows_available = 0
+        files_loaded = 0
+        for file in all_files:
+            try:
+                cd = _load_training_shard(file, "self_play")
+            except Exception as e:  # pragma: no cover - defensive
+                print(f"Error loading {file}: {e}")
+                continue
+            if cd is not None and len(cd) > 0:
+                rows_available += len(cd)
+                gen_cd = cd if gen_cd is None else _concat_columnar([gen_cd, cd])
+                files_loaded += 1
+        if gen_cd is None or rows_available == 0:
+            if _prov is not None:
+                _prov.note_stop(prev_iter, "no_replay_shard_files")
+            continue
+        quota = per_gen if per_gen > 0 else rows_available
+        take = min(int(quota), int(rows_available))
+        if _max_replay:
+            take = min(take, int(_max_replay) - total_rows)
+        if take <= 0:
+            continue
+        selected_cd = _cap_columnar(gen_cd, take)
+        loaded_cd = selected_cd if loaded_cd is None else _concat_columnar([loaded_cd, selected_cd])
+        total_rows += len(selected_cd)
+        gens_used += 1
+        total_loaded_files += files_loaded
+        print(f"loading generation iter{prev_iter}: {len(selected_cd)}/{rows_available} rows")
+        if _prov is not None:
+            _prov.record_replay_group(
+                insertion_iteration=prev_iter,
+                keep_ratio=(len(selected_cd) / rows_available if rows_available else 0.0),
+                files_considered=len(all_files),
+                files_selected=files_loaded,
+                rows_loaded=len(selected_cd),
+                rows_before_cap=rows_available,
+                rows_after_cap=total_rows,
+                replay_window_cap=int(_max_replay),
+            )
+    print(f"loaded {total_loaded_files} files (generation-aware: {gens_used} generations, {total_rows} rows)")
+    return loaded_cd
+
+
 def load_some_previous_games(iteration):
     """Load replay rows from previous iterations as a single ColumnarData.
 
@@ -1106,7 +1190,8 @@ def load_some_previous_games(iteration):
 
     from config import load_config
 
-    _max_replay = load_config().training.max_replay_positions
+    _cfg = load_config()
+    _max_replay = _cfg.training.max_replay_positions
 
     loaded_cd = None
     total_loaded_files = 0
@@ -1121,6 +1206,9 @@ def load_some_previous_games(iteration):
         _prov = _rp.current()
     except Exception:
         _prov = None
+
+    if bool(getattr(_cfg.training, "replay_generation_aware", False)):
+        return _load_replay_generation_aware(iteration, _cfg, _max_replay, _prov)
 
     for prev_iter in range(iteration, -1, -1):
         prev_iter_folder = f"datasets/iter{prev_iter}"

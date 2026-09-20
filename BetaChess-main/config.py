@@ -117,6 +117,13 @@ class TrainingSettings:
     max_current_iteration_positions: int = 0
     max_replay_positions: int = 0
     max_train_positions: int = 0
+    # Generation-aware replay capacity (P4 replay-horizon workstream). Default
+    # False preserves the legacy random keep-ratio loader exactly. When True the
+    # loader retains explicit recent generations under a per-generation quota and
+    # the same global ``max_replay_positions`` cap (see beta_chess/replay_capacity.py).
+    replay_generation_aware: bool = False
+    replay_per_generation_positions: int = 0
+    replay_target_generations: int = 0
     _force_num_workers: int | None = None
 
 

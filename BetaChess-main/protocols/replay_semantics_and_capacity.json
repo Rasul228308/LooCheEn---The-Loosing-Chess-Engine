@@ -1,0 +1,91 @@
+{
+  "schema": "replay_semantics_and_capacity_v1",
+  "generated_utc": "2026-09-20T14:45:00+00:00",
+  "status": "FROZEN_FOR_DESIGN_ONLY_EXPERIMENT",
+  "training_launched": false,
+  "semantics": {
+    "on_disk_generation": {
+      "location": "datasets/iter{K}/*.npz",
+      "meaning": "raw fresh self-play positions for generation K",
+      "eviction": "none (retained indefinitely on disk)"
+    },
+    "loader_cap_field": "training.max_replay_positions",
+    "loader_cap_production_value": 15000,
+    "loader_cap_meaning": "rows resident in RAM after replay loading, before fresh/external mixing, dedup, or training; not disk, not deduplicated",
+    "selection_policy_legacy": "random subset per generation under keep_ratio = max(0, 1 - age*0.25), concatenated and randomly capped",
+    "eviction_policy": "random subset per generation under geometric keep-ratio; no FIFO/generation-aware retention; no disk eviction",
+    "provenance_retained_after_loading": true,
+    "provenance_file": "datasets/iter<N>/_replay_provenance_sources.jsonl",
+    "reporting_mismatch_documented": {
+      "issue": "pipeline._effective_replay_window reported the auto ResourcePlan max_replay_positions (e.g. 47095) while the loader capped at training.max_replay_positions (15000)",
+      "resolution": "_effective_replay_window now reports the loader's actual cap; no behavior change"
+    }
+  },
+  "generation_aware_policy": {
+    "module": "beta_chess/replay_capacity.py",
+    "tests": "tests/test_replay_capacity.py",
+    "loader_integration": "beta_chess/data_loader._load_replay_generation_aware",
+    "opt_in_field": "training.replay_generation_aware",
+    "default": false,
+    "age_buckets": ["current", "1-2", "3-5", "6-10", "11+"],
+    "features": [
+      "newest-generation-first retention",
+      "explicit global capacity cap",
+      "explicit optional per-generation quota",
+      "explicit optional generation-count limit",
+      "deterministic selection (pure, tested)"
+    ],
+    "legacy_default_preserved": true
+  },
+  "capacity_preflight": {
+    "tool": "tools/replay_capacity_preflight.py",
+    "local_outputs": "diagnostics/replay_capacity_preflight/",
+    "arm": "experiments/position_sampling_ab_control_10iter_audited_c20/control_all_positions",
+    "observed_generations": 8,
+    "fresh_rows_per_generation_median": 61124,
+    "fresh_rows_per_generation_min": 60417,
+    "fresh_rows_per_generation_max": 61466,
+    "candidates": [
+      {"name": "current", "global_cap_rows": 15000, "generations_retained": 0.245},
+      {"name": "1_generation", "global_cap_rows": 61124, "generations_retained": 1.0},
+      {"name": "3_generations", "global_cap_rows": 183372, "generations_retained": 3.0},
+      {"name": "4_generations", "global_cap_rows": 244496, "generations_retained": 4.0},
+      {"name": "6_generations_clamped", "global_cap_rows": 250000, "generations_retained": 4.09}
+    ],
+    "benchmark_recommended_capacity": {
+      "loaded_rows": 304949,
+      "capped_rows": 244496,
+      "deduped_rows": 242641,
+      "load_s": 11.821,
+      "cap_s": 0.589,
+      "dedup_s": 3.087,
+      "total_s": 15.497,
+      "est_columnar_mb": 986.0,
+      "process_rss_delta_mb": 1265.6
+    }
+  },
+  "recommended_large_replay_capacity": {
+    "global_cap_rows": 244496,
+    "recommended_generations": 4,
+    "hard_max_rows": 250000,
+    "per_generation_cap_rows": 0,
+    "rule": "generation horizon + measured resource cost, not an arbitrary row count"
+  },
+  "required_design": [
+    "generation-aware newest-first retention with explicit global cap",
+    "optional explicit per-generation position quota",
+    "observed age in iterations for newly instrumented rows",
+    "age buckets current/1-2/3-5/6-10/11+",
+    "source-aware provenance and source-weight preservation",
+    "replay-age histogram and source/age contribution in every report",
+    "LEGACY_AGE_UNAVAILABLE for pre-provenance data",
+    "no implicit replay policy change hidden in cleanup/capacity work"
+  ],
+  "safety": {
+    "production_max_replay_positions": 15000,
+    "production_max_positions_per_game": 0,
+    "replay_store_mutated": false,
+    "production_mutated": false
+  },
+  "decision": "DECISION_REVIEW_REQUIRED"
+}

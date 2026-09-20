@@ -196,16 +196,18 @@ def _effective_games_total():
 
 
 def _effective_replay_window():
-    """Replay budget applied by the trainer: plan override, else settings."""
+    """Replay budget actually applied by the loader (truthful reporting).
+
+    ``beta_chess.data_loader.load_some_previous_games`` caps replay at
+    ``training.max_replay_positions``. The auto ResourcePlan's
+    ``max_replay_positions`` is assigned to ``cfg.data.max_replay_positions``,
+    which is not a DataSettings field and is never read by the loader, so the
+    plan value is NOT the effective cap. Report the value the loader uses.
+    """
     try:
         from config import load_config
-        from resources import get_plan
 
-        cfg = load_config()
-        plan = get_plan(cfg)
-        if plan is not None:
-            return int(plan.max_replay_positions)
-        return int(cfg.training.max_replay_positions)
+        return int(load_config().training.max_replay_positions)
     except Exception:
         return None
 
