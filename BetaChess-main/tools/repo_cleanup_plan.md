@@ -77,3 +77,14 @@ Pre-delete rule (AGENTS): run import-graph + plan-reference checks before any
   refreshed for continuity.
 - `pytest tests/` failure fingerprint unchanged (code untouched).
 - No training/data/promotion/logic changes.
+
+## Step 2 (repository concision + replay-horizon workstream)
+
+A later pass built a machine-readable inventory
+(`diagnostics/repository_cleanup_inventory.json`) and confirmed disposable
+cleanup (Python/tool caches, empty dirs only). Current retention policy:
+`docs/repository_retention_policy.md`; executed decisions:
+`docs/repository_cleanup_decisions.md`. Experiment/log/test-result bundles are
+retained in place (absolute-path manifests/reports) and indexed. No tracked
+source was removed; the dead/transitional candidates above remain archived-only
+candidates pending the pre-delete rule.

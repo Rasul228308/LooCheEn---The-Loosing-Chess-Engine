@@ -50,6 +50,8 @@ generated outputs never live in `tools/` — they go to `diagnostics/` or `logs/
 | Analysis/eval | `weight_symmetry.py` | duplicate-filter / lockstep-gradient detector |
 | Analysis/eval | `loss_parity.py` | sparse-vs-dense loss parity fixture |
 | Analysis/eval | `tiny_overfit.py` | tiny-overfit sanity check |
+| Analysis/eval | `p4_c20_causal_diagnosis.py` | read-only causal diagnosis of the audited c20 matched experiment (coverage/value/replay/gradient/activation/performance) |
+| Analysis/eval | `replay_capacity_preflight.py` | read-only replay capacity/generation preflight (memory/loader/dedup cost; recommended generations) |
 | Play/vis shims | `play.py` | play against / self-play a model |
 | Play/vis shims | `activation_analysis.py` | activation statistics figures |
 | Superseded (archive candidates) | `bench_data.py` | legacy loader micro-bench (superseded by columnar path) |
@@ -122,3 +124,13 @@ python -m pre_commit run --all-files            # full lint
 
 Offline fallback (hook envs cannot be built): run `python -m ruff check` on
 changed files. Do not commit with `PRE_COMMIT_ALLOW_NO_CONFIG=1`.
+
+## Generation-aware replay capacity (P4 replay-horizon)
+
+`beta_chess/replay_capacity.py` is the pure, tested generation-aware capacity
+policy (`tests/test_replay_capacity.py`): newest-generation-first selection under
+an explicit global cap, an optional per-generation quota, and an optional
+generation-count limit, with age buckets `current`, `1-2`, `3-5`, `6-10`, `11+`.
+`beta_chess/data_loader._load_replay_generation_aware` wires it into replay
+loading behind the opt-in `training.replay_generation_aware` flag; the legacy
+loader is unchanged by default. See `protocols/replay_semantics_and_capacity.md`.
