@@ -1,0 +1,60 @@
+{
+  "schema": "p4_matched_sampling_control_c20_audited_result_summary_v1",
+  "run_id": "control_10iter_audited_c20",
+  "experiment_path": "experiments/position_sampling_ab_control_10iter_audited_c20",
+  "source_c1_c10_experiment": "experiments/position_sampling_ab_control_10iter",
+  "status": "DECISION_REVIEW_REQUIRED",
+  "description": "Audited c11-c20 rerun from verified c10 arm endpoints. The prior c11/c12 outputs are preserved forensic artifacts only and are excluded from the primary c20 matched-control endpoint analysis because gradient-audit evidence was absent and arm progress became unequal.",
+  "provenance": {
+    "shared_anchor_sha256": "ed1a4c6447b76338ba2dbb8aee18796858bcdc6b3e0e4a60d00f95d16ba4398b",
+    "sample40_c10_output_sha256": "e80d35567f0016e3a0d9fc266683b6b02ae61d74f9cce0ef006ef85d6940ae97",
+    "control_c10_output_sha256": "a20b9c9b89482c1872159be667e682d0d0182a7b9b25a06e9f975d3834fb2ee6",
+    "sample40_c20_output_sha256": "2c9bdfa6cb3f54770f9d31ceaf2acc5aec22d7a160cfe785f420a7ed4d39a53b",
+    "control_c20_output_sha256": "dda0428a2320b2f721fd386c703a124b379c9bd3493c52f5e45def4f30389e49"
+  },
+  "recipe": {
+    "games_per_iteration": 1000,
+    "reads": 300,
+    "epochs": 6,
+    "learning_rate": 0.002,
+    "architecture": "b8c128",
+    "arena_gate": false,
+    "recipe_changes": "none"
+  },
+  "observability": {
+    "gradient_audit": {
+      "driver_owned": true,
+      "env": "BETACHESS_GRADIENT_AUDIT=1",
+      "per_arm_sink": "<root>/<arm>/gradient_audit.jsonl",
+      "fresh_child_preflight": "passed",
+      "automatic_paired_depth_audit_gate": "passed c11-c20 (10/10)"
+    },
+    "production_unchanged_after_run": true
+  },
+  "endpoint": {
+    "direct_arena_sample40_vs_control": {"score_rate": 0.5035, "games": 1000, "outcome": "inconclusive", "role": "diagnostic_only"},
+    "book_paired_bootstrap": {
+      "n": 3026,
+      "resamples": 10000,
+      "seed": 7,
+      "overall": {"mean_delta_sample40_minus_control": -0.0274, "bootstrap_95_ci": [-0.0449, -0.0102], "interpretation": "resolved_all_positions_better"},
+      "won_class": {"mean_delta_sample40_minus_control": -0.0359, "bootstrap_95_ci": [-0.0610, -0.0114], "interpretation": "resolved_all_positions_better"},
+      "lost_class": {"mean_delta_sample40_minus_control": -0.0170, "bootstrap_95_ci": [-0.0406, 0.0066], "interpretation": "borderline_unresolved"},
+      "value_accuracy": {"sample40": 0.81, "control": 0.8374}
+    }
+  },
+  "classification": "ALL_POSITIONS_BROADLY_FAVORABLE",
+  "classification_note": "Overall and won-class book comparisons resolve in favor of the all-position control; lost class is borderline and the direct arena is inconclusive (diagnostic-only). Won/lost results are reported separately.",
+  "supporting_analysis": {
+    "gradient_audit_records": {
+      "control_all_positions": {"records": 4506, "nonfinite_grad_tensors": 2, "nonfinite_grad_elements": 2, "steps_parameters_unchanged": 2},
+      "sample40_evenly_spaced": {"records": 3420, "nonfinite_grad_tensors": 322, "nonfinite_grad_elements": 8231467, "steps_parameters_unchanged": 6}
+    },
+    "sampling_ledger_rows": {"control_all_positions": 10000, "sample40_evenly_spaced": 10000},
+    "replay_provenance_schema": "replay_provenance_v1",
+    "activation_probe": {"rows_per_arm": 732, "layer_probe_pairs": 183},
+    "performance": {"network_inference_percent_mean": {"control_all_positions": 97.16, "sample40_evenly_spaced": 97.17}}
+  },
+  "forbidden_actions_taken": [],
+  "decision": "DECISION_REVIEW_REQUIRED"
+}
