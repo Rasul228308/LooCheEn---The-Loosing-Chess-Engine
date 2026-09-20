@@ -123,7 +123,11 @@ class TrainingSettings:
     # the shared global ``max_replay_positions`` cap, bounded by
     # ``replay_hard_max_positions`` (see beta_chess/replay_capacity.py).
     replay_generation_aware: bool = False
-    replay_generation_horizon: int = 0
+    # replay_recent_generation_count: TOTAL number of generation directories
+    # eligible for selection, INCLUDING the newest. count=4 means the newest
+    # generation plus the 3 preceding ones (4 directories total). The effective
+    # rows are min(max_replay_positions, sum of the selected generations).
+    replay_recent_generation_count: int = 0
     replay_per_generation_positions: int = 0
     replay_hard_max_positions: int = 250000
     replay_selection_seed: int = 0
@@ -490,9 +494,9 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
             "training.replay_allow_above_hard_max=true to override explicitly"
         )
     if bool(_t.replay_generation_aware):
-        if int(_t.replay_generation_horizon or 0) < 1:
+        if int(_t.replay_recent_generation_count or 0) < 1:
             raise ValueError(
-                "settings.json training.replay_generation_horizon must be >= 1 "
+                "settings.json training.replay_recent_generation_count must be >= 1 "
                 "when training.replay_generation_aware is enabled"
             )
         if _cap <= 0:

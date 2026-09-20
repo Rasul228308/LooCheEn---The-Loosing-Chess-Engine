@@ -113,7 +113,7 @@ keys resolve to defaults; unknown settings keys are ignored by the existing
 |---|---|---|
 | `max_replay_positions` | `0` (prod `15000`) | global loader row cap |
 | `replay_generation_aware` | `false` | enable generation-aware selection |
-| `replay_generation_horizon` | `0` | number of fresh generations to retain |
+| `replay_recent_generation_count` | `0` | TOTAL generation directories retained, **including the newest** (4 = newest + 3 preceding) |
 | `replay_per_generation_positions` | `0` | optional per-generation quota (0 = whole generation) |
 | `replay_hard_max_positions` | `250000` | safety ceiling for the global cap |
 | `replay_selection_seed` | `0` | seed for reproducible within-generation selection |
@@ -125,14 +125,14 @@ Load-time validation (`config.load_config`):
 - `replay_selection_seed` must be >= 0.
 - `max_replay_positions` must not exceed `replay_hard_max_positions` unless
   `replay_allow_above_hard_max=true` (fail closed).
-- When `replay_generation_aware` is enabled, `replay_generation_horizon` must be
-  >= 1 and `max_replay_positions` must be > 0.
-- Disabled generation-aware mode is not validated and retains legacy behavior
+- When `replay_generation_aware` is enabled, `replay_recent_generation_count` must be
+  >= 1 and `max_replay_positions` must be > 0.- Disabled generation-aware mode is not validated and retains legacy behavior
   exactly.
 
 Loader behavior under generation-aware mode (`_load_replay_generation_aware`):
 
-- newest-generation-first, up to `replay_generation_horizon` generations;
+- newest-generation-first, up to `replay_recent_generation_count` directories TOTAL
+  (including the newest);
 - each generation taken whole up to `replay_per_generation_positions`;
 - global cap = `resolve_capacity(max_replay_positions, replay_hard_max_positions,
   replay_allow_above_hard_max)`; effective rows never exceed the ceiling;

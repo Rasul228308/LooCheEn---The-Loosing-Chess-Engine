@@ -704,20 +704,30 @@ def _checkpoint_file(arm: str, iteration: int, prefix: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _gradient_audit_paths(exp: str) -> dict:
+def _gradient_audit_paths(exp: str, arms=None) -> dict:
     """Deterministic, distinct per-arm audit sinks: <exp>/<arm>/gradient_audit.jsonl."""
-    return {arm: os.path.join(_arm_root_path(exp, arm), "gradient_audit.jsonl") for arm in ARM_ORDER}
+    return {arm: os.path.join(_arm_root_path(exp, arm), "gradient_audit.jsonl") for arm in (arms or ARM_ORDER)}
 
 
-def _arm_child_env(arm_id: str, base_env: dict, audit_mode: str, audit_path: str | None = None) -> dict:
+def _arm_child_env(
+    arm_id: str,
+    base_env: dict,
+    audit_mode: str,
+    audit_path: str | None = None,
+    knob: int | None = None,
+) -> dict:
     """Build the exact environment a child pipeline process receives for one arm.
 
     In ``required`` mode the driver itself injects audit enablement and the
     per-arm sink (a base value of "0"/malformed is overridden, never trusted).
     In ``off`` mode audit is explicitly disabled and no sink is required.
+    ``knob`` defaults to the sampling A/B knob for the arm id; callers running a
+    non-sampling experiment (e.g. the replay-horizon runner) pass it explicitly.
     """
     env = dict(base_env)
-    env["BETACHESS_MAX_POSITIONS_PER_GAME"] = str(ARM_KNOB[arm_id])
+    if knob is None:
+        knob = ARM_KNOB[arm_id]
+    env["BETACHESS_MAX_POSITIONS_PER_GAME"] = str(knob)
     if audit_mode == "required":
         if not audit_path:
             raise ValueError("audit_path is required when audit_mode == 'required'")
@@ -790,7 +800,13 @@ def _default_preflight_runner(python_exe: str, env: dict) -> dict:
     return parsed
 
 
-def _preflight_gradient_audit(env_by_arm: dict, paths: dict, python_exe: str | None = None, runner=None) -> list:
+def _preflight_gradient_audit(
+    env_by_arm: dict,
+    paths: dict,
+    python_exe: str | None = None,
+    runner=None,
+    arms=None,
+) -> list:
     """Validate the EXACT child environment in a fresh subprocess, per arm.
 
     Returns a list of human-readable diffs (empty == pass). ``runner`` is an
@@ -802,7 +818,7 @@ def _preflight_gradient_audit(env_by_arm: dict, paths: dict, python_exe: str | N
         diffs.append("gradient-audit output paths are not distinct across arms")
     python_exe = python_exe or sys.executable
     run = runner or (lambda exe, env: _default_preflight_runner(exe, env))
-    for arm_id in ARM_ORDER:
+    for arm_id in (arms or ARM_ORDER):
         env = env_by_arm.get(arm_id)
         if env is None:
             diffs.append(f"{arm_id}: no child environment provided")
@@ -890,7 +906,7 @@ def _audit_records_for_iteration(path: str, global_iter: int) -> list:
     return rows
 
 
-def _paired_depth_audit_gate(exp: str, depth: int, global_iter: int, prefix: str, audit_mode: str) -> list:
+def _paired_depth_audit_gate(exp: str, depth: int, global_iter: int, prefix: str, audit_mode: str, arms=None) -> list:
     """Automatic paired-depth observability gate (runs after both arms).
 
     Verifies, for BOTH arms at this depth: lineage is already checked by
@@ -899,8 +915,9 @@ def _paired_depth_audit_gate(exp: str, depth: int, global_iter: int, prefix: str
     provenance exist; and production remains unchanged. Returns diffs.
     """
     diffs = []
-    audit_paths = _gradient_audit_paths(exp)
-    for arm_id in ARM_ORDER:
+    arms = arms or ARM_ORDER
+    audit_paths = _gradient_audit_paths(exp, arms=arms)
+    for arm_id in arms:
         arm = _arm_root_path(exp, arm_id)
         if audit_mode == "required":
             rows = _audit_records_for_iteration(audit_paths[arm_id], global_iter)
@@ -1042,6 +1059,7 @@ def _run_one_depth(
     recipe: dict,
     audit_mode: str = "off",
     audit_path: str | None = None,
+    knob: int | None = None,
 ) -> dict:
     """Run exactly one pipeline iteration in the arm root (single GPU process)."""
     arm = _arm_root_path(exp, arm_id)
@@ -1066,7 +1084,7 @@ def _run_one_depth(
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     # Driver owns audit enablement: the child env is constructed here, never
     # inherited from whatever the operator's shell happened to export.
-    env = _arm_child_env(arm_id, os.environ, audit_mode, audit_path)
+    env = _arm_child_env(arm_id, os.environ, audit_mode, audit_path, knob=knob)
     t0 = time.time()
     info: dict = {"exit_code": None, "timeout": False, "slowed": False, "attempts": 0}
     with open(log_path, "w", encoding="utf-8") as out:

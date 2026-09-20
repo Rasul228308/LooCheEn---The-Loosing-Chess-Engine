@@ -130,7 +130,7 @@ def _measure_generation_aware(
     arm_root: str,
     iteration: int,
     cap: int,
-    horizon: int,
+    generation_count: int,
     per_gen: int = 0,
     seed: int = 7,
     hard: int = 0,
@@ -138,8 +138,10 @@ def _measure_generation_aware(
 ) -> dict:
     """Measure the ACTUAL generation-aware loader path (read-only).
 
-    Builds a minimal cfg namespace and calls the production helper so the
-    measured selection is exactly the training path (seeded per-generation cap).
+    ``generation_count`` is the TOTAL number of generation directories eligible
+    (including the newest). Builds a minimal cfg namespace and calls the
+    production helper so the measured selection is exactly the training path
+    (seeded per-generation cap).
     """
     import types
 
@@ -148,7 +150,7 @@ def _measure_generation_aware(
     cfg = types.SimpleNamespace(
         training=types.SimpleNamespace(
             max_replay_positions=cap,
-            replay_generation_horizon=horizon,
+            replay_recent_generation_count=generation_count,
             replay_per_generation_positions=per_gen,
             replay_hard_max_positions=hard,
             replay_allow_above_hard_max=allow_above,
@@ -173,7 +175,7 @@ def _measure_generation_aware(
     mem = dl._estimate_columnar_memory(deduped)
     return {
         "cap_rows": cap,
-        "horizon": horizon,
+        "generation_count": generation_count,
         "per_generation_cap_rows": per_gen,
         "seed": seed,
         "generations_used": gens_used,
@@ -214,6 +216,12 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default="diagnostics/replay_capacity_preflight")
     ap.add_argument("--newest-iter", type=int, default=255)
     ap.add_argument("--scan-generations", type=int, default=8)
+    ap.add_argument(
+        "--candidate-generation-count",
+        type=int,
+        default=4,
+        help="TOTAL generation directories eligible for the configured candidate (including the newest)",
+    )
     ap.add_argument("--current-cap", type=int, default=15000)
     ap.add_argument("--target-generations", type=float, default=4.0)
     ap.add_argument("--hard-max-rows", type=int, default=250000)
@@ -301,7 +309,7 @@ def main(argv=None) -> int:
 
     def _bench(cap):
         return _measure_generation_aware(
-            arm_root, args.newest_iter, cap, horizon=args.scan_generations, per_gen=0, seed=7
+            arm_root, args.newest_iter, cap, generation_count=args.scan_generations, per_gen=0, seed=7
         )
 
     benchmark = None
@@ -313,6 +321,16 @@ def main(argv=None) -> int:
             benchmarks_by_name[name] = _bench(cap)
     if args.benchmark or args.benchmark_all:
         benchmark = benchmarks_by_name.get("4_generations") or _bench(recommended_cap)
+
+    # The actual configured candidate: cap + the declared recent-generation count.
+    configured_candidate = _measure_generation_aware(
+        arm_root,
+        args.newest_iter,
+        recommended_cap,
+        generation_count=args.candidate_generation_count,
+        per_gen=0,
+        seed=7,
+    )
 
     deterministic = None
     if args.repeat and args.repeat > 1:
@@ -344,13 +362,17 @@ def main(argv=None) -> int:
         "recommended_generations_retained": rc.generations_for_capacity(fresh_median, recommended_cap),
         "hard_max_rows": args.hard_max_rows,
         "per_generation_cap_rows": 0,
+        "configured_candidate": configured_candidate,
+        "generation_count_semantics": "TOTAL generation directories including the newest",
         "benchmark": benchmark,
         "benchmarks_by_candidate": benchmarks_by_name,
         "deterministic_repeatability": deterministic,
         "legacy_baseline": legacy,
         "note": (
             "Generation-aware capacity: retain explicit recent generations under the global cap; "
-            "no arbitrary raw row count. The recommended cap stays within the declared hard ceiling."
+            "no arbitrary raw row count. The recommended cap stays within the declared hard ceiling. "
+            "'configured_candidate' is the selection at the declared replay_recent_generation_count; "
+            "'benchmarks_by_candidate' use an 8-generation scan so the cap can bind (capacity labels)."
         ),
     }
     with open(os.path.join(out, "recommended_large_replay_capacity.json"), "w", encoding="utf-8") as f:
@@ -401,6 +423,17 @@ def main(argv=None) -> int:
         f"- global cap: {recommended_cap} rows",
         f"- retained recent generations (at observed fresh size): {recommended['recommended_generations_retained']}",
         f"- hard ceiling (rows): {args.hard_max_rows}",
+        "",
+        "## Configured candidate (declared generation count)",
+        "",
+        "- generation count semantics: TOTAL directories including the newest",
+        f"- replay_recent_generation_count: {configured_candidate.get('generation_count')}",
+        f"- selected rows: {configured_candidate.get('selected_rows')} over "
+        f"{configured_candidate.get('generations_used')} generations",
+        f"- deduped rows: {configured_candidate.get('deduped_rows')}; "
+        f"est ColumnarData {configured_candidate.get('est_columnar_mb')} MB",
+        f"- global cap binding at this count: "
+        f"{configured_candidate.get('selected_rows') == recommended_cap}",
     ]
     if benchmarks_by_name:
         md += [

@@ -1102,8 +1102,9 @@ def _load_replay_generation_aware(iteration, cfg, _max_replay, _prov):
     Newest generation first; each generation is taken up to
     ``training.replay_per_generation_positions`` (0 = the whole generation) and
     the shared global ``training.max_replay_positions`` cap, bounded by
-    ``training.replay_hard_max_positions``. Stops at
-    ``training.replay_generation_horizon`` fresh generations. Row selection is
+    ``training.replay_hard_max_positions``. Loads at most
+    ``training.replay_recent_generation_count`` generation directories TOTAL,
+    including the newest (count=4 => newest + 3 preceding). Row selection is
     seeded by ``training.replay_selection_seed`` for reproducible identity/order.
     Mirrors ``beta_chess.replay_capacity.select_generation_aware`` (the tested
     policy); this streaming form loads one generation at a time to bound memory.
@@ -1115,7 +1116,7 @@ def _load_replay_generation_aware(iteration, cfg, _max_replay, _prov):
 
     t = cfg.training
     per_gen = int(getattr(t, "replay_per_generation_positions", 0) or 0)
-    max_gens = int(getattr(t, "replay_generation_horizon", 0) or 0)
+    max_gens = int(getattr(t, "replay_recent_generation_count", 0) or 0)
     hard = int(getattr(t, "replay_hard_max_positions", 0) or 0)
     allow_above = bool(getattr(t, "replay_allow_above_hard_max", False))
     seed = int(getattr(t, "replay_selection_seed", 0) or 0)

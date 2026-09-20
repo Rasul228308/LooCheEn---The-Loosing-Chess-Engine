@@ -123,7 +123,7 @@ The replay configuration surface is now implemented and validated
 - control: `replay_generation_aware=false`, `max_replay_positions=15000` (legacy
   path, byte-for-byte unchanged).
 - candidate: `replay_generation_aware=true`, `max_replay_positions=244496`,
-  `replay_generation_horizon=4`, `replay_per_generation_positions=0`,
+  `replay_recent_generation_count=4`, `replay_per_generation_positions=0`,
   `replay_hard_max_positions=250000`, `replay_selection_seed=7`,
   `replay_allow_above_hard_max=false`, `replay_generation_fallback_legacy=false`.
 

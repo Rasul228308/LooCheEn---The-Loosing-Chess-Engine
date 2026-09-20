@@ -124,7 +124,7 @@ def _fake_cfg(**training):
     class _T:
         max_replay_positions = 15000
         replay_generation_aware = False
-        replay_generation_horizon = 0
+        replay_recent_generation_count = 0
         replay_per_generation_positions = 0
         replay_hard_max_positions = 250000
         replay_selection_seed = 0
@@ -186,7 +186,7 @@ def test_generation_aware_loader_respects_horizon(monkeypatch, tmp_path):
     _build_tree(str(tmp_path), {13: 3, 12: 2, 11: 5})
     cfg = _fake_cfg(
         replay_generation_aware=True,
-        replay_generation_horizon=2,
+        replay_recent_generation_count=2,
         max_replay_positions=1000,
     )
     _use_cfg(monkeypatch, cfg)
@@ -201,7 +201,7 @@ def test_generation_aware_loader_respects_global_cap(monkeypatch, tmp_path):
     _build_tree(str(tmp_path), {13: 3, 12: 2, 11: 5})
     cfg = _fake_cfg(
         replay_generation_aware=True,
-        replay_generation_horizon=3,
+        replay_recent_generation_count=3,
         max_replay_positions=4,  # hard cap below the 10 available rows
     )
     _use_cfg(monkeypatch, cfg)
@@ -216,7 +216,7 @@ def test_generation_aware_loader_seeded_determinism(monkeypatch, tmp_path):
     _build_tree(str(tmp_path), {13: 5})
     cfg = _fake_cfg(
         replay_generation_aware=True,
-        replay_generation_horizon=1,
+        replay_recent_generation_count=1,
         replay_per_generation_positions=3,  # forces within-generation subsampling
         max_replay_positions=1000,
         replay_selection_seed=1234,
@@ -232,7 +232,7 @@ def test_generation_aware_loader_seeded_determinism(monkeypatch, tmp_path):
 def test_generation_aware_no_generations_fails_closed(monkeypatch, tmp_path):
     from beta_chess import data_loader as dl
 
-    cfg = _fake_cfg(replay_generation_aware=True, replay_generation_horizon=4, max_replay_positions=1000)
+    cfg = _fake_cfg(replay_generation_aware=True, replay_recent_generation_count=4, max_replay_positions=1000)
     _use_cfg(monkeypatch, cfg)
     monkeypatch.chdir(tmp_path)
     import pytest
@@ -246,7 +246,7 @@ def test_generation_aware_fallback_legacy_allows_empty(monkeypatch, tmp_path):
 
     cfg = _fake_cfg(
         replay_generation_aware=True,
-        replay_generation_horizon=4,
+        replay_recent_generation_count=4,
         max_replay_positions=1000,
         replay_generation_fallback_legacy=True,
     )
@@ -283,7 +283,7 @@ def test_config_validation_rejects_bad_replay_settings(tmp_path):
 
     # generation-aware requires a positive horizon
     with pytest.raises(ValueError):
-        _load({"replay_generation_aware": True, "replay_generation_horizon": 0, "max_replay_positions": 1000})
+        _load({"replay_generation_aware": True, "replay_recent_generation_count": 0, "max_replay_positions": 1000})
     # cap above the ceiling without the explicit override fails closed
     with pytest.raises(ValueError):
         _load({"max_replay_positions": 300000, "replay_hard_max_positions": 250000})
@@ -296,11 +296,11 @@ def test_config_validation_rejects_bad_replay_settings(tmp_path):
     cfg2 = _load(
         {
             "replay_generation_aware": True,
-            "replay_generation_horizon": 4,
+            "replay_recent_generation_count": 4,
             "max_replay_positions": 244496,
             "replay_hard_max_positions": 250000,
             "replay_selection_seed": 7,
         }
     )
-    assert cfg2.training.replay_generation_horizon == 4
+    assert cfg2.training.replay_recent_generation_count == 4
     assert cfg2.training.max_replay_positions == 244496
