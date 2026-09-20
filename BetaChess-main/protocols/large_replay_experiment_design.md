@@ -112,3 +112,28 @@ source/age contribution are mandatory report sections.
 Do not execute. Wait for explicit user approval. Any later execution must begin
 with the driver-owned gradient-audit preflight and the automatic paired-depth
 audit gate from the P4 audited-extension protocol.
+
+## Addendum: activated configuration contract (2026-09-20)
+
+The replay configuration surface is now implemented and validated
+(`config.TrainingSettings`; see the configuration-contract section of
+`protocols/replay_semantics_and_capacity.md`). Reviewed activation artifact:
+`protocols/large_replay_activation_config.json`. Exact resolved fields:
+
+- control: `replay_generation_aware=false`, `max_replay_positions=15000` (legacy
+  path, byte-for-byte unchanged).
+- candidate: `replay_generation_aware=true`, `max_replay_positions=244496`,
+  `replay_generation_horizon=4`, `replay_per_generation_positions=0`,
+  `replay_hard_max_positions=250000`, `replay_selection_seed=7`,
+  `replay_allow_above_hard_max=false`, `replay_generation_fallback_legacy=false`.
+
+Activation preflight (read-only,
+`diagnostics/replay_capacity_preflight/activation_preflight_2026-09-20/`):
+candidate selected 244,496 rows over 5 generations, deduped 242,769 rows,
+≈986.6 MB ColumnarData RAM; deterministic repeatability = true; legacy baseline =
+15,000 rows. Production `settings.json` is unchanged.
+
+Runner integration is the remaining separately-approvable item: the A/B driver
+currently mirrors one shared `settings.json` into both arm roots, so a per-arm
+replay overlay must be applied before launch. **No runner change was made by this
+activation.**

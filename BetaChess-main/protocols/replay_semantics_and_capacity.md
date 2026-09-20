@@ -102,3 +102,51 @@ No replay store, dataset, checkpoint, dashboard, report, or production file was
 mutated by the capacity work. The preflight only reads and slices shards in
 memory. Production `settings.json` remains `max_replay_positions = 15000` and
 `max_positions_per_game = 0`.
+
+## 7. Configuration contract (activated)
+
+Final typed fields (`config.TrainingSettings`), all backward compatible (missing
+keys resolve to defaults; unknown settings keys are ignored by the existing
+`_filter_for_dataclass` loader):
+
+| field | default | meaning |
+|---|---|---|
+| `max_replay_positions` | `0` (prod `15000`) | global loader row cap |
+| `replay_generation_aware` | `false` | enable generation-aware selection |
+| `replay_generation_horizon` | `0` | number of fresh generations to retain |
+| `replay_per_generation_positions` | `0` | optional per-generation quota (0 = whole generation) |
+| `replay_hard_max_positions` | `250000` | safety ceiling for the global cap |
+| `replay_selection_seed` | `0` | seed for reproducible within-generation selection |
+| `replay_allow_above_hard_max` | `false` | explicit override to exceed the ceiling |
+| `replay_generation_fallback_legacy` | `false` | explicit documented fallback when no generations are found |
+
+Load-time validation (`config.load_config`):
+
+- `replay_selection_seed` must be >= 0.
+- `max_replay_positions` must not exceed `replay_hard_max_positions` unless
+  `replay_allow_above_hard_max=true` (fail closed).
+- When `replay_generation_aware` is enabled, `replay_generation_horizon` must be
+  >= 1 and `max_replay_positions` must be > 0.
+- Disabled generation-aware mode is not validated and retains legacy behavior
+  exactly.
+
+Loader behavior under generation-aware mode (`_load_replay_generation_aware`):
+
+- newest-generation-first, up to `replay_generation_horizon` generations;
+- each generation taken whole up to `replay_per_generation_positions`;
+- global cap = `resolve_capacity(max_replay_positions, replay_hard_max_positions,
+  replay_allow_above_hard_max)`; effective rows never exceed the ceiling;
+- within-generation subsampling uses `random.Random(replay_selection_seed)`
+  (`_cap_columnar(..., rng=...)`), so fixed input + fixed seed gives identical
+  selected rows;
+- if no generations are found, fails closed with a clear error unless
+  `replay_generation_fallback_legacy=true`, in which case it prints a warning and
+  takes the legacy path.
+
+Legacy mode (`replay_generation_aware=false`) is byte-for-byte unchanged: the
+`rng` default in `_cap_columnar` is the module-level `random`, and the legacy loop
+is untouched.
+
+Activation evidence: `protocols/large_replay_activation_config.json` and
+`diagnostics/replay_capacity_preflight/activation_preflight_2026-09-20/`.
+
