@@ -95,7 +95,7 @@
     },
     "arms": {
       "control": "legacy replay, cap 15000",
-      "large_replay": "generation-aware replay, cap 244496, horizon 4, seed 7"
+      "large_replay": "generation-aware replay, cap 244496, replay_recent_generation_count 4, seed 7"
     },
     "single_changed_variable": "replay horizon/capacity and generation-aware retention",
     "iterations_per_arm": 10,
@@ -122,9 +122,15 @@
       "diagnostics": "diagnostics/runs/large_replay_c20/"
     },
     "runner_requirement": {
-      "needed": "per-arm replay-config overlay application in tools/run_positions_ab.py",
-      "reason": "the A/B driver currently mirrors one shared settings.json into both arm roots; the replay overlay must be applied per arm (control vs candidate) before launch",
-      "status": "NOT_IMPLEMENTED (requires separate approval; no runner change made in this activation)"
+      "needed": "per-arm replay-config overlay application in the AB runner",
+      "status": "IMPLEMENTED",
+      "runner": "tools/run_replay_horizon_ab.py",
+      "overlay_module": "tools/replay_arm_config.py",
+      "doc": "protocols/replay_horizon_runner.md",
+      "prepared_extract": "protocols/large_replay_experiment_manifest.json",
+      "prepared_local_root": "experiments/position_sampling_ab_large_replay_c20_audited/",
+      "verified": "replay-ab verify OK (per-arm configs, anchor, inputs, production)",
+      "launched": false
     }
   },
   "verification": {

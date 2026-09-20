@@ -1,0 +1,113 @@
+{
+  "anchor": {
+    "name": "large_replay_large_replay_c20_audited_anchor",
+    "path": "C:/Users/Rassul J/Desktop/BetaChess-main/BetaChess-main/experiments/position_sampling_ab_control_10iter_audited_c20/control_all_positions/model_data/current_net_b8c128_iter256.pth.tar",
+    "role": "replay_horizon_common_anchor",
+    "sha256": "dda0428a2320b2f721fd386c703a124b379c9bd3493c52f5e45def4f30389e49"
+  },
+  "arms": {
+    "candidate": {
+      "expected_training": {
+        "max_replay_positions": 244496,
+        "replay_allow_above_hard_max": false,
+        "replay_generation_aware": true,
+        "replay_generation_fallback_legacy": false,
+        "replay_hard_max_positions": 250000,
+        "replay_per_generation_positions": 0,
+        "replay_recent_generation_count": 4,
+        "replay_selection_seed": 7
+      },
+      "overlay_sha256": "cdc34facc1fab921a0817c00843af07a3827bfb5608068802b60c93db79cb443",
+      "resolved_settings_sha256": "5ccd69e46809af095a81b2be42f63bdb655aa03e01a037fa4401102ea00aba67",
+      "role": "candidate"
+    },
+    "control": {
+      "expected_training": {
+        "max_replay_positions": 15000,
+        "replay_generation_aware": false
+      },
+      "overlay_sha256": "f654c2487b412ee950f6b53e7ba13f865ef189ea17c17725cce305755e460007",
+      "resolved_settings_sha256": "ae9dc4c37ce59774223336354206c0e802b1629f3ff93913a89b3f23a1a6d26a",
+      "role": "control"
+    }
+  },
+  "code_revision": "c69ec22a837eefe31d54f5bf8cf1fffe844bde81",
+  "config_diff": {
+    "diffs": [
+      {
+        "allowed": true,
+        "candidate": 244496,
+        "control": 15000,
+        "field": "training.max_replay_positions"
+      },
+      {
+        "allowed": true,
+        "candidate": false,
+        "control": null,
+        "field": "training.replay_allow_above_hard_max"
+      },
+      {
+        "allowed": true,
+        "candidate": true,
+        "control": false,
+        "field": "training.replay_generation_aware"
+      },
+      {
+        "allowed": true,
+        "candidate": false,
+        "control": null,
+        "field": "training.replay_generation_fallback_legacy"
+      },
+      {
+        "allowed": true,
+        "candidate": 250000,
+        "control": null,
+        "field": "training.replay_hard_max_positions"
+      },
+      {
+        "allowed": true,
+        "candidate": 0,
+        "control": null,
+        "field": "training.replay_per_generation_positions"
+      },
+      {
+        "allowed": true,
+        "candidate": 4,
+        "control": null,
+        "field": "training.replay_recent_generation_count"
+      },
+      {
+        "allowed": true,
+        "candidate": 7,
+        "control": null,
+        "field": "training.replay_selection_seed"
+      }
+    ],
+    "only_allowed": true
+  },
+  "experiment_id": "replay_horizon_large_replay_c20_audited",
+  "gradient_audit_required": true,
+  "inputs_manifest_sha256": "db20300cede85d11d8490d18e678de1b2f928723a8f81fdaf838dc8266b5e995",
+  "local_experiment_root": "experiments/position_sampling_ab_large_replay_c20_audited",
+  "no_launch": {
+    "arena": false,
+    "selfplay": false,
+    "training": false
+  },
+  "production_settings_sha256": "ec10c8acc55b921dcf338b82ddcc955eb171615271279de547e3e2672442afbf",
+  "recipe": {
+    "depths": 30,
+    "games": 1000,
+    "inherited_depths": 20,
+    "max_positions": 250000,
+    "start_global": 236
+  },
+  "replay_generation_count_semantics": "TOTAL generation directories including the newest",
+  "resolved_settings_sha256": {
+    "candidate": "5ccd69e46809af095a81b2be42f63bdb655aa03e01a037fa4401102ea00aba67",
+    "control": "ae9dc4c37ce59774223336354206c0e802b1629f3ff93913a89b3f23a1a6d26a"
+  },
+  "run_id": "large_replay_c20_audited",
+  "schema": "large_replay_experiment_manifest_snapshot_v1",
+  "status": "PREPARED_NOT_LAUNCHED"
+}
