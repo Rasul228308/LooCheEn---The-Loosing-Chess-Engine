@@ -62,6 +62,12 @@ ARMS = [CONTROL, CANDIDATE]
 ARM_ORDER = [CONTROL, CANDIDATE]  # interleave within each depth in this order
 ARM_KNOB = {CONTROL: 0, CANDIDATE: 40}
 
+# P4 audited-extension gradient audit (driver-owned; see protocols/p4_*).
+GRADIENT_AUDIT_ENV = "BETACHESS_GRADIENT_AUDIT"
+GRADIENT_AUDIT_OUT_ENV = "BETACHESS_GRADIENT_AUDIT_OUT"
+GRADIENT_AUDIT_SCHEMA = "gradient_audit_v1"
+AUDIT_MODES = ("inherit", "required", "off")
+
 # Authoritative experiment-control state machine (approved plan).
 STATES = [
     "PLANNED",
@@ -474,19 +480,17 @@ def _quick_production_check(manifest: dict) -> list[str]:
     return _snapshot_diffs(expected, {**expected, "top_files": top}, "PROD-QUICK")
 
 
-def _build_arm_root(exp: str, arm_id: str, manifest: dict, anchor: dict, prod_datasets: str) -> None:
-    """Create one arm's isolated run root under the experiment.
+def _mirror_shared_into_arm(arm: str, arm_id: str, manifest: dict, prod_datasets: str) -> None:
+    """Mirror the shared code tree + frozen read-only datasets into an arm root.
 
-    Only ``datasets/iter{new}``, ``model_data/``, and arm-local JSONLs/logs are
-    written here; all shared inputs come from the frozen input manifest and are
-    read-only (junctions/hardlinks).
+    Shared inputs are junctions/hardlinks (never copies) so they cannot be
+    mutated by the arm; only arm-local ``datasets/iter{N}`` and ``model_data``
+    are writable.
     """
-    arm = _arm_root_path(exp, arm_id)
     arm_datasets = os.path.join(arm, "datasets")
-    arm_model = os.path.join(arm, "model_data")
     os.makedirs(arm, exist_ok=True)
     os.makedirs(arm_datasets, exist_ok=True)
-    os.makedirs(arm_model, exist_ok=True)
+    os.makedirs(os.path.join(arm, "model_data"), exist_ok=True)
 
     # 1) Mirror the shared source/config tree (code + data are read-only in the
     # arm; python resolves --pinned-baseline/config from the shared settings).
@@ -526,9 +530,20 @@ def _build_arm_root(exp: str, arm_id: str, manifest: dict, anchor: dict, prod_da
             os.path.join(human_dst, "_shard_state.json"),
         )
 
-    # 3) Seed the branch input checkpoint: iter{start_global} == anchor bytes.
+
+def _build_arm_root(exp: str, arm_id: str, manifest: dict, anchor: dict, prod_datasets: str) -> None:
+    """Create one arm's isolated run root under the experiment.
+
+    Only ``datasets/iter{new}``, ``model_data/``, and arm-local JSONLs/logs are
+    written here; all shared inputs come from the frozen input manifest and are
+    read-only (junctions/hardlinks).
+    """
+    arm = _arm_root_path(exp, arm_id)
+    _mirror_shared_into_arm(arm, arm_id, manifest, prod_datasets)
+
+    # Seed the branch input checkpoint: iter{start_global} == anchor bytes.
     prefix = _checkpoint_prefix()
-    seed_file = os.path.join(arm_model, f"{prefix}_iter{manifest['recipe']['start_global']}.pth.tar")
+    seed_file = os.path.join(arm, "model_data", f"{prefix}_iter{manifest['recipe']['start_global']}.pth.tar")
     if not os.path.exists(seed_file):
         shutil.copyfile(anchor["path"], seed_file)
         if _file_sha256(seed_file) != anchor["sha256"]:
@@ -548,6 +563,109 @@ def _build_arm_root(exp: str, arm_id: str, manifest: dict, anchor: dict, prod_da
         },
     )
     _log(f"arm root built: {arm_id} ({arm})")
+
+
+def _build_extension_arm_root(
+    exp: str,
+    arm_id: str,
+    manifest: dict,
+    src_exp: str,
+    src_entry: dict,
+    start_global: int,
+    from_depth: int,
+) -> None:
+    """Build one arm root for an audited extension from inherited c1-c10 evidence.
+
+    The c10 output checkpoint is hardlinked (immutable, byte-identical) and the
+    c1-c10 replay dataset directories are junctioned read-only. Only c11+ data
+    is ever written beneath the new root; forensic post-c10 artifacts are never
+    referenced.
+    """
+    arm = _arm_root_path(exp, arm_id)
+    src_arm = _arm_root_path(src_exp, arm_id)
+    prefix = _checkpoint_prefix()
+    seed_iter = start_global + from_depth
+    c10 = src_entry["c10"]
+    c10_path = c10["output_checkpoint_path"]
+    c10_sha = c10["output_checkpoint_sha256"]
+    if _file_sha256(c10_path) != c10_sha:
+        raise SystemExit(f"[{arm_id}] source c10 checkpoint hash mismatch — refusing to extend")
+
+    _mirror_shared_into_arm(arm, arm_id, manifest, os.path.join(ROOT, "datasets"))
+
+    # Seed the branch input checkpoint with the verified c10 output (hardlink).
+    seed_file = os.path.join(arm, "model_data", f"{prefix}_iter{seed_iter}.pth.tar")
+    if os.path.exists(seed_file):
+        raise SystemExit(f"[{arm_id}] extension seed already exists: {seed_file}")
+    if not _link_file(seed_file, c10_path):
+        raise SystemExit(f"[{arm_id}] cannot inherit c10 checkpoint")
+    if _file_sha256(seed_file) != c10_sha:
+        raise SystemExit(f"[{arm_id}] inherited c10 checkpoint failed hash verification")
+
+    # Inherit c1-c10 replay dataset dirs read-only (junction to source arm).
+    for k in range(start_global, seed_iter):
+        src_dir = os.path.join(src_arm, "datasets", f"iter{k}")
+        dst_dir = os.path.join(arm, "datasets", f"iter{k}")
+        if not os.path.isdir(src_dir):
+            raise SystemExit(f"[{arm_id}] missing inherited replay dir datasets/iter{k}")
+        if not _junction_dir(dst_dir, src_dir):
+            raise SystemExit(f"[{arm_id}] cannot inherit replay dir datasets/iter{k}")
+
+    # Copy c1-c10 lifecycle rows only (never hardlink: the new run appends here).
+    src_life = os.path.join(src_arm, "training_lifecycle.jsonl")
+    dst_life = os.path.join(arm, "training_lifecycle.jsonl")
+    kept = []
+    if os.path.exists(src_life):
+        with open(src_life, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if int(rec.get("iteration", -1)) < seed_iter:
+                    kept.append(line)
+    with open(dst_life, "w", encoding="utf-8") as f:
+        for line in kept:
+            f.write(line + "\n")
+
+    _write_json_atomic(
+        os.path.join(arm, "training_checkpoint.json"),
+        {"last_completed_iteration": seed_iter - 1, "status": "completed"},
+    )
+
+    inherited = []
+    for d in range(1, from_depth + 1):
+        entry = src_entry["verified_by_depth"][d]
+        inherited.append(
+            {
+                **entry,
+                "verified": True,
+                "inherited_from": {
+                    "experiment": src_exp.replace("\\", "/"),
+                    "arm": arm_id,
+                    "source_depth": d,
+                    "source_output_sha256": entry.get("output_checkpoint_sha256"),
+                },
+            }
+        )
+    _write_json_atomic(
+        _arm_manifest_path(exp, arm_id),
+        {
+            "arm_id": arm_id,
+            "anchor_sha256": manifest["anchor"]["sha256"],
+            "knob": ARM_KNOB[arm_id],
+            "mode": "all_plies" if ARM_KNOB[arm_id] == 0 else "evenly_spaced_v1",
+            "sampling": _sampling_audit(ARM_KNOB[arm_id]),
+            "root": arm.replace("\\", "/"),
+            "depths": inherited,
+            "inherited_depths": from_depth,
+            "created_at_utc": _now_utc(),
+        },
+    )
+    _log(f"extension arm root built: {arm_id} ({arm}) seeded at iter{seed_iter}")
 
 
 def _checkpoint_prefix() -> str:
@@ -579,6 +697,238 @@ def _sampling_audit(knob: int) -> dict:
 
 def _checkpoint_file(arm: str, iteration: int, prefix: str) -> str:
     return os.path.join(arm, "model_data", f"{prefix}_iter{iteration}.pth.tar")
+
+
+# ---------------------------------------------------------------------------
+# Driver-owned gradient audit (P4 audited extension): env, paths, preflight
+# ---------------------------------------------------------------------------
+
+
+def _gradient_audit_paths(exp: str) -> dict:
+    """Deterministic, distinct per-arm audit sinks: <exp>/<arm>/gradient_audit.jsonl."""
+    return {arm: os.path.join(_arm_root_path(exp, arm), "gradient_audit.jsonl") for arm in ARM_ORDER}
+
+
+def _arm_child_env(arm_id: str, base_env: dict, audit_mode: str, audit_path: str | None = None) -> dict:
+    """Build the exact environment a child pipeline process receives for one arm.
+
+    In ``required`` mode the driver itself injects audit enablement and the
+    per-arm sink (a base value of "0"/malformed is overridden, never trusted).
+    In ``off`` mode audit is explicitly disabled and no sink is required.
+    """
+    env = dict(base_env)
+    env["BETACHESS_MAX_POSITIONS_PER_GAME"] = str(ARM_KNOB[arm_id])
+    if audit_mode == "required":
+        if not audit_path:
+            raise ValueError("audit_path is required when audit_mode == 'required'")
+        env[GRADIENT_AUDIT_ENV] = "1"
+        env[GRADIENT_AUDIT_OUT_ENV] = audit_path
+    else:
+        env[GRADIENT_AUDIT_ENV] = "0"
+        env.pop(GRADIENT_AUDIT_OUT_ENV, None)
+    return env
+
+
+_PREFLIGHT_SNIPPET = r"""
+import json, os, sys
+res = {"ok": False, "reasons": []}
+try:
+    from beta_chess import gradient_audit as ga
+    if not ga.enabled():
+        res["reasons"].append("gradient_audit.enabled() is false")
+except Exception as exc:
+    res["reasons"].append("gradient_audit import failed: %s" % (exc,))
+try:
+    import beta_chess.trainer as tr
+    if not bool(getattr(tr, "_GRADIENT_AUDIT_ENABLED", False)):
+        res["reasons"].append("trainer._GRADIENT_AUDIT_ENABLED is false")
+except Exception as exc:
+    res["reasons"].append("trainer import failed: %s" % (exc,))
+out = os.environ.get("BETACHESS_GRADIENT_AUDIT_OUT")
+res["audit_out"] = out
+if not out:
+    res["reasons"].append("BETACHESS_GRADIENT_AUDIT_OUT missing")
+else:
+    parent = os.path.dirname(os.path.abspath(out))
+    try:
+        os.makedirs(parent, exist_ok=True)
+        probe = os.path.join(parent, ".gradient_audit_preflight_probe")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(probe)
+        res["writable"] = True
+    except Exception as exc:
+        res["writable"] = False
+        res["reasons"].append("audit sink not writable: %s" % (exc,))
+res["ok"] = not res["reasons"]
+print(json.dumps(res))
+sys.exit(0 if res["ok"] else 3)
+"""
+
+
+def _default_preflight_runner(python_exe: str, env: dict) -> dict:
+    proc = subprocess.run(
+        [python_exe, "-c", _PREFLIGHT_SNIPPET],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=ROOT,
+    )
+    parsed = None
+    for line in reversed((proc.stdout or "").splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line)
+            break
+        except ValueError:
+            continue
+    if parsed is None:
+        err = proc.stderr.strip()[:200]
+        return {"ok": False, "reasons": [f"preflight produced no JSON (rc={proc.returncode}): {err}"]}
+    return parsed
+
+
+def _preflight_gradient_audit(env_by_arm: dict, paths: dict, python_exe: str | None = None, runner=None) -> list:
+    """Validate the EXACT child environment in a fresh subprocess, per arm.
+
+    Returns a list of human-readable diffs (empty == pass). ``runner`` is an
+    injection seam for tests: ``runner(python_exe, env) -> dict``.
+    """
+    diffs = []
+    abspaths = [os.path.abspath(p) for p in paths.values()]
+    if len(set(abspaths)) != len(abspaths):
+        diffs.append("gradient-audit output paths are not distinct across arms")
+    python_exe = python_exe or sys.executable
+    run = runner or (lambda exe, env: _default_preflight_runner(exe, env))
+    for arm_id in ARM_ORDER:
+        env = env_by_arm.get(arm_id)
+        if env is None:
+            diffs.append(f"{arm_id}: no child environment provided")
+            continue
+        result = run(python_exe, env)
+        if not isinstance(result, dict):
+            diffs.append(f"{arm_id}: preflight runner returned no result")
+            continue
+        if not result.get("ok"):
+            reasons = result.get("reasons") or ["unknown preflight failure"]
+            diffs.append(f"{arm_id}: " + "; ".join(str(r) for r in reasons))
+        expected = os.path.abspath(paths[arm_id]).replace("\\", "/")
+        actual = (result.get("audit_out") or "")
+        if actual and os.path.abspath(actual).replace("\\", "/") != expected:
+            diffs.append(f"{arm_id}: child audit_out {actual!r} != expected {expected!r}")
+    return diffs
+
+
+def _resolve_audit_mode(manifest: dict, requested: str) -> str:
+    """Resolve the effective audit mode without changing legacy `run` behavior.
+
+    Legacy experiments (no ``observability.gradient_audit.required``) default to
+    ``off``. The audited extension declares ``required: true`` in its manifest,
+    so a plain ``run`` enforces audit automatically and ``--gradient-audit off``
+    is refused on it (fail closed).
+    """
+    declared = bool(((manifest.get("observability") or {}).get("gradient_audit") or {}).get("required"))
+    if requested == "required":
+        return "required"
+    if requested == "off":
+        if declared:
+            raise SystemExit(
+                "FAILED_PRECONDITION: this experiment declares gradient audit required; "
+                "--gradient-audit off is refused (fail closed)"
+            )
+        return "off"
+    return "required" if declared else "off"
+
+
+def _write_gradient_audit_failure(exp: str, kind: str, diffs: list, detail: dict | None = None) -> None:
+    """Fail-closed report for a missing/failed gradient-audit prerequisite."""
+    payload = {
+        "classification": kind,
+        "hard_stop": "Gradient-audit prerequisite failed before any worker launch",
+        "generated_utc": _now_utc(),
+        "experiment": exp.replace("\\", "/"),
+        "diffs": list(diffs),
+        "detail": detail or {},
+        "action": "No self-play or training process was launched. Evidence preserved.",
+    }
+    out_dir = os.path.join(exp, "extension_c20")
+    os.makedirs(out_dir, exist_ok=True)
+    _write_json_atomic(os.path.join(out_dir, f"{kind}.json"), payload)
+    lines = [
+        f"# {kind}",
+        "",
+        f"Generated (UTC): {payload['generated_utc']}",
+        "",
+        "Gradient-audit prerequisite failed before any worker launch.",
+        "",
+        "## Diffs",
+        "",
+    ]
+    lines += [f"- {d}" for d in diffs] or ["- (none recorded)"]
+    lines += ["", "No self-play or training process was launched. Evidence preserved.", ""]
+    with open(os.path.join(out_dir, f"{kind}.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+
+def _audit_records_for_iteration(path: str, global_iter: int) -> list:
+    if not os.path.exists(path):
+        return []
+    rows = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if int(rec.get("iteration", -1)) == int(global_iter):
+                rows.append(rec)
+    return rows
+
+
+def _paired_depth_audit_gate(exp: str, depth: int, global_iter: int, prefix: str, audit_mode: str) -> list:
+    """Automatic paired-depth observability gate (runs after both arms).
+
+    Verifies, for BOTH arms at this depth: lineage is already checked by
+    ``_verify_depth``; the gradient-audit sink contains new valid records for
+    the depth iteration (in required mode); the sampling ledger and replay
+    provenance exist; and production remains unchanged. Returns diffs.
+    """
+    diffs = []
+    audit_paths = _gradient_audit_paths(exp)
+    for arm_id in ARM_ORDER:
+        arm = _arm_root_path(exp, arm_id)
+        if audit_mode == "required":
+            rows = _audit_records_for_iteration(audit_paths[arm_id], global_iter)
+            if not rows:
+                diffs.append(f"{arm_id} d{depth}: no gradient_audit_v1 record for iteration {global_iter}")
+            else:
+                expected = os.path.abspath(audit_paths[arm_id]).replace("\\", "/")
+                for rec in rows:
+                    got = (rec.get("audit_out") or "")
+                    if got and os.path.abspath(got).replace("\\", "/") != expected:
+                        diffs.append(f"{arm_id} d{depth}: audit record audit_out mismatch ({got})")
+                        break
+                    if rec.get("schema") != GRADIENT_AUDIT_SCHEMA:
+                        diffs.append(f"{arm_id} d{depth}: audit record schema != {GRADIENT_AUDIT_SCHEMA}")
+                        break
+        iter_dir = os.path.join(arm, "datasets", f"iter{global_iter}")
+        ledgers = []
+        if os.path.isdir(iter_dir):
+            ledgers = [
+                f for f in os.listdir(iter_dir)
+                if f.startswith("_sampling_ledger") and f.endswith(".jsonl")
+            ]
+        if not ledgers:
+            diffs.append(f"{arm_id} d{depth}: sampling ledger missing under datasets/iter{global_iter}")
+        prov = os.path.join(iter_dir, "_replay_provenance_sources.jsonl")
+        if not os.path.exists(prov):
+            diffs.append(f"{arm_id} d{depth}: replay provenance missing at datasets/iter{global_iter}")
+    return diffs
 
 
 # ---------------------------------------------------------------------------
@@ -683,10 +1033,18 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
         time.sleep(0.5)
 
 
-def _run_one_depth(exp: str, arm_id: str, depth: int, global_iter: int, anchor: dict, recipe: dict) -> dict:
+def _run_one_depth(
+    exp: str,
+    arm_id: str,
+    depth: int,
+    global_iter: int,
+    anchor: dict,
+    recipe: dict,
+    audit_mode: str = "off",
+    audit_path: str | None = None,
+) -> dict:
     """Run exactly one pipeline iteration in the arm root (single GPU process)."""
     arm = _arm_root_path(exp, arm_id)
-    knob = ARM_KNOB[arm_id]
     cmd = [
         sys.executable,
         "-u",
@@ -706,14 +1064,9 @@ def _run_one_depth(exp: str, arm_id: str, depth: int, global_iter: int, anchor: 
     ]
     log_path = os.path.join(exp, "logs", f"{arm_id}_d{depth}_stdout.log")
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    env = dict(os.environ)
-    env["BETACHESS_MAX_POSITIONS_PER_GAME"] = str(knob)
-    # Matched-control/diagnostic runs: when the audit is enabled, give each arm its
-    # own audit file so rows are unambiguously attributable (no behavior change).
-    if env.get("BETACHESS_GRADIENT_AUDIT") == "1":
-        env["BETACHESS_GRADIENT_AUDIT_OUT"] = os.path.join(
-            exp, f"gradient_audit_{arm_id}.jsonl"
-        )
+    # Driver owns audit enablement: the child env is constructed here, never
+    # inherited from whatever the operator's shell happened to export.
+    env = _arm_child_env(arm_id, os.environ, audit_mode, audit_path)
     t0 = time.time()
     info: dict = {"exit_code": None, "timeout": False, "slowed": False, "attempts": 0}
     with open(log_path, "w", encoding="utf-8") as out:
@@ -771,19 +1124,63 @@ def _command_run(args) -> int:
     start_global = int(manifest["recipe"]["start_global"])
     anchor = manifest["anchor"]
 
+    requested = getattr(args, "gradient_audit", "inherit") or "inherit"
+    audit_mode = _resolve_audit_mode(manifest, requested)
+
     pending = _plan_pending(exp, depths)
     if not pending:
         _log("all depths verified — nothing to run")
         _write_state_cache(exp, "FINAL_EVALUATION_READY")
         return 0
 
-    _write_state_cache(exp, "RUNNING_DEPTH", {"pending": pending})
+    audit_paths = _gradient_audit_paths(exp)
+    if audit_mode == "required":
+        # Fail closed BEFORE scheduling any worker: validate the exact child
+        # environment (fresh subprocess) for both arms.
+        env_by_arm = {arm: _arm_child_env(arm, os.environ, "required", audit_paths[arm]) for arm in ARM_ORDER}
+        diffs = _preflight_gradient_audit(env_by_arm, audit_paths)
+        if diffs:
+            _append_history(exp, "gradient_audit_preflight_failed", {"diffs": diffs})
+            _write_state_cache(exp, "FAILED_PRECONDITION", {"diffs": diffs})
+            _write_gradient_audit_failure(
+                exp,
+                "FAILED_MISSING_GRADIENT_AUDIT",
+                diffs,
+                {"mode": audit_mode, "paths": {a: p.replace("\\", "/") for a, p in audit_paths.items()}},
+            )
+            for d in diffs:
+                _log(f"GRADIENT-AUDIT PREFLIGHT FAIL: {d}")
+            _log("no worker launched — failing closed")
+            return 1
+        manifest.setdefault("observability", {})["gradient_audit"] = {
+            "required": True,
+            "env": f"{GRADIENT_AUDIT_ENV}=1",
+            "per_arm_paths": {a: p.replace("\\", "/") for a, p in audit_paths.items()},
+            "schema": GRADIENT_AUDIT_SCHEMA,
+            "preflight_ok": True,
+            "preflight_at_utc": _now_utc(),
+        }
+        _write_json_atomic(_exp_manifest_path(exp), manifest)
+        audit_paths_rel = manifest["observability"]["gradient_audit"]["per_arm_paths"]
+        _append_history(exp, "gradient_audit_preflight_ok", {"paths": audit_paths_rel})
+    else:
+        manifest.setdefault("observability", {})["gradient_audit"] = {
+            "required": False,
+            "enabled": False,
+            "schema": GRADIENT_AUDIT_SCHEMA,
+        }
+        _write_json_atomic(_exp_manifest_path(exp), manifest)
+
+    _write_state_cache(exp, "RUNNING_DEPTH", {"pending": pending, "gradient_audit": audit_mode})
     for arm_id, depth in pending:
         global_iter = start_global + depth - 1
         arm_root = _arm_root_path(exp, arm_id)
         _log(f"=== {arm_id} depth {depth} (global iteration {global_iter}) ===")
         _check_arm_write_roots(exp, arm_root, global_iter)
-        info = _run_one_depth(exp, arm_id, depth, global_iter, anchor, manifest["recipe"])
+        info = _run_one_depth(
+            exp, arm_id, depth, global_iter, anchor, manifest["recipe"],
+            audit_mode=audit_mode, audit_path=audit_paths.get(arm_id),
+        )
         if info["exit_code"] != 0:
             # Timeout or crash: evidence-based recovery — the arm keeps its
             # partial state and `run` is re-invoked after investigation. Only a
@@ -828,6 +1225,28 @@ def _command_run(args) -> int:
             "depth_verified",
             {"arm": arm_id, "depth": depth, "sha": verified["output_checkpoint_sha256"][:12]},
         )
+
+        # Automatic paired-depth observability gate: once BOTH arms have this
+        # depth, verify audit/ledger/provenance. This replaces a human pause and
+        # prevents another silent observability gap. The c11 pair is the
+        # pre-registered gate; later pairs get the same check for free.
+        if all(_max_verified_depth(exp, a) >= depth for a in ARM_ORDER):
+            gate_diffs = _paired_depth_audit_gate(exp, depth, global_iter, prefix, audit_mode)
+            if gate_diffs:
+                _append_history(exp, "paired_audit_gate_failed", {"depth": depth, "diffs": gate_diffs})
+                _write_state_cache(exp, "FAILED_PRECONDITION", {"depth": depth, "diffs": gate_diffs})
+                _write_gradient_audit_failure(
+                    exp,
+                    "FAILED_MISSING_GRADIENT_AUDIT" if audit_mode == "required" else "FAILED_MISSING_DEPTH_EVIDENCE",
+                    gate_diffs,
+                    {"depth": depth, "global_iter": global_iter, "audit_mode": audit_mode},
+                )
+                for d in gate_diffs:
+                    _log(f"PAIRED AUDIT GATE FAIL d{depth}: {d}")
+                _log("stopping safely with evidence preserved")
+                return 1
+            _append_history(exp, "paired_audit_gate_ok", {"depth": depth, "global_iter": global_iter})
+            _log(f"paired audit gate OK for depth {depth} (both arms)")
 
     # Full input + production verification before declaring the run ready for
     # the final evaluations (junction/hardlink write-through proof).
@@ -912,6 +1331,133 @@ def _command_prepare(args) -> int:
     _write_state_cache(exp, "CONTROL_READY", {"exp": exp})
     _log(f"experiment prepared: {exp}")
     _log(f"anchor: {anchor['path']} sha256={anchor['sha256']}")
+    return 0
+
+
+def _command_extend(args) -> int:
+    """Create a NEW, separately-rooted audited extension from verified c10 endpoints.
+
+    Inherits only verified c1-c10 evidence (checkpoint hardlink + read-only
+    replay-dir junctions). All post-c10 forensic artifacts are excluded. The new
+    manifest declares gradient audit required, so a plain ``run`` enforces it.
+    """
+    src_exp = os.path.abspath(args.from_exp)
+    src_manifest = _read_json(_exp_manifest_path(src_exp))
+    if src_manifest is None:
+        raise SystemExit(f"source experiment manifest not found at {src_exp}")
+    from_depth = int(args.from_depth)
+    depths = int(args.depths)
+    if from_depth < 1 or depths <= from_depth:
+        raise SystemExit("extend requires 1 <= --from-depth < --depths")
+    start_global = int(src_manifest["recipe"]["start_global"])
+
+    run_id = args.run_id
+    exp = _exp_dir(run_id)
+    if os.path.exists(exp):
+        raise SystemExit(f"experiment dir already exists: {exp} — choose a new --run-id")
+
+    expected_c10 = {
+        CANDIDATE: getattr(args, "expect_sample40_c10_sha", None),
+        CONTROL: getattr(args, "expect_control_c10_sha", None),
+    }
+
+    src_entries = {}
+    for arm_id in ARM_ORDER:
+        m = _load_arm_manifest(src_exp, arm_id)
+        verified_by_depth = {int(d["depth"]): d for d in m.get("depths", []) if d.get("verified")}
+        for d in range(1, from_depth + 1):
+            if d not in verified_by_depth:
+                raise SystemExit(f"[{arm_id}] source has no verified depth {d} — cannot extend")
+        c10 = verified_by_depth[from_depth]
+        ckpt = c10["output_checkpoint_path"]
+        if not os.path.exists(ckpt):
+            raise SystemExit(f"[{arm_id}] c10 output checkpoint missing: {ckpt}")
+        actual = _file_sha256(ckpt)
+        if actual != c10["output_checkpoint_sha256"]:
+            raise SystemExit(f"[{arm_id}] c10 output hash mismatch vs source arm manifest")
+        if expected_c10[arm_id] and actual != expected_c10[arm_id]:
+            raise SystemExit(f"[{arm_id}] c10 output hash mismatch vs frozen protocol expectation")
+        src_entries[arm_id] = {"c10": c10, "verified_by_depth": verified_by_depth}
+
+    os.makedirs(exp)
+
+    manifest = {
+        "schema_version": 3,
+        "run_id": run_id,
+        "experiment_id": f"position_sample_40_ab_{run_id}",
+        "created_at_utc": _now_utc(),
+        "git_sha": _git_sha(),
+        "settings_sha256": _settings_sha(),
+        "production_snapshot": _production_snapshot(),
+        "anchor": src_manifest["anchor"],
+        "recipe": {**src_manifest["recipe"], "depths": depths},
+        "input_manifest": src_manifest["input_manifest"],
+        "report_kind": "audited_extension",
+        "extends": {
+            "source_experiment_path": src_exp.replace("\\", "/"),
+            "source_experiment_id": src_manifest.get("experiment_id"),
+            "source_run_id": src_manifest.get("run_id"),
+            "from_depth": from_depth,
+            "start_global": start_global,
+            "shared_anchor_sha256": src_manifest["anchor"]["sha256"],
+            "c10_endpoints": {
+                arm: {
+                    "output_checkpoint_path": src_entries[arm]["c10"]["output_checkpoint_path"],
+                    "output_checkpoint_sha256": src_entries[arm]["c10"]["output_checkpoint_sha256"],
+                }
+                for arm in ARM_ORDER
+            },
+            "forensic_post_c10_excluded": True,
+        },
+        "observability": {
+            "gradient_audit": {
+                "required": True,
+                "env": f"{GRADIENT_AUDIT_ENV}=1",
+                "per_arm_paths": {a: p.replace("\\", "/") for a, p in _gradient_audit_paths(exp).items()},
+                "schema": GRADIENT_AUDIT_SCHEMA,
+                "driver_owned": True,
+            },
+            "replay_provenance": "default-on, schema replay_provenance_v1",
+            "sampling_ledger": "always-on sampling_ledger_v1",
+            "activation_probe": "frozen list/hash, evaluated at the final c20 checkpoint",
+        },
+        "state": "CONTROL_READY",
+    }
+    _write_json_atomic(_exp_manifest_path(exp), manifest)
+
+    for arm_id in ARM_ORDER:
+        _build_extension_arm_root(exp, arm_id, manifest, src_exp, src_entries[arm_id], start_global, from_depth)
+
+    ext_dir = os.path.join(exp, "extension_c20")
+    os.makedirs(ext_dir, exist_ok=True)
+    _write_json_atomic(
+        os.path.join(ext_dir, "extension_manifest.json"),
+        {
+            "schema": "p4_matched_control_extension_manifest_v1",
+            "created_at_utc": _now_utc(),
+            "extension_of": {
+                "experiment_id": src_manifest.get("experiment_id"),
+                "run_id": src_manifest.get("run_id"),
+                "source_experiment_path": src_exp.replace("\\", "/"),
+            },
+            "anchor": src_manifest["anchor"],
+            "depths": {
+                "completed": f"c1-c{from_depth} (inherited)",
+                "target_total": depths,
+                "to_run": f"c{from_depth + 1}-c{depths}",
+            },
+            "start_global": start_global,
+            "c10_endpoints": manifest["extends"]["c10_endpoints"],
+            "observability": manifest["observability"],
+            "gradient_audit_required": True,
+            "forensic_post_c10_excluded": True,
+            "protocol_ref": "protocols/p4_matched_sampling_control_extension_c20.json",
+        },
+    )
+    _append_history(exp, "extended", {"source": src_exp, "from_depth": from_depth, "depths": depths})
+    _write_state_cache(exp, "CONTROL_READY", {"exp": exp, "extended_from": src_exp})
+    _log(f"audited extension prepared: {exp}")
+    _log(f"inherited c1-c{from_depth} from {src_exp}; target c{depths}")
     return 0
 
 
@@ -1058,6 +1604,25 @@ def main(argv=None) -> int:
     p_run = sub.add_parser("run")
     p_run.add_argument("--exp", required=True)
     p_run.add_argument("--depths", type=int, default=None)
+    p_run.add_argument(
+        "--gradient-audit",
+        choices=AUDIT_MODES,
+        default="inherit",
+        help="inherit (default): required iff the experiment manifest declares it; "
+        "required: driver injects BETACHESS_GRADIENT_AUDIT=1 and fails closed; "
+        "off: legacy/non-P4 mode (refused on an audited experiment)",
+    )
+
+    p_ext = sub.add_parser(
+        "extend",
+        help="create a NEW separately-rooted audited extension seeded from verified c10 endpoints",
+    )
+    p_ext.add_argument("--from-exp", required=True, help="source experiment to inherit verified depths from")
+    p_ext.add_argument("--run-id", required=True, help="new run id (new experiment root)")
+    p_ext.add_argument("--from-depth", type=int, default=10, help="last verified depth to inherit (c10)")
+    p_ext.add_argument("--depths", type=int, default=20, help="target total depth (c20)")
+    p_ext.add_argument("--expect-sample40-c10-sha", default=None, help="optional frozen protocol sha to verify")
+    p_ext.add_argument("--expect-control-c10-sha", default=None, help="optional frozen protocol sha to verify")
 
     p_eval = sub.add_parser("eval")
     p_eval.add_argument("--exp", required=True)
@@ -1085,6 +1650,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "prepare":
         return _command_prepare(args)
+    if args.cmd == "extend":
+        return _command_extend(args)
     if args.cmd == "run":
         return _command_run(args)
     if args.cmd == "eval":

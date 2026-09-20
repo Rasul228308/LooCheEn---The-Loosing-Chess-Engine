@@ -463,3 +463,159 @@ def test_quick_production_check_matches_unchanged(monkeypatch, tmp_path):
     monkeypatch.setattr(ab, "ROOT", str(prod))
     manifest = {"production_snapshot": ab._production_snapshot()}
     assert ab._quick_production_check(manifest) == []
+
+
+# ---------------------------------------------------------------------------
+# Driver-owned gradient audit: env construction, distinct sinks, preflight
+# ---------------------------------------------------------------------------
+
+
+def test_arm_child_env_required_overrides_base(tmp_path):
+    from tools import run_positions_ab as ab
+
+    path = str(tmp_path / "sample40_evenly_spaced" / "gradient_audit.jsonl")
+    for base in (
+        {},  # absent
+        {"BETACHESS_GRADIENT_AUDIT": "0"},  # explicitly disabled
+        {"BETACHESS_GRADIENT_AUDIT": "maybe"},  # malformed
+        {"BETACHESS_GRADIENT_AUDIT": "0", "BETACHESS_GRADIENT_AUDIT_OUT": "junk.jsonl"},
+    ):
+        env = ab._arm_child_env(ab.CANDIDATE, base, "required", path)
+        assert env["BETACHESS_GRADIENT_AUDIT"] == "1"  # driver overrides base
+        assert env["BETACHESS_GRADIENT_AUDIT_OUT"] == path
+        assert env["BETACHESS_MAX_POSITIONS_PER_GAME"] == "40"
+
+
+def test_arm_child_env_off_disables_audit():
+    from tools import run_positions_ab as ab
+
+    base = {"BETACHESS_GRADIENT_AUDIT": "1", "BETACHESS_GRADIENT_AUDIT_OUT": "old.jsonl"}
+    env = ab._arm_child_env(ab.CONTROL, base, "off")
+    assert env["BETACHESS_GRADIENT_AUDIT"] == "0"
+    assert "BETACHESS_GRADIENT_AUDIT_OUT" not in env
+    assert env["BETACHESS_MAX_POSITIONS_PER_GAME"] == "0"
+
+
+def test_gradient_audit_paths_are_distinct(tmp_path):
+    from tools import run_positions_ab as ab
+
+    paths = ab._gradient_audit_paths(str(tmp_path))
+    assert set(paths) == set(ab.ARM_ORDER)
+    assert len(set(paths.values())) == len(ab.ARM_ORDER)
+    assert paths[ab.CANDIDATE] == os.path.join(str(tmp_path), ab.CANDIDATE, "gradient_audit.jsonl")
+
+
+def test_resolve_audit_mode_legacy_defaults_off_and_audited_required():
+    from tools import run_positions_ab as ab
+
+    legacy = {}
+    assert ab._resolve_audit_mode(legacy, "inherit") == "off"
+    assert ab._resolve_audit_mode(legacy, "required") == "required"
+    assert ab._resolve_audit_mode(legacy, "off") == "off"
+
+    audited = {"observability": {"gradient_audit": {"required": True}}}
+    assert ab._resolve_audit_mode(audited, "inherit") == "required"
+    assert ab._resolve_audit_mode(audited, "required") == "required"
+    with pytest.raises(SystemExit):
+        ab._resolve_audit_mode(audited, "off")  # fail closed
+
+
+def test_preflight_gradient_audit_real_success(tmp_path):
+    from tools import run_positions_ab as ab
+
+    paths = ab._gradient_audit_paths(str(tmp_path))
+    env_by_arm = {a: ab._arm_child_env(a, dict(os.environ), "required", paths[a]) for a in ab.ARM_ORDER}
+    assert ab._preflight_gradient_audit(env_by_arm, paths) == []
+
+
+def test_preflight_gradient_audit_fails_when_child_reports_disabled(tmp_path):
+    from tools import run_positions_ab as ab
+
+    paths = ab._gradient_audit_paths(str(tmp_path))
+    # Off-mode env: child will report enabled() == False.
+    env_by_arm = {a: ab._arm_child_env(a, dict(os.environ), "off") for a in ab.ARM_ORDER}
+    diffs = ab._preflight_gradient_audit(env_by_arm, paths)
+    assert diffs
+    assert any("enabled() is false" in d or "trainer._GRADIENT_AUDIT_ENABLED is false" in d for d in diffs)
+
+
+def test_preflight_gradient_audit_fails_when_sink_unwritable(tmp_path):
+    from tools import run_positions_ab as ab
+
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a dir", encoding="utf-8")
+    paths = {a: str(blocker / a / "gradient_audit.jsonl") for a in ab.ARM_ORDER}
+    env_by_arm = {a: ab._arm_child_env(a, dict(os.environ), "required", paths[a]) for a in ab.ARM_ORDER}
+    diffs = ab._preflight_gradient_audit(env_by_arm, paths)
+    assert diffs
+    assert any("not writable" in d for d in diffs)
+
+
+def test_preflight_gradient_audit_rejects_duplicate_paths(tmp_path):
+    from tools import run_positions_ab as ab
+
+    shared = str(tmp_path / "gradient_audit.jsonl")
+    paths = dict.fromkeys(ab.ARM_ORDER, shared)
+    env_by_arm = {a: ab._arm_child_env(a, {}, "required", shared) for a in ab.ARM_ORDER}
+    diffs = ab._preflight_gradient_audit(env_by_arm, paths, runner=lambda exe, env: {"ok": True})
+    assert any("not distinct" in d for d in diffs)
+
+
+def test_preflight_gradient_audit_import_failure_is_reported(tmp_path):
+    from tools import run_positions_ab as ab
+
+    paths = ab._gradient_audit_paths(str(tmp_path))
+    env_by_arm = {a: ab._arm_child_env(a, {}, "required", paths[a]) for a in ab.ARM_ORDER}
+    fake = lambda exe, env: {"ok": False, "reasons": ["gradient_audit import failed: boom"]}  # noqa: E731
+    diffs = ab._preflight_gradient_audit(env_by_arm, paths, runner=fake)
+    assert any("import failed" in d for d in diffs)
+
+
+def test_command_run_cannot_launch_when_preflight_fails(monkeypatch, tmp_path):
+    from tools import run_positions_ab as ab
+
+    exp = tmp_path / "exp"
+    (exp / ab.CONTROL).mkdir(parents=True)
+    (exp / ab.CANDIDATE).mkdir(parents=True)
+    manifest = {
+        "anchor": {"path": "a.pth.tar", "sha256": "0" * 64},
+        "recipe": {"start_global": 236, "depths": 20, "games": 1000, "max_positions": 250000},
+        "observability": {"gradient_audit": {"required": True}},
+    }
+    (exp / "experiment_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for arm in ab.ARM_ORDER:
+        (exp / arm / "arm_manifest.json").write_text(json.dumps({"arm_id": arm, "depths": []}), encoding="utf-8")
+
+    launched = []
+    monkeypatch.setattr(ab, "_preflight_gradient_audit", lambda envs, paths: ["boom: audit disabled"])
+    monkeypatch.setattr(ab, "_run_one_depth", lambda *a, **k: launched.append((a, k)) or {"exit_code": 0})
+
+    import argparse
+
+    rc = ab._command_run(argparse.Namespace(exp=str(exp), depths=20, gradient_audit="inherit"))
+    assert rc == 1
+    assert launched == []  # no worker launched
+    assert (exp / "extension_c20" / "FAILED_MISSING_GRADIENT_AUDIT.json").exists()
+
+
+def test_command_extend_refuses_when_source_depths_missing(monkeypatch, tmp_path):
+    from tools import run_positions_ab as ab
+
+    src = tmp_path / "src"
+    (src / ab.CONTROL).mkdir(parents=True)
+    (src / ab.CANDIDATE).mkdir(parents=True)
+    src_manifest = {"anchor": {"path": "a", "sha256": "0" * 64}, "recipe": {"start_global": 236, "depths": 10}}
+    (src / "experiment_manifest.json").write_text(json.dumps(src_manifest), encoding="utf-8")
+    # No verified depths recorded -> extend must refuse.
+    for arm in ab.ARM_ORDER:
+        (src / arm / "arm_manifest.json").write_text(json.dumps({"arm_id": arm, "depths": []}), encoding="utf-8")
+
+    import argparse
+
+    monkeypatch.setattr(ab, "EXP_BASE", str(tmp_path / "experiments"))
+    args = argparse.Namespace(
+        from_exp=str(src), run_id="audited_c20", from_depth=10, depths=20,
+        expect_sample40_c10_sha=None, expect_control_c10_sha=None,
+    )
+    with pytest.raises(SystemExit):
+        ab._command_extend(args)

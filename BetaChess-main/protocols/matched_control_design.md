@@ -42,11 +42,18 @@ python tools/run_positions_ab.py prepare \
     --base-ckpt model_data/current_net_b8c128_iter236.pth.tar \
     --run-id control_10iter --start-global 236 --depths 10 \
     --games 1000 --max-positions 250000
-BETACHESS_GRADIENT_AUDIT=1 python tools/run_positions_ab.py run \
+python tools/run_positions_ab.py run \
     --exp experiments/position_sampling_ab_control_10iter --depths 10
 python tools/run_positions_ab.py eval \
     --exp experiments/position_sampling_ab_control_10iter
 ```
+
+The driver owns gradient-audit enablement for the P4 audited protocol: an
+audited extension declares `gradient_audit.required = true` in its manifest, and
+`run` then injects `BETACHESS_GRADIENT_AUDIT=1` and a distinct per-arm sink
+itself, with a fresh-child preflight before any worker launches. No operator
+shell export is required (or trusted). Legacy/non-P4 experiments keep the
+previous default and may pass `--gradient-audit off` explicitly.
 
 This is the only next causal training experiment; it runs after P0–P3 and
 remains gated on explicit approval in normal workflow.

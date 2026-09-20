@@ -124,5 +124,37 @@
     "temporary loss-gap widening",
     "GradScaler-contained skipped steps with finite post-step parameters"
   ],
-  "end_state": "DECISION_REVIEW_REQUIRED"
+  "end_state": "DECISION_REVIEW_REQUIRED",
+  "audited_rerun_addendum_2026_09_20": {
+    "trigger": "FAILED_MISSING_GRADIENT_AUDIT",
+    "root_cause": "operator shell omitted BETACHESS_GRADIENT_AUDIT=1; driver only routed the per-arm output path when the parent env already enabled the audit",
+    "corrected_unaudited_depths": {
+      "sample40_evenly_spaced": ["c11"],
+      "control_all_positions": ["c11", "c12"]
+    },
+    "gap_uniform_across_arms": false,
+    "driver_owned_audit": {
+      "env": "BETACHESS_GRADIENT_AUDIT=1",
+      "per_arm_sink": "<rerun-root>/<arm>/gradient_audit.jsonl",
+      "fresh_child_preflight": true,
+      "fail_closed": true,
+      "operator_export_required": false
+    },
+    "automatic_paired_audit_gate": {
+      "depth": "c11 (and every subsequent paired depth)",
+      "checks": ["lineage", "gradient_audit records", "sampling ledger", "replay provenance", "production unchanged"],
+      "on_pass": "continue unattended through c20",
+      "on_fail": "stop safely and write FAILED_<CLASS>"
+    },
+    "new_rerun": {
+      "run_id": "control_10iter_audited_c20",
+      "seeded_from": "verified c10 endpoints",
+      "shared_anchor_sha256": "ed1a4c6447b76338ba2dbb8aee18796858bcdc6b3e0e4a60d00f95d16ba4398b",
+      "sample40_c10_output_sha256": "e80d35567f0016e3a0d9fc266683b6b02ae61d74f9cce0ef006ef85d6940ae97",
+      "control_c10_output_sha256": "a20b9c9b89482c1872159be667e682d0d0182a7b9b25a06e9f975d3834fb2ee6"
+    },
+    "forensic_classification": "forensic_post_c10_unaudited_outputs",
+    "forensic_eligible_for_primary_c20_analysis": false,
+    "legacy_run_default_unchanged": true
+  }
 }

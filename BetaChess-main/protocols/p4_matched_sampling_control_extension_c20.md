@@ -121,3 +121,38 @@ Tracked: this protocol, the compact result summary after c20, and source/test
 changes. End state: **DECISION_REVIEW_REQUIRED** — no automatic production
 adoption, no further experiment launch.
 
+## Addendum: audited rerun after the c11/c12 hard stop (2026-09-20)
+
+The first c11–c20 attempt hard-stopped with `FAILED_MISSING_GRADIENT_AUDIT`.
+The driver had only routed `BETACHESS_GRADIENT_AUDIT_OUT` when the operator's
+shell already exported `BETACHESS_GRADIENT_AUDIT=1`; the omission disabled the
+audit for every c11+ depth. The completed unaudited depths were **not equal
+across arms** (sample40 c11 only; control c11 and c12), so the arms were no
+longer equally instrumented after c10.
+
+Corrections now frozen:
+
+- The **driver owns audit enablement**. `run_positions_ab.py` constructs each
+  child-arm environment itself with `BETACHESS_GRADIENT_AUDIT=1` and a distinct
+  per-arm sink `<root>/<arm>/gradient_audit.jsonl`. An operator shell export is
+  no longer required or trusted.
+- A **fresh-child-subprocess preflight** validates the exact child environment
+  before any worker launches (audit enabled at import, module import, sink
+  parent creatable/writable, distinct paths). Failure is fail-closed:
+  `FAILED_MISSING_GRADIENT_AUDIT`, no worker launched.
+- An **automatic paired-depth audit gate** runs once both arms complete a
+  depth (the pre-registered gate is c11): it verifies audit records, sampling
+  ledgers, replay provenance, lineage, and production immutability. Pass →
+  continue unattended through c20; fail → stop safely with preserved evidence.
+- A new, **separately-rooted audited rerun** (`extend` subcommand) inherits only
+  verified c1–c10 evidence from the c10 endpoints via hardlink (checkpoint) and
+  read-only junctions (replay dirs). It writes only c11+ data beneath its own
+  root and references the original shared iter236 anchor and c10 endpoint
+  hashes. The failed c11/c12 outputs are preserved as
+  `forensic_post_c10_unaudited_outputs` and excluded from the primary c20
+  comparison.
+- Legacy `run` callers keep the previous behavior; the audited extension
+  declares `gradient_audit.required = true` in its manifest, so a plain `run`
+  enforces the audit and `--gradient-audit off` is refused on it.
+
+
