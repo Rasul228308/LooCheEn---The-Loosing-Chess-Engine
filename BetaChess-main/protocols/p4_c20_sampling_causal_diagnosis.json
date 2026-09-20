@@ -1,0 +1,121 @@
+{
+  "schema": "p4_c20_sampling_causal_diagnosis_v1",
+  "generated_utc": "2026-09-20T14:20:00+00:00",
+  "phase": "P4_c20_causal_diagnosis_read_only",
+  "status": "DECISION_REVIEW_REQUIRED",
+  "diagnosis_generator": "tools/p4_c20_causal_diagnosis.py",
+  "local_artifacts": "diagnostics/runs/p4_c20_causal_diagnosis/",
+  "primary_evidence": "experiments/position_sampling_ab_control_10iter_audited_c20",
+  "primary_matched_result": {
+    "overall_book_value_delta_sample40_minus_control": -0.0274,
+    "overall_ci": [-0.0449, -0.0102],
+    "won_class_delta": -0.0359,
+    "won_class_ci": [-0.0610, -0.0114],
+    "lost_class_delta": -0.0170,
+    "lost_class_ci": [-0.0406, 0.0066],
+    "direct_arena": {"score_rate": 0.5035, "games": 1000, "outcome": "inconclusive", "role": "diagnostic_only"}
+  },
+  "mechanism_classification": "VALUE_CALIBRATION_MECHANISM_SUPPORTED",
+  "mechanism_evidence": {
+    "value_calibration": {
+      "confidence": "high",
+      "supporting": [
+        "won-class value accuracy delta -0.0359 (resolved, all-positions better)",
+        "sample40 median P(win) on true won lower (0.5666 vs 0.5894)",
+        "sample40 median P(loss) on true lost lower (0.6284 vs 0.7748) = under-confident on lost",
+        "sample40 Brier P(win) worse on both won (0.2038 vs 0.1921) and lost (0.1115 vs 0.0973)",
+        "value accuracy lower in every book depth bin (not late-game-specific)"
+      ],
+      "contradicting": [
+        "book winning-policy top-1/top-5 not worse (0.3544/0.6935 vs 0.3363/0.6713)"
+      ],
+      "missing": ["frozen-suite policy CE/KL/regret", "holdout policy/value calibration"]
+    },
+    "coverage": {
+      "confidence": "low",
+      "supporting": ["uniform thinning: selected-ratio 0.6828 / 0.4579 / 0.3288 for 1-40 / 41-60 / 61-80"],
+      "contradicting": ["phase shares near-identical; regression not phase- or depth-specific"],
+      "missing": ["per-ply selected histogram"]
+    },
+    "replay_freshness": {
+      "confidence": "low",
+      "supporting": [],
+      "contradicting": [
+        "source classes identical (replay 40, external 10)",
+        "age buckets identical (1-2: 20, 3-5: 20, external: 10)",
+        "retained training exposure capped identically at 15000/iteration"
+      ],
+      "missing": ["per-row replay age for c1-c10 (LEGACY_AGE_UNAVAILABLE)"]
+    },
+    "representation_or_optimization": {
+      "confidence": "low",
+      "supporting": ["contained non-finite grad events: 322 tensors / 8231467 elements (sample40) vs 2 / 2 (control)"],
+      "contradicting": ["post-step non-finite parameters = 0 for both arms"],
+      "missing": ["per-layer L2 gradient norms and sparsity (not stored in gradient_audit_v1)"]
+    }
+  },
+  "unavailable_diagnostics": [
+    "per-layer L2 gradient norms / sparsity",
+    "mandatory-capture frequency",
+    "repeated-prefix concentration",
+    "frozen-suite policy CE/KL/regret",
+    "holdout policy/value metrics",
+    "native tree traversal time",
+    "callback wait time",
+    "leaf-deduplication cost",
+    "TT/eval-cache hit rates",
+    "GPU/CPU utilization per phase",
+    "self-play-vs-training wall split"
+  ],
+  "recommended_next_experiment": {
+    "launched": false,
+    "question": "Does a value-target/calibration change fix the won-position value pessimism with all-position sampling fixed?",
+    "hypothesis": "The won-position regression is a value-target/calibration issue, independent of position sampling.",
+    "single_changed_variable": "one value-target/calibration treatment (class-weighted or temperature/calibration treatment of WDL value targets)",
+    "frozen_variables": [
+      "all-position sampling (max_positions_per_game=0)",
+      "1000 games per iteration",
+      "reads pinned 300",
+      "6 epochs",
+      "learning rate 0.002",
+      "same source mix",
+      "same replay behavior",
+      "b8c128 architecture",
+      "frozen evaluators",
+      "no arena gate"
+    ],
+    "shared_immutable_anchor": {
+      "proposed_checkpoint": "audited control c20 endpoint",
+      "sha256": "dda0428a2320b2f721fd386c703a124b379c9bd3493c52f5e45def4f30389e49"
+    },
+    "arm_definitions": {
+      "control": "current all-position value targets",
+      "candidate": "all-position sampling with the single value-target/calibration change"
+    },
+    "iteration_budget": "10 per arm",
+    "instrumentation_requirements": [
+      "driver-owned gradient audit",
+      "sampling ledger",
+      "replay provenance",
+      "activation probe at final checkpoint",
+      "class-stratified book bootstrap"
+    ],
+    "primary_endpoint": "final-checkpoint full-corpus paired book value accuracy (overall and won class), 10000 resamples, seed 7",
+    "class_specific_endpoints": ["won-class value accuracy", "lost-class value accuracy"],
+    "stopping_rules": "operational integrity only (lineage, audit/ledger/provenance presence, production unchanged)",
+    "no_arena_no_promotion_rule": true,
+    "expected_compute_cost": "2 arms x 10 iterations, approximately 3-5 hours",
+    "accept": "won-class value gap closes (CI excludes 0 in favour of no regression / improvement) with sampling fixed",
+    "reject": "no change or further regression",
+    "inconclusive": "CI includes 0"
+  },
+  "forbidden_conclusions_avoided": [
+    "all-position training is universally optimal",
+    "sample40 is permanently invalid",
+    "arena strength was resolved",
+    "architecture capacity is the cause",
+    "replay size should be changed without observed replay-age evidence"
+  ],
+  "no_next_experiment_launched": true,
+  "decision": "DECISION_REVIEW_REQUIRED"
+}
