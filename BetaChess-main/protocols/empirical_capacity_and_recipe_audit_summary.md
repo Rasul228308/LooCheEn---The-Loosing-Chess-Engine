@@ -7,7 +7,7 @@ Code revision at audit time: `5b39c71` (behavior-neutral minibatch/source-age in
 ## Artifact roots
 
 - Local audit root: `diagnostics/runs/capacity_recipe_evidence_audit/`
-  (INDEX.md, SUMMARY.md, tables/quantity_inventory.csv [37 quantities x refined status],
+  (INDEX.md, SUMMARY.md, tables/quantity_inventory.csv [50 quantities x refined status],
   tables/external_priors.csv, tables/backfillable_telemetry.csv,
   reports/capacity_ceiling_forecast.md, reports/test_priority_plan.md,
   reports/authoritative_plan_record.md)
@@ -71,8 +71,6 @@ temperature 0.5 for 8 plies, source quotas selfplay 0.7 / lichess 0.1 (phase-35 
   all-positions default).
 - LR-flip augmentation: broken as implemented (target corruption); re-enable only after
   board-based symmetry fix + parity gate.
-
-## Capacity forecast scenarios (no numeric ceiling claimed)
 
 ## Capacity forecast scenarios & uncertainty (no numeric ceiling claimed)
 
