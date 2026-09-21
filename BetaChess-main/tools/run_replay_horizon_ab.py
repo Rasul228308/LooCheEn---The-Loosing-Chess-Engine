@@ -112,7 +112,7 @@ def _prepare(args) -> int:
     if args.anchor_sha and anchor_sha != args.anchor_sha:
         raise SystemExit(f"anchor sha mismatch: source={anchor_sha} expected={args.anchor_sha}")
 
-    exp = _exp_dir(args.run_id)
+    exp = os.path.abspath(args.exp_root) if getattr(args, "exp_root", None) else _exp_dir(args.run_id)
     if os.path.exists(exp):
         raise SystemExit(f"experiment dir already exists: {exp} — choose a new --run-id")
 
@@ -542,6 +542,11 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("prepare")
     p.add_argument("--run-id", required=True)
+    p.add_argument(
+        "--exp-root",
+        default=None,
+        help="explicit scratch experiment directory (overrides the derived path)",
+    )
     p.add_argument("--from-exp", default=DEFAULT_SOURCE_EXP)
     p.add_argument("--source-arm", default=DEFAULT_SOURCE_ARM)
     p.add_argument("--from-depth", type=int, default=20)
