@@ -23,6 +23,23 @@ import beta_chess.origin_provenance as origin
 
 SCHEMA_VERSION = "replay_contribution_v1"
 
+# Required identity/metadata present in EVERY emitted record and summary.
+REQUIRED_META_KEYS = (
+    "schema_version",
+    "experiment_id",
+    "run_id",
+    "arm_id",
+    "arm_role",
+    "arm_root",
+    "physical_output_root",
+    "iteration",
+    "code_revision",
+    "resolved_settings_hash",
+    "replay_overlay_hash",
+    "checkpoint_input_hash",
+    "checkpoint_output_hash",
+)
+
 # age bucket codes match origin.AGE_BUCKETS order
 _AGE_CODE = {name: i for i, name in enumerate(origin.AGE_BUCKETS)}
 
@@ -37,6 +54,12 @@ class ContributionRecorder:
     def __init__(self, output_dir: str, metadata: dict, n_rows: int):
         self.output_dir = output_dir
         self.metadata = dict(metadata)
+        # Identity stamped into EVERY record: never rely on the directory path
+        # alone for arm attribution.
+        self.base = {"schema_version": SCHEMA_VERSION}
+        for k in REQUIRED_META_KEYS:
+            if k != "schema_version":
+                self.base[k] = self.metadata.get(k)
         self.n_rows = int(n_rows)
         self.current_iteration = int(metadata.get("iteration", -1))
         self.row_hist = np.zeros(self.n_rows, dtype=np.int64)
@@ -50,6 +73,7 @@ class ContributionRecorder:
 
     def set_current_iteration(self, iteration: int) -> None:
         self.current_iteration = int(iteration)
+        self.base["iteration"] = int(iteration)
 
     # --- draw provenance -------------------------------------------------
     def record_batch(self, indices: np.ndarray, source_codes, origin_kind, origin_iteration) -> None:
@@ -137,9 +161,8 @@ class ContributionRecorder:
 
     def snapshot(self) -> dict:
         return {
-            "schema": SCHEMA_VERSION,
+            **self.base,
             "generated_utc": _now(),
-            "iteration": self.current_iteration,
             "metadata": self.metadata,
             "total_draws": int(self.total_draws),
             "batches": int(self.batches),
@@ -155,65 +178,65 @@ class ContributionRecorder:
     def write(self) -> dict:
         os.makedirs(self.output_dir, exist_ok=True)
         snap = self.snapshot()
-        _write_json(os.path.join(self.output_dir, "replay_contribution_schema.json"), {
-            "schema": SCHEMA_VERSION,
-            "fields": {
+
+        def stamp(**extra):
+            return {**self.base, **extra}
+
+        _write_json_atomic(
+            os.path.join(self.output_dir, "replay_contribution_schema.json"),
+            stamp(fields={
                 "origin_kind": "int8 SELFPLAY/EXTERNAL/BOOK/SOLVED/UNKNOWN_LEGACY",
                 "origin_iteration": "int32 self-play generation iteration or sentinel",
                 "replay_age": "derived at consumption: current_iteration - origin_iteration (self-play only)",
                 "provenance_resolution": "int8 dedup survivor rule outcome",
                 "row_identity": "iteration-local dataset index (not a cross-iteration id)",
-            },
-        })
-        _write_json(os.path.join(self.output_dir, "replay_contribution_availability.json"), {
-            "realized_draw_by_source": "EXACT",
-            "realized_draw_by_origin_iteration": "EXACT" if self.by_origin_iteration else "UNAVAILABLE",
-            "row_reuse": "EXACT (iteration-local)",
-            "loss_by_source": "EXACT" if self._loss_sum else "UNAVAILABLE",
-            "loss_by_replay_age": "EXACT" if self._loss_sum else "UNAVAILABLE",
-            "eligible_pool_distribution": "PARTIAL (loader pool provenance, not realized)",
-            "sampler_id": self.metadata.get("sampler_id"),
-        })
-        with open(os.path.join(self.output_dir, "draw_contribution_by_source.jsonl"), "a", encoding="utf-8") as f:
+            }),
+        )
+        _write_json_atomic(
+            os.path.join(self.output_dir, "replay_contribution_availability.json"),
+            stamp(
+                realized_draw_by_source="EXACT",
+                realized_draw_by_origin_iteration="EXACT" if self.by_origin_iteration else "UNAVAILABLE",
+                row_reuse="EXACT (iteration-local)",
+                loss_by_source="EXACT" if self._loss_sum else "UNAVAILABLE",
+                loss_by_replay_age="EXACT" if self._loss_sum else "UNAVAILABLE",
+                eligible_pool_distribution="PARTIAL (loader pool provenance, not realized)",
+                sampler_id=self.metadata.get("sampler_id"),
+            ),
+        )
+        with open(os.path.join(self.output_dir, "draw_contribution_by_source.jsonl"), "w", encoding="utf-8") as f:
             for code, rows in sorted(self.by_source.items()):
-                f.write(json.dumps({
-                    "schema": SCHEMA_VERSION, "iteration": self.current_iteration,
-                    "source_code": code, "rows_drawn": rows, "availability": "EXACT",
-                    "metadata": self.metadata,
-                }, sort_keys=True) + "\n")
-        with open(os.path.join(self.output_dir, "draw_contribution_by_generation.jsonl"), "a", encoding="utf-8") as f:
+                rec = stamp(source_code=code, rows_drawn=rows, availability="EXACT")
+                f.write(json.dumps(rec, sort_keys=True) + "\n")
+        with open(os.path.join(self.output_dir, "draw_contribution_by_generation.jsonl"), "w", encoding="utf-8") as f:
             for it, rows in sorted(self.by_origin_iteration.items()):
-                f.write(json.dumps({
-                    "schema": SCHEMA_VERSION, "iteration": self.current_iteration,
-                    "origin_iteration": it, "rows_drawn": rows, "availability": "EXACT",
-                }, sort_keys=True) + "\n")
-        with open(os.path.join(self.output_dir, "draw_contribution_by_age_bucket.jsonl"), "a", encoding="utf-8") as f:
+                rec = stamp(origin_iteration=it, rows_drawn=rows, availability="EXACT")
+                f.write(json.dumps(rec, sort_keys=True) + "\n")
+        with open(os.path.join(self.output_dir, "draw_contribution_by_age_bucket.jsonl"), "w", encoding="utf-8") as f:
             for code, rows in sorted(self.by_age_bucket.items()):
-                f.write(json.dumps({
-                    "schema": SCHEMA_VERSION, "iteration": self.current_iteration,
-                    "age_bucket": origin.AGE_BUCKETS[code], "rows_drawn": rows,
-                    "fraction_of_iteration_examples": round(rows / max(1, self.total_draws), 6),
-                    "availability": "EXACT",
-                }, sort_keys=True) + "\n")
-        with open(os.path.join(self.output_dir, "row_reuse_summary.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps({**snap["row_reuse"], "schema": SCHEMA_VERSION,
-                                "iteration": self.current_iteration}, sort_keys=True) + "\n")
-        with open(os.path.join(self.output_dir, "loss_attribution_by_source.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(stamp(
+                    age_bucket=origin.AGE_BUCKETS[code], rows_drawn=rows,
+                    fraction_of_iteration_examples=round(rows / max(1, self.total_draws), 6),
+                    availability="EXACT",
+                ), sort_keys=True) + "\n")
+        with open(os.path.join(self.output_dir, "row_reuse_summary.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(stamp(**snap["row_reuse"]), sort_keys=True) + "\n")
+        with open(os.path.join(self.output_dir, "loss_attribution_by_source.jsonl"), "w", encoding="utf-8") as f:
             for key, sums in self._loss_sum.items():
-                f.write(json.dumps({
-                    "schema": SCHEMA_VERSION, "iteration": self.current_iteration,
-                    "group": "source", "key": key, "count": self._loss_count.get(key, 0),
-                    "sum": sums, "availability": "EXACT",
-                }, sort_keys=True) + "\n")
-        with open(os.path.join(self.output_dir, "loss_attribution_by_replay_age.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(stamp(
+                    group="source", key=key, count=self._loss_count.get(key, 0),
+                    sum=sums, availability="EXACT",
+                ), sort_keys=True) + "\n")
+        with open(os.path.join(self.output_dir, "loss_attribution_by_replay_age.jsonl"), "w", encoding="utf-8") as f:
             for key, sums in self._loss_sum.items():
-                f.write(json.dumps({
-                    "schema": SCHEMA_VERSION, "iteration": self.current_iteration,
-                    "group": "source+age", "key": key, "count": self._loss_count.get(key, 0),
-                    "sum": sums, "availability": "EXACT",
-                }, sort_keys=True) + "\n")
-        _write_json(os.path.join(self.output_dir, "provenance_collision_summary.json"), origin.dedup_stats())
-        _write_json(os.path.join(self.output_dir, "last_iteration_summary.json"), snap)
+                f.write(json.dumps(stamp(
+                    group="source+age", key=key, count=self._loss_count.get(key, 0),
+                    sum=sums, availability="EXACT",
+                ), sort_keys=True) + "\n")
+        _write_json_atomic(os.path.join(self.output_dir, "provenance_collision_summary.json"),
+                           stamp(**origin.dedup_stats()))
+        # Immutable per-iteration summary (atomic; never overwrites another iteration).
+        _write_json_atomic(os.path.join(self.output_dir, "summary.json"), snap)
         return snap
 
 
@@ -278,7 +301,9 @@ def _group_keys(source_codes, origin_kind, origin_iteration, current_iteration):
     return np.asarray(out)
 
 
-def _write_json(path: str, obj) -> None:
+def _write_json_atomic(path: str, obj) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=2, sort_keys=True)
+    os.replace(tmp, path)

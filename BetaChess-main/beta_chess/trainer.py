@@ -6,6 +6,7 @@ Config comes from config.load_config(); no module-level config globals.
 #!/usr/bin/env python
 
 import gc
+import hashlib
 import os
 import time
 
@@ -413,12 +414,36 @@ def train(net, dataset, iteration=0, cfg=None):
 
     recorder = None
     if _contrib_on:
-        out_dir = os.path.join("diagnostics", "replay_contribution", f"iter{iteration}")
+        def _sha256_file(p):
+            if not os.path.exists(p):
+                return None
+            hh = hashlib.sha256()
+            with open(p, "rb") as fh:
+                for ch in iter(lambda: fh.read(1 << 20), b""):
+                    hh.update(ch)
+            return hh.hexdigest()
+
+        # Arm-isolated explicit output root injected by the experiment driver.
+        # Fallback (non-arm runs) stays the historical relative path.
+        out_root = os.environ.get("BETACHESS_REPLAY_CONTRIBUTION_OUT") or os.path.join(
+            "diagnostics", "replay_contribution"
+        )
+        out_dir = os.path.join(out_root, f"iter{iteration}")
+        _in_ckpt = os.path.join("model_data", f"{ckpt_prefix}_iter{iteration}.pth.tar")
         metadata = {
             "schema_version": _contrib.SCHEMA_VERSION,
+            "experiment_id": os.environ.get("BETACHESS_EXPERIMENT_ID") or None,
+            "run_id": os.environ.get("BETACHESS_RUN_ID") or None,
+            "arm_id": os.environ.get("BETACHESS_ARM_ID") or "unknown",
+            "arm_role": os.environ.get("BETACHESS_ARM_ROLE") or "unknown",
+            "arm_root": os.environ.get("BETACHESS_ARM_ROOT") or os.path.abspath("."),
+            "physical_output_root": os.path.abspath(out_root),
             "iteration": int(iteration),
-            "code_revision": os.environ.get("BETACHESS_CODE_REV"),
-            "run_id": os.environ.get("BETACHESS_RUN_ID"),
+            "code_revision": os.environ.get("BETACHESS_CODE_REV") or os.environ.get("BETACHESS_CODE_REVISION"),
+            "resolved_settings_hash": os.environ.get("BETACHESS_RESOLVED_SETTINGS_HASH"),
+            "replay_overlay_hash": os.environ.get("BETACHESS_REPLAY_OVERLAY_HASH"),
+            "checkpoint_input_hash": _sha256_file(_in_ckpt),
+            "checkpoint_output_hash": None,
             "replay_generation_aware": bool(getattr(t, "replay_generation_aware", False)),
             "max_replay_positions": int(getattr(t, "max_replay_positions", 0) or 0),
             "replay_recent_generation_count": int(getattr(t, "replay_recent_generation_count", 0) or 0),
@@ -1139,6 +1164,16 @@ def train(net, dataset, iteration=0, cfg=None):
             "train_timing_note": "host-side approximate (async kernels); synchronized/precise mode via profile_resources",
         }
         if recorder is not None:
+            _out_ckpt = os.path.join("model_data", f"{ckpt_prefix}_iter{iteration + 1}.pth.tar")
+            _out_hash = None
+            if os.path.exists(_out_ckpt):
+                _hh = hashlib.sha256()
+                with open(_out_ckpt, "rb") as _fh:
+                    for _ch in iter(lambda: _fh.read(1 << 20), b""):
+                        _hh.update(_ch)
+                _out_hash = _hh.hexdigest()
+            recorder.base["checkpoint_output_hash"] = _out_hash
+            recorder.metadata["checkpoint_output_hash"] = _out_hash
             recorder.metadata.update({
                 "optimizer_steps": int(_optimizer_steps),
                 "batches_consumed": int(_batches_consumed),

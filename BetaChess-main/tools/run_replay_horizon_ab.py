@@ -35,6 +35,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from tools import replay_arm_config as rac  # noqa: E402
+from tools import replay_output_isolation as iso  # noqa: E402
 from tools import run_positions_ab as ab  # noqa: E402
 
 CONTROL = "control"
@@ -353,6 +354,32 @@ def _status(args) -> int:
     return 0
 
 
+def _write_isolation_failure(exp: str, diffs: list) -> None:
+    payload = {
+        "classification": "ARTIFACT_OUTPUT_ISOLATION_FAILURE",
+        "hard_stop": "Replay-contribution output isolation failed before any worker/trainer start",
+        "generated_utc": _now(),
+        "experiment": exp.replace("\\", "/"),
+        "diffs": list(diffs),
+        "action": "No self-play, training, checkpoint write, or diagnostics write was started.",
+    }
+    out_dir = os.path.join(exp, "extension_c20")
+    os.makedirs(out_dir, exist_ok=True)
+    ab._write_json_atomic(os.path.join(out_dir, "ARTIFACT_OUTPUT_ISOLATION_FAILURE.json"), payload)
+    lines = [
+        "# ARTIFACT_OUTPUT_ISOLATION_FAILURE",
+        "",
+        f"Generated (UTC): {payload['generated_utc']}",
+        "",
+        "Diffs:",
+        "",
+    ]
+    lines += [f"- {d}" for d in diffs] or ["- (none)"]
+    lines += ["", "No worker/trainer was started. Evidence preserved.", ""]
+    with open(os.path.join(out_dir, "ARTIFACT_OUTPUT_ISOLATION_FAILURE.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+
 def _run(args) -> int:
     """Execute pending depths. REQUIRES separate explicit user approval to invoke."""
     exp = os.path.abspath(args.exp)
@@ -370,6 +397,51 @@ def _run(args) -> int:
         for d in vdiffs:
             ab._log(f"CONFIG VERIFY FAIL: {d}")
         return 1
+
+    # Arm-isolated replay-contribution output preflight (fail closed before any worker).
+    contribution_on = bool(manifest.get("diagnostics_replay_contribution"))
+    arm_extra_env = {}
+    if contribution_on:
+        experiment_id = manifest.get("experiment_id")
+        run_id = manifest.get("run_id")
+        code_rev = manifest.get("git_sha")
+        arms_info = {}
+        for arm in ARMS:
+            rec = (manifest.get("arms") or {}).get(arm) or {}
+            arm_root = _arm_root(exp, arm)
+            arms_info[arm] = {
+                "arm_root": arm_root,
+                "out_root": iso.arm_output_root(arm_root),
+                "identity": {
+                    "experiment_id": experiment_id,
+                    "run_id": run_id,
+                    "code_revision": code_rev,
+                    "resolved_settings_hash": rec.get("resolved_settings_sha256"),
+                    "replay_overlay_hash": rec.get("overlay_sha256"),
+                },
+            }
+        iso_diffs = iso.validate_isolation(
+            {a: {"arm_root": v["arm_root"], "out_root": v["out_root"]} for a, v in arms_info.items()},
+            ROOT,
+        )
+        if iso_diffs:
+            _write_isolation_failure(exp, iso_diffs)
+            for d in iso_diffs:
+                ab._log(f"OUTPUT ISOLATION FAIL: {d}")
+            return 1
+        for arm, v in arms_info.items():
+            try:
+                iso.prepare_arm_output(arm, arm, v["arm_root"], v["identity"])
+            except (OSError, RuntimeError) as exc:
+                _write_isolation_failure(exp, [f"{arm}: {exc}"])
+                ab._log(f"OUTPUT ISOLATION FAIL: {arm}: {exc}")
+                return 1
+            arm_extra_env[arm] = iso.env_for_arm(arm, arm, v["arm_root"], v["identity"])
+        ab._append_history(
+            exp,
+            "replay_contribution_isolation_ok",
+            {"out_roots": {a: arm_extra_env[a][iso.ENV_OUT] for a in ARMS}},
+        )
 
     audit_mode = ab._resolve_audit_mode(manifest, "required")
     audit_paths = ab._gradient_audit_paths(exp, arms=ARMS)
@@ -404,6 +476,7 @@ def _run(args) -> int:
         info = ab._run_one_depth(
             exp, arm, depth, global_iter, anchor, manifest["recipe"],
             audit_mode=audit_mode, audit_path=audit_paths[arm], knob=0,
+            extra_env=arm_extra_env.get(arm),
         )
         if info["exit_code"] != 0:
             ab._append_history(exp, "depth_failed_run", {"arm": arm, "depth": depth, "info": info})

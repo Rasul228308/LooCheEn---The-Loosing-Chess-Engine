@@ -715,6 +715,7 @@ def _arm_child_env(
     audit_mode: str,
     audit_path: str | None = None,
     knob: int | None = None,
+    extra_env: dict | None = None,
 ) -> dict:
     """Build the exact environment a child pipeline process receives for one arm.
 
@@ -736,6 +737,8 @@ def _arm_child_env(
     else:
         env[GRADIENT_AUDIT_ENV] = "0"
         env.pop(GRADIENT_AUDIT_OUT_ENV, None)
+    if extra_env:
+        env.update({str(k): str(v) for k, v in extra_env.items()})
     return env
 
 
@@ -1060,6 +1063,7 @@ def _run_one_depth(
     audit_mode: str = "off",
     audit_path: str | None = None,
     knob: int | None = None,
+    extra_env: dict | None = None,
 ) -> dict:
     """Run exactly one pipeline iteration in the arm root (single GPU process)."""
     arm = _arm_root_path(exp, arm_id)
@@ -1084,7 +1088,7 @@ def _run_one_depth(
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     # Driver owns audit enablement: the child env is constructed here, never
     # inherited from whatever the operator's shell happened to export.
-    env = _arm_child_env(arm_id, os.environ, audit_mode, audit_path, knob=knob)
+    env = _arm_child_env(arm_id, os.environ, audit_mode, audit_path, knob=knob, extra_env=extra_env)
     t0 = time.time()
     info: dict = {"exit_code": None, "timeout": False, "slowed": False, "attempts": 0}
     with open(log_path, "w", encoding="utf-8") as out:
