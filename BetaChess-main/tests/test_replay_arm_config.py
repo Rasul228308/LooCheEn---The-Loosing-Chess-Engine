@@ -64,6 +64,34 @@ def test_resolve_and_diff_only_replay_fields():
     assert {d["field"] for d in diff["diffs"]} >= {"training.replay_generation_aware", "training.max_replay_positions"}
 
 
+def test_diagnostics_overlay_is_allowed_and_only_behavior_neutral_keys():
+    overlay = {
+        "training": {"max_replay_positions": 15000, "replay_generation_aware": False},
+        "diagnostics": {"replay_contribution_enabled": True},
+    }
+    tr = rac.validate_overlay(overlay, rac.CONTROL_ROLE)
+    assert tr["max_replay_positions"] == 15000
+    resolved = rac.resolve_settings(_base(), overlay)
+    assert resolved["diagnostics"]["replay_contribution_enabled"] is True
+    # a non-approved diagnostics key is rejected
+    with pytest.raises(ValueError):
+        rac.validate_overlay({"diagnostics": {"log_activations": True}}, rac.CONTROL_ROLE)
+    with pytest.raises(ValueError):
+        rac.validate_overlay({"unexpected": {}}, rac.CONTROL_ROLE)
+
+
+def test_diagnostics_enabled_differs_from_base_but_is_allowed():
+    base = _base()
+    overlay = {
+        "training": {"max_replay_positions": 244496, "replay_generation_aware": True},
+        "diagnostics": {"replay_contribution_enabled": True},
+    }
+    resolved = rac.resolve_settings(base, overlay)
+    diff = rac.config_diff(base, resolved)
+    assert diff["only_allowed"] is True
+    assert any(d["field"] == "diagnostics.replay_contribution_enabled" for d in diff["diffs"])
+
+
 def test_config_diff_flags_non_replay_divergence():
     control = _base()
     candidate = _base()

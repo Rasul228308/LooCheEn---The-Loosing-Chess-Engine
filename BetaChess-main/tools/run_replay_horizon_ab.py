@@ -25,6 +25,7 @@ Do NOT launch training without separate approval.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import sys
@@ -143,6 +144,10 @@ def _prepare(args) -> int:
     }
 
     arm_records = {}
+    overlays = {arm: copy.deepcopy(OVERLAYS[arm]) for arm in ARMS}
+    if getattr(args, "diagnostics_replay_contribution", False):
+        for arm in ARMS:
+            overlays[arm]["diagnostics"] = {"replay_contribution_enabled": True}
     for arm in ARMS:
         root = _arm_root(exp, arm)
         ab._mirror_shared_into_arm(root, arm, manifest_stub, prod_datasets)
@@ -168,7 +173,7 @@ def _prepare(args) -> int:
         verification = rac.materialize_arm_config(
             root,
             base_settings,
-            OVERLAYS[arm],
+            overlays[arm],
             arm,
             EXPECTED_TRAINING[arm],
             code_revision=ab._git_sha(),
@@ -203,15 +208,15 @@ def _prepare(args) -> int:
         ab._write_json_atomic(os.path.join(root, "arm_manifest.json"), arm_manifest)
         arm_records[arm] = {
             "root": root,
-            "overlay": OVERLAYS[arm],
+            "overlay": overlays[arm],
             "expected_training": EXPECTED_TRAINING[arm],
             "overlay_sha256": verification["overlay_sha256"],
             "resolved_settings_sha256": verification["resolved_settings_sha256"],
         }
 
     # Control/candidate config diff must differ only in allowed replay fields.
-    control_resolved = rac.resolve_settings(base_settings, CONTROL_OVERLAY)
-    candidate_resolved = rac.resolve_settings(base_settings, CANDIDATE_OVERLAY)
+    control_resolved = rac.resolve_settings(base_settings, overlays[CONTROL])
+    candidate_resolved = rac.resolve_settings(base_settings, overlays[CANDIDATE])
     diff = rac.config_diff(control_resolved, candidate_resolved)
     if not diff["only_allowed"]:
         raise SystemExit(f"control/candidate config differ in non-replay fields: {diff['diffs']}")
@@ -241,6 +246,7 @@ def _prepare(args) -> int:
             },
         },
         "config_diff": diff,
+        "diagnostics_replay_contribution": bool(getattr(args, "diagnostics_replay_contribution", False)),
         "input_manifest": inputs_manifest,
         "c20_input_integrity_caveat": (
             "Inherited from the audited c20 lineage: the original c20 solved_val input tree "
@@ -281,14 +287,26 @@ def _verify(args) -> int:
             rec.get("resolved_settings_sha256"),
         )
 
-    # Config diff must remain only-replay.
+    # Declared diagnostics overlay must match the resolved arm settings.
+    want_diag = bool(manifest.get("diagnostics_replay_contribution"))
+    for arm in ARMS:
+        res = rac.load_json(os.path.join(_arm_root(exp, arm), "resolved_settings.json"))
+        got = bool((res.get("diagnostics") or {}).get("replay_contribution_enabled", False))
+        if got != want_diag:
+            diffs.append(f"{arm}: diagnostics.replay_contribution_enabled={got} != declared {want_diag}")
+
+    # Config diff must remain only-allowed; read the overlays actually
+    # materialized on disk so diagnostics overlays are reflected.
     base_settings = ab._read_json(os.path.join(ROOT, "settings.json"))
+    disk_overlays = {
+        arm: rac.load_json(os.path.join(_arm_root(exp, arm), "replay_overlay.json")) for arm in ARMS
+    }
     diff = rac.config_diff(
-        rac.resolve_settings(base_settings, CONTROL_OVERLAY),
-        rac.resolve_settings(base_settings, CANDIDATE_OVERLAY),
+        rac.resolve_settings(base_settings, disk_overlays[CONTROL]),
+        rac.resolve_settings(base_settings, disk_overlays[CANDIDATE]),
     )
     if not diff["only_allowed"]:
-        diffs.append(f"config diff contains non-replay fields: {diff['diffs']}")
+        diffs.append(f"config diff contains non-allowed fields: {diff['diffs']}")
 
     # Anchor identity.
     anchor = manifest.get("anchor") or {}
@@ -531,6 +549,11 @@ def main(argv=None) -> int:
     p.add_argument("--games", type=int, default=None)
     p.add_argument("--max-positions", type=int, default=None)
     p.add_argument("--anchor-sha", default=None)
+    p.add_argument(
+        "--diagnostics-replay-contribution",
+        action="store_true",
+        help="add the behavior-neutral diagnostics.replay_contribution_enabled overlay to both arms (validation runs)",
+    )
 
     v = sub.add_parser("verify")
     v.add_argument("--exp", required=True)

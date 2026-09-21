@@ -30,6 +30,14 @@ REPLAY_ALLOWED_FIELDS = frozenset(
     }
 )
 
+# Behavior-neutral diagnostics keys that may differ in an isolated scratch root
+# (e.g. the instrumentation-validation run). These change NO training semantics.
+DIAGNOSTICS_ALLOWED_FIELDS = frozenset(
+    {
+        "replay_contribution_enabled",
+    }
+)
+
 CONTROL_ROLE = "control"
 CANDIDATE_ROLE = "candidate"
 ARM_ROLES = (CONTROL_ROLE, CANDIDATE_ROLE)
@@ -78,15 +86,23 @@ def validate_overlay(overlay: dict, role: str) -> dict:
     """Return the overlay's training block; raise on anything outside replay keys."""
     if not isinstance(overlay, dict):
         raise ValueError("overlay must be a JSON object")
-    extra_sections = set(overlay) - {"training"}
+    extra_sections = set(overlay) - {"training", "diagnostics"}
     if extra_sections:
-        raise ValueError(f"overlay may only contain 'training'; found extra sections {sorted(extra_sections)}")
+        raise ValueError(
+            f"overlay may only contain 'training'/'diagnostics'; found extra sections {sorted(extra_sections)}"
+        )
     tr = overlay.get("training", {})
     if not isinstance(tr, dict):
         raise ValueError("overlay.training must be an object")
     extra = set(tr) - REPLAY_ALLOWED_FIELDS
     if extra:
         raise ValueError(f"overlay.training contains non-replay fields: {sorted(extra)}")
+    dg = overlay.get("diagnostics", {})
+    if not isinstance(dg, dict):
+        raise ValueError("overlay.diagnostics must be an object")
+    extra_dg = set(dg) - DIAGNOSTICS_ALLOWED_FIELDS
+    if extra_dg:
+        raise ValueError(f"overlay.diagnostics contains non-approved fields: {sorted(extra_dg)}")
     if role == CONTROL_ROLE and tr.get("replay_generation_aware", False) is True:
         raise ValueError("control overlay must not enable generation-aware replay")
     if role == CANDIDATE_ROLE and tr.get("replay_generation_aware") is not True:
@@ -95,10 +111,12 @@ def validate_overlay(overlay: dict, role: str) -> dict:
 
 
 def resolve_settings(base_settings: dict, overlay: dict) -> dict:
-    """Deep-copy base and apply the overlay's training replay keys."""
+    """Deep-copy base and apply the overlay's replay + diagnostics keys."""
     resolved = copy.deepcopy(base_settings)
     resolved.setdefault("training", {})
     resolved["training"].update(overlay.get("training", {}))
+    resolved.setdefault("diagnostics", {})
+    resolved["diagnostics"].update(overlay.get("diagnostics", {}))
     return resolved
 
 
@@ -114,10 +132,15 @@ def verify_role(role: str, resolved_training: dict, expected: dict) -> list:
     return diffs
 
 
-def config_diff(control_resolved: dict, candidate_resolved: dict, allowlist=REPLAY_ALLOWED_FIELDS) -> dict:
-    """Field-level diff between the two resolved configs.
+def config_diff(
+    control_resolved: dict,
+    candidate_resolved: dict,
+    allowlist=REPLAY_ALLOWED_FIELDS | DIAGNOSTICS_ALLOWED_FIELDS,
+) -> dict:
+    """Field-level diff between two resolved configs.
 
-    ``only_allowed`` is true only when every differing leaf is a replay field.
+    ``only_allowed`` is true only when every differing leaf is an allowed replay
+    or approved-diagnostics field.
     """
     fc = flatten(control_resolved)
     fk = flatten(candidate_resolved)
@@ -156,6 +179,9 @@ def materialize_arm_config(
     role_diffs = verify_role(role, resolved.get("training", {}), expected_training)
     if role_diffs:
         raise ValueError("resolved role mismatch: " + "; ".join(role_diffs))
+    base_vs_resolved = config_diff(base_settings, resolved)
+    if not base_vs_resolved["only_allowed"]:
+        raise ValueError(f"overlay changed non-approved fields vs base: {base_vs_resolved['diffs']}")
 
     os.makedirs(arm_root, exist_ok=True)
     overlay_path = os.path.join(arm_root, "replay_overlay.json")
@@ -167,7 +193,11 @@ def materialize_arm_config(
     write_json_atomic(resolved_path, resolved)
     write_json_atomic(
         allow_path,
-        {"role": role, "allowed_fields": sorted(REPLAY_ALLOWED_FIELDS), "note": "arms may differ only in these fields"},
+        {
+            "role": role,
+            "allowed_fields": sorted(REPLAY_ALLOWED_FIELDS | DIAGNOSTICS_ALLOWED_FIELDS),
+            "note": "arms/base may differ only in these replay or approved-diagnostics fields",
+        },
     )
 
     base_sha = hash_obj(base_settings)
@@ -189,8 +219,10 @@ def materialize_arm_config(
         "live_settings_sha256": live_sha,
         "code_revision": code_revision,
         "replay_fields": tr,
+        "diagnostics_fields": overlay.get("diagnostics", {}),
+        "base_vs_resolved_diff": base_vs_resolved,
         "checks": {
-            "overlay_only_replay_fields": True,
+            "overlay_only_approved_fields": True,
             "role_expected_training_match": True,
             "live_settings_matches_resolved": True,
             "production_settings_not_written": True,
