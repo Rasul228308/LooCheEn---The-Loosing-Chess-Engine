@@ -141,6 +141,58 @@ def prepare_arm_output(arm_id: str, arm_role: str, arm_root: str, identity: dict
             "out_root": resolve(out_root), "manifest": manifest}
 
 
+FINAL_MANIFEST_REQUIRED = (
+    "iteration",
+    "experiment_id",
+    "run_id",
+    "arm_id",
+    "arm_role",
+    "arm_root",
+    "physical_output_root",
+    "code_revision",
+    "resolved_settings_hash",
+    "replay_overlay_hash",
+    "source_input_manifest_hash",
+    "checkpoint_input_hash",
+    "checkpoint_output_hash",
+    "checkpoint_write_status",
+    "diagnostics_schema_version",
+    "iteration_completion_status",
+)
+
+
+def final_manifest_path(out_root: str, iteration: int) -> str:
+    return os.path.join(out_root, f"iter{int(iteration)}", "final_iteration_manifest.json")
+
+
+def write_final_iteration_manifest(out_root: str, iteration: int, fields: dict) -> str:
+    """Write the immutable post-pipeline manifest binding the OUTPUT checkpoint.
+
+    Telemetry written during training carries ``checkpoint_output_hash =
+    PENDING`` (the file does not exist yet). This manifest is created only after
+    the pipeline has written and hashed the output checkpoint, and it refuses to
+    overwrite an existing manifest with different content.
+    """
+    path = final_manifest_path(out_root, iteration)
+    payload = {
+        "schema_version": "replay_contribution_final_iteration_manifest_v1",
+        "iteration": int(iteration),
+        **fields,
+    }
+    missing = [k for k in FINAL_MANIFEST_REQUIRED if payload.get(k) in (None, "")]
+    if missing:
+        raise ValueError(f"final iteration manifest missing required fields: {missing}")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            prev = json.load(f)
+        if prev != payload:
+            raise RuntimeError(f"refusing to overwrite existing final manifest: {path}")
+        return path
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _write_json_atomic(path, payload)
+    return path
+
+
 def env_for_arm(arm_id: str, arm_role: str, arm_root: str, identity: dict) -> dict:
     """The exact environment additions injected into a child arm process."""
     return {

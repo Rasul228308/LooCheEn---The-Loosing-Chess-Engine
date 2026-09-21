@@ -12,12 +12,14 @@ trainer does not instantiate this module's hot-path objects at all.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from collections import defaultdict
 from datetime import datetime, timezone
 
 import numpy as np
+import torch
 
 import beta_chess.origin_provenance as origin
 
@@ -70,6 +72,62 @@ class ContributionRecorder:
         self.batches = 0
         self._loss_sum = defaultdict(lambda: defaultdict(float))
         self._loss_count = defaultdict(int)
+        # Device-side loss accumulators (populated lazily; ONE D2H at finalize).
+        self._device = None
+        self._num_groups = 0
+        self._group_codebook = {}
+        self._count_t = None
+        self._sum_t = {}
+        self._perf = {
+            "diagnostic_sync_count": 0,
+            "diagnostic_d2h_transfers": 0,
+            "diagnostic_d2h_bytes": 0,
+            "loss_batches": 0,
+        }
+
+    def init_loss_accumulators(self, device, num_sources, component_names) -> None:
+        n_age = len(origin.AGE_BUCKETS)
+        self._device = device
+        self._num_groups = int(num_sources) * n_age
+        self._group_codebook = {
+            sid * n_age + a: (sid, origin.AGE_BUCKETS[a])
+            for sid in range(int(num_sources))
+            for a in range(n_age)
+        }
+        self._count_t = torch.zeros(self._num_groups, dtype=torch.float64, device=device)
+        self._sum_t = {
+            name: torch.zeros(self._num_groups, dtype=torch.float64, device=device)
+            for name in component_names
+        }
+
+    def accumulate_loss_device(self, group_ids, components: dict) -> None:
+        """Device-side grouped accumulation; no host transfer in the hot path."""
+        ones = torch.ones_like(group_ids, dtype=torch.float64)
+        self._count_t.index_add_(0, group_ids, ones)
+        for name, vec in components.items():
+            if name not in self._sum_t:
+                self._sum_t[name] = torch.zeros(self._num_groups, dtype=torch.float64, device=group_ids.device)
+            self._sum_t[name].index_add_(0, group_ids, vec.detach().to(torch.float64))
+        self._perf["loss_batches"] += 1
+
+    def finalize_loss_device(self) -> None:
+        """Move compact aggregate vectors to CPU exactly once."""
+        c = self._count_t.cpu()
+        s = {k: v.cpu() for k, v in self._sum_t.items()}
+        self._perf["diagnostic_d2h_transfers"] += 1
+        self._perf["diagnostic_d2h_bytes"] += int(c.numel() * c.element_size()) + sum(
+            int(v.numel() * v.element_size()) for v in s.values()
+        )
+        cn = c.numpy()
+        sn = {k: v.numpy() for k, v in s.items()}
+        for gid, cnt in enumerate(cn):
+            if cnt <= 0:
+                continue
+            sid, bucket = self._group_codebook.get(int(gid), (None, "unknown"))
+            key = f"{sid}/{bucket}"
+            self._loss_count[key] += int(cnt)
+            for name, arr in sn.items():
+                self._loss_sum[key][name] += float(arr[gid])
 
     def set_current_iteration(self, iteration: int) -> None:
         self.current_iteration = int(iteration)
@@ -177,7 +235,15 @@ class ContributionRecorder:
 
     def write(self) -> dict:
         os.makedirs(self.output_dir, exist_ok=True)
+        summary_path = os.path.join(self.output_dir, "summary.json")
+        if os.path.exists(summary_path):
+            # Fail closed: never silently overwrite/backfill an existing
+            # iteration's telemetry (e.g. a prior validation run's records).
+            raise FileExistsError(
+                f"refusing to overwrite existing per-iteration summary: {summary_path}"
+            )
         snap = self.snapshot()
+        snap["diagnostic_perf"] = dict(self._perf)
 
         def stamp(**extra):
             return {**self.base, **extra}
@@ -236,7 +302,8 @@ class ContributionRecorder:
         _write_json_atomic(os.path.join(self.output_dir, "provenance_collision_summary.json"),
                            stamp(**origin.dedup_stats()))
         # Immutable per-iteration summary (atomic; never overwrites another iteration).
-        _write_json_atomic(os.path.join(self.output_dir, "summary.json"), snap)
+        snap["artifact_bytes_before_summary"] = _dir_bytes(self.output_dir)
+        _write_json_atomic(summary_path, snap)
         return snap
 
 
@@ -299,6 +366,52 @@ def _group_keys(source_codes, origin_kind, origin_iteration, current_iteration):
     for s, a in zip(src.tolist(), age_codes.tolist(), strict=True):
         out.append(f"{int(s)}/{origin.AGE_BUCKETS[int(a)]}")
     return np.asarray(out)
+
+
+def age_bucket_codes_tensor(origin_kind_t, origin_iteration_t, current_iteration):
+    """Device-side integer age-bucket codes; mirrors ``_age_bucket_codes`` exactly.
+
+    No host transfer: all comparisons/selects stay on the input device.
+    """
+    ok = origin_kind_t
+    oi = origin_iteration_t
+    out = torch.full_like(ok, _AGE_CODE["unknown"], dtype=torch.long)
+    selfplay = ok == origin.ORIGIN_SELFPLAY
+    external = ok == origin.ORIGIN_EXTERNAL
+    valid_sp = selfplay & (oi >= 0)
+    ages = torch.where(valid_sp, current_iteration - oi, torch.zeros_like(oi))
+    ext = torch.full_like(out, _AGE_CODE["external"])
+    out = torch.where(external, ext, out)
+    out = torch.where(valid_sp & (ages <= 0), torch.full_like(out, _AGE_CODE["newest"]), out)
+    out = torch.where(valid_sp & (ages == 1), torch.full_like(out, _AGE_CODE["age_1"]), out)
+    out = torch.where(valid_sp & (ages == 2), torch.full_like(out, _AGE_CODE["age_2"]), out)
+    out = torch.where(valid_sp & (ages == 3), torch.full_like(out, _AGE_CODE["age_3"]), out)
+    out = torch.where(valid_sp & (ages >= 4), torch.full_like(out, _AGE_CODE["age_4_plus"]), out)
+    return out
+
+
+def group_ids_tensor(source_codes_t, age_codes_t, n_age):
+    """Flat integer group id = source_code * n_age + age_bucket_code."""
+    return source_codes_t.to(torch.long) * int(n_age) + age_codes_t.to(torch.long)
+
+
+def diagnostics_active(recorder, per_example) -> bool:
+    """The sole gate for per-batch diagnostic work.
+
+    When disabled the trainer must do nothing beyond this branch check: no
+    tensor construction, no device transfer, no codebook lookup.
+    """
+    return recorder is not None and per_example is not None
+
+
+
+def _dir_bytes(path: str) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            with contextlib.suppress(OSError):
+                total += os.path.getsize(os.path.join(root, name))
+    return int(total)
 
 
 def _write_json_atomic(path: str, obj) -> None:

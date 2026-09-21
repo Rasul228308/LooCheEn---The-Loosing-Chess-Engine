@@ -33,6 +33,7 @@ from beta_chess.checkpoint import (
 )
 from beta_chess.curriculum import get_curriculum_fraction_limits
 from beta_chess.data_loader import (
+    SOURCE_CODES,
     BoardData,
     ColumnarData,
     SourceQuotaBatchSampler,
@@ -443,7 +444,12 @@ def train(net, dataset, iteration=0, cfg=None):
             "resolved_settings_hash": os.environ.get("BETACHESS_RESOLVED_SETTINGS_HASH"),
             "replay_overlay_hash": os.environ.get("BETACHESS_REPLAY_OVERLAY_HASH"),
             "checkpoint_input_hash": _sha256_file(_in_ckpt),
-            "checkpoint_output_hash": None,
+            # The output checkpoint is written *after* train() returns, so it is
+            # genuinely unknown here. Never pretend it is known: the immutable
+            # final_iteration_manifest.json (written by the driver after the
+            # pipeline hashes the output) carries the real linkage.
+            "checkpoint_output_hash": "PENDING",
+            "checkpoint_output_hash_status": "NOT_AVAILABLE_DURING_TRAIN",
             "replay_generation_aware": bool(getattr(t, "replay_generation_aware", False)),
             "max_replay_positions": int(getattr(t, "max_replay_positions", 0) or 0),
             "replay_recent_generation_count": int(getattr(t, "replay_recent_generation_count", 0) or 0),
@@ -453,6 +459,8 @@ def train(net, dataset, iteration=0, cfg=None):
             "origin_iteration_semantics": "self-play generation iteration; sentinel otherwise",
         }
         recorder = _contrib.ContributionRecorder(out_dir, metadata, len(train_set))
+        # Stable source codebook (outside the batch loop): codes 0..N-1.
+        recorder.num_sources = max(SOURCE_CODES.values()) + 1
 
     if d.per_batch_source_quotas and batch_quotas:
         train_sources = set(train_set.sources)
@@ -621,17 +629,24 @@ def train(net, dataset, iteration=0, cfg=None):
                         _per_example = None
                 t2 = time.perf_counter()
 
-                if recorder is not None and _per_example is not None:
-                    _components = {
-                        name: vec.float().detach().cpu().numpy().reshape(-1)
-                        for name, vec in _per_example.items()
-                    }
-                    _src_codes = np.array(
-                        [_normalize_source(s) for s in sources_batch], dtype=np.int64
+                if _contrib.diagnostics_active(recorder, _per_example):
+                    # Device-side grouped accumulation: the per-example loss
+                    # vectors stay on DEVICE and are grouped by compact integer
+                    # ids with index_add_. No .cpu()/.numpy()/.item() here.
+                    _src_t = torch.tensor(
+                        [_normalize_source(s) for s in sources_batch],
+                        dtype=torch.long,
+                        device=DEVICE,
                     )
-                    recorder.record_loss(
-                        _src_codes, origin_kind_batch, origin_iteration_batch, _components
-                    )
+                    _ok_t = torch.as_tensor(origin_kind_batch, dtype=torch.long, device=DEVICE)
+                    _oi_t = torch.as_tensor(origin_iteration_batch, dtype=torch.long, device=DEVICE)
+                    _age_t = _contrib.age_bucket_codes_tensor(_ok_t, _oi_t, iteration)
+                    _gid = _contrib.group_ids_tensor(_src_t, _age_t, len(_origin.AGE_BUCKETS))
+                    if recorder._count_t is None:
+                        recorder.init_loss_accumulators(
+                            DEVICE, recorder.num_sources, list(_per_example.keys())
+                        )
+                    recorder.accumulate_loss_device(_gid, dict(_per_example))
 
                 scaler.scale(loss).backward()
                 if (i + 1) % accum_steps == 0:
@@ -1164,21 +1179,25 @@ def train(net, dataset, iteration=0, cfg=None):
             "train_timing_note": "host-side approximate (async kernels); synchronized/precise mode via profile_resources",
         }
         if recorder is not None:
+            # Exactly ONE device->host transfer at iteration end for all grouped
+            # loss aggregates (compact vectors only; zero per-batch syncs).
+            if recorder._count_t is not None:
+                recorder.finalize_loss_device()
             _out_ckpt = os.path.join("model_data", f"{ckpt_prefix}_iter{iteration + 1}.pth.tar")
-            _out_hash = None
-            if os.path.exists(_out_ckpt):
-                _hh = hashlib.sha256()
-                with open(_out_ckpt, "rb") as _fh:
-                    for _ch in iter(lambda: _fh.read(1 << 20), b""):
-                        _hh.update(_ch)
-                _out_hash = _hh.hexdigest()
-            recorder.base["checkpoint_output_hash"] = _out_hash
-            recorder.metadata["checkpoint_output_hash"] = _out_hash
+            # Do not pretend the output hash is known: it does not exist until
+            # the pipeline writes and hashes it. The driver writes the immutable
+            # final_iteration_manifest.json with the real linkage afterwards.
+            for _d in (recorder.base, recorder.metadata):
+                _d["checkpoint_output_hash"] = "PENDING"
+                _d["checkpoint_output_hash_status"] = "NOT_AVAILABLE_DURING_TRAIN"
+            recorder.metadata["output_checkpoint_path"] = _out_ckpt.replace("\\", "/")
+            recorder.metadata["output_checkpoint_present_at_train_return"] = bool(os.path.exists(_out_ckpt))
             recorder.metadata.update({
                 "optimizer_steps": int(_optimizer_steps),
                 "batches_consumed": int(_batches_consumed),
                 "unique_rows_after_dedup": int(_unique_rows_after_dedup),
                 "effective_total_batch": int(batch_size * accum_steps),
+                "diagnostic_perf": dict(recorder._perf),
             })
             _snap = recorder.write()
             train_metrics["replay_contribution"] = {

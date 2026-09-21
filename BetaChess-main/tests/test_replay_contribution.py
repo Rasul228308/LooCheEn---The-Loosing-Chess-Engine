@@ -429,3 +429,314 @@ def test_output_isolation_failure_short_circuits_before_launch(monkeypatch, tmp_
     assert rc == 1
     assert launched == []
     assert (exp / "extension_c20" / "ARTIFACT_OUTPUT_ISOLATION_FAILURE.json").exists()
+
+
+# ---------------------------------------------------------------------------
+# Device-side grouped loss accumulation (no per-batch GPU->CPU synchronization)
+# ---------------------------------------------------------------------------
+
+
+def _patch_sync_counters(monkeypatch):
+    """Count tensor cpu()/numpy()/item() calls for the whole test."""
+    calls = {"cpu": 0, "numpy": 0, "item": 0}
+    orig_cpu, orig_numpy, orig_item = torch.Tensor.cpu, torch.Tensor.numpy, torch.Tensor.item
+
+    def cpu(self, *a, **k):
+        calls["cpu"] += 1
+        return orig_cpu(self, *a, **k)
+
+    def numpy(self, *a, **k):
+        calls["numpy"] += 1
+        return orig_numpy(self, *a, **k)
+
+    def item(self, *a, **k):
+        calls["item"] += 1
+        return orig_item(self, *a, **k)
+
+    monkeypatch.setattr(torch.Tensor, "cpu", cpu)
+    monkeypatch.setattr(torch.Tensor, "numpy", numpy)
+    monkeypatch.setattr(torch.Tensor, "item", item)
+    return calls
+
+
+def test_no_device_to_host_transfer_in_loss_hot_path(monkeypatch):
+    calls = _patch_sync_counters(monkeypatch)
+    rec = contrib.ContributionRecorder("unused", {"iteration": 5}, 8)
+    rec.init_loss_accumulators(torch.device("cpu"), 9, ["total"])
+    for _ in range(3):
+        gid = torch.as_tensor([0, 1, 2, 8], dtype=torch.long)
+        comp = {"total": torch.rand(4)}
+        rec.accumulate_loss_device(gid, comp)
+    # Zero synchronization while accumulating across multiple batches.
+    assert calls["cpu"] == 0
+    assert calls["numpy"] == 0
+    assert calls["item"] == 0
+    assert rec._perf["diagnostic_sync_count"] == 0
+    assert rec._perf["loss_batches"] == 3
+    # Exactly one bounded aggregate transfer at iteration end.
+    rec.finalize_loss_device()
+    assert calls["cpu"] >= 1
+    assert rec._perf["diagnostic_d2h_transfers"] == 1
+    assert rec._perf["diagnostic_d2h_bytes"] > 0
+
+
+def _grouped_reference(source_codes, origin_kind, origin_iteration, current_iteration, components):
+    age_ref = contrib._age_bucket_codes(origin_kind, origin_iteration, current_iteration)
+    sums = {}
+    count = {}
+    for i in range(len(source_codes)):
+        key = f"{int(source_codes[i])}/{origin.AGE_BUCKETS[int(age_ref[i])]}"
+        count[key] = count.get(key, 0) + 1
+        per = sums.setdefault(key, {})
+        for name, vec in components.items():
+            per[name] = per.get(name, 0.0) + float(vec[i])
+    return count, sums, age_ref
+
+
+def test_device_grouped_totals_match_cpu_reference():
+    rng = np.random.default_rng(0)
+    n = 14
+    src = np.array([0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 8, 2])
+    ok = np.array(
+        [origin.ORIGIN_SELFPLAY] * 10
+        + [origin.ORIGIN_EXTERNAL] * 2
+        + [origin.ORIGIN_SELFPLAY, origin.ORIGIN_BOOK],
+        dtype=np.int8,
+    )
+    oi = np.array(
+        [260, 259, 258, 255, 300, 254, 260, 258, 259, 260,
+         origin.EXTERNAL_SENTINEL, origin.EXTERNAL_SENTINEL, 255, origin.UNKNOWN_SENTINEL],
+        dtype=np.int32,
+    )
+    cur = 260
+    comp = {"total": rng.random(n), "policy": rng.random(n)}
+
+    rec = contrib.ContributionRecorder("unused", {"iteration": cur}, 4)
+    rec.init_loss_accumulators(torch.device("cpu"), 9, list(comp.keys()))
+    src_t = torch.as_tensor(src, dtype=torch.long)
+    ok_t = torch.as_tensor(ok.astype(np.int64))
+    oi_t = torch.as_tensor(oi.astype(np.int64))
+    age_t = contrib.age_bucket_codes_tensor(ok_t, oi_t, cur)
+    gid = contrib.group_ids_tensor(src_t, age_t, len(origin.AGE_BUCKETS))
+    rec.accumulate_loss_device(gid, {k: torch.as_tensor(v) for k, v in comp.items()})
+    rec.finalize_loss_device()
+
+    count_ref, sums_ref, age_ref = _grouped_reference(src, ok, oi, cur, comp)
+    # Device age codes exactly equal the numpy reference.
+    assert np.array_equal(age_t.numpy(), age_ref)
+    assert rec._loss_count == count_ref
+    assert set(rec._loss_sum) == set(sums_ref)
+    for key, per in sums_ref.items():
+        for name, val in per.items():
+            assert abs(rec._loss_sum[key][name] - val) < 1e-9
+    assert sum(rec._loss_count.values()) == n
+    total = sum(s["total"] for s in rec._loss_sum.values())
+    assert abs(total - float(comp["total"].sum())) < 1e-9
+
+
+def test_grouped_loss_reconstruction_matches_production_loss(tmp_path):
+    torch.manual_seed(2)
+    batch = 4
+    policy_pred = torch.rand(batch, 4672) + 1e-3
+    value_pred = torch.softmax(torch.randn(batch, 3), dim=1)
+    target_value = torch.tensor([1.0, -1.0, 0.0, 1.0])
+    indices = torch.tensor([0, 1, 2, 3], dtype=torch.int64)
+    probs = torch.tensor([0.5, 0.5, 1.0, 1.0], dtype=torch.float32)
+    row_ptr = torch.tensor([0, 2, 3, 4, 4], dtype=torch.int64)
+    ml_pred = torch.tensor([1.0, 2.0, 3.0, 4.0])
+    ml_target = torch.tensor([1.0, 2.0, 3.0, 4.0])
+
+    loss, _p, _v, _ml, per = ChessLoss()(
+        target_value,
+        value_pred,
+        (indices, probs, row_ptr),
+        policy_pred,
+        None,
+        None,
+        target_moves_left=ml_target,
+        moves_left_pred=ml_pred,
+        return_parts=True,
+        return_per_example=True,
+    )
+    rec = contrib.ContributionRecorder(str(tmp_path / "iter260"), _meta("control", iteration=260), batch)
+    rec.init_loss_accumulators(torch.device("cpu"), 9, list(per.keys()))
+    src_t = torch.tensor([0, 0, 1, 1], dtype=torch.long)
+    ok_t = torch.tensor([origin.ORIGIN_SELFPLAY] * 4, dtype=torch.long)
+    oi_t = torch.tensor([259, 262, 261, 255], dtype=torch.long)
+    age_t = contrib.age_bucket_codes_tensor(ok_t, oi_t, 260)
+    gid = contrib.group_ids_tensor(src_t, age_t, len(origin.AGE_BUCKETS))
+    rec.accumulate_loss_device(gid, dict(per))
+    rec.finalize_loss_device()
+
+    for name in per:
+        total = sum(s[name] for s in rec._loss_sum.values())
+        assert abs(total - float(per[name].sum())) < 1e-3, name
+    assert len(rec._loss_sum) >= 3
+
+
+def test_source_generation_age_codebook_correctness():
+    rec = contrib.ContributionRecorder("unused", {"iteration": 1}, 1)
+    rec.init_loss_accumulators(torch.device("cpu"), 9, ["total"])
+    n_age = len(origin.AGE_BUCKETS)
+    assert rec._num_groups == 9 * n_age
+    for sid in (0, 1, 2, 7, 8):
+        for a in range(n_age):
+            assert rec._group_codebook[sid * n_age + a] == (sid, origin.AGE_BUCKETS[a])
+
+
+def test_external_book_solved_unknown_sentinels_never_aged():
+    ok = torch.tensor(
+        [origin.ORIGIN_SELFPLAY, origin.ORIGIN_EXTERNAL, origin.ORIGIN_BOOK,
+         origin.ORIGIN_SOLVED, origin.ORIGIN_UNKNOWN_LEGACY],
+        dtype=torch.long,
+    )
+    oi = torch.tensor(
+        [10, origin.EXTERNAL_SENTINEL, origin.UNKNOWN_SENTINEL,
+         origin.UNKNOWN_SENTINEL, origin.UNKNOWN_SENTINEL],
+        dtype=torch.long,
+    )
+    names = [origin.AGE_BUCKETS[c] for c in contrib.age_bucket_codes_tensor(ok, oi, 10).tolist()]
+    assert names == ["newest", "external", "unknown", "unknown", "unknown"]
+    # self-play with a sentinel iteration is unknown, not a fabricated age
+    names2 = [
+        origin.AGE_BUCKETS[c]
+        for c in contrib.age_bucket_codes_tensor(
+            torch.tensor([origin.ORIGIN_SELFPLAY, origin.ORIGIN_SELFPLAY], dtype=torch.long),
+            torch.tensor([origin.UNKNOWN_SENTINEL, 10], dtype=torch.long),
+            10,
+        ).tolist()
+    ]
+    assert names2 == ["unknown", "newest"]
+
+
+def test_diagnostics_disabled_does_no_hot_path_work(monkeypatch):
+    def _boom(*a, **k):
+        raise AssertionError("diagnostic work ran while disabled")
+
+    monkeypatch.setattr(contrib, "age_bucket_codes_tensor", _boom)
+    monkeypatch.setattr(contrib, "group_ids_tensor", _boom)
+    monkeypatch.setattr(contrib.ContributionRecorder, "accumulate_loss_device", _boom)
+    monkeypatch.setattr(contrib.ContributionRecorder, "init_loss_accumulators", _boom)
+
+    recorder = None
+    per_example = None
+    assert contrib.diagnostics_active(recorder, per_example) is False
+    if contrib.diagnostics_active(recorder, per_example):
+        contrib.age_bucket_codes_tensor(None, None, 0)
+    # active only when both are present
+    assert contrib.diagnostics_active(object(), {"total": torch.zeros(1)}) is True
+    assert contrib.diagnostics_active(object(), None) is False
+
+
+def test_optimizer_step_parity_with_per_example_diagnostics():
+    def run(with_diagnostics):
+        torch.manual_seed(7)
+        net = torch.nn.Linear(4, 3)
+        opt = torch.optim.SGD(net.parameters(), lr=0.1)
+        rec = None
+        if with_diagnostics:
+            rec = contrib.ContributionRecorder("unused", {"iteration": 5}, 4)
+            rec.init_loss_accumulators(torch.device("cpu"), 9, ["total"])
+        for _ in range(2):
+            opt.zero_grad()
+            x = torch.rand(4, 4)
+            target = torch.randn(4, 3)
+            pred = net(x)
+            loss = ((pred - target) ** 2).mean()
+            loss.backward()
+            if rec is not None:
+                # Fixed components: diagnostic must not consume RNG.
+                rec.accumulate_loss_device(
+                    torch.zeros(4, dtype=torch.long), {"total": torch.ones(4)}
+                )
+            opt.step()
+        return [p.detach().clone() for p in net.parameters()]
+
+    plain = run(False)
+    diag = run(True)
+    for a, b in zip(plain, diag, strict=True):
+        assert torch.equal(a, b)
+
+
+# ---------------------------------------------------------------------------
+# Post-pipeline final iteration manifest (output-checkpoint linkage)
+# ---------------------------------------------------------------------------
+
+
+def _final_fields(arm, out_root):
+    return {
+        "experiment_id": "exp",
+        "run_id": "run",
+        "arm_id": arm,
+        "arm_role": arm,
+        "arm_root": iso.resolve(out_root.rsplit(os.sep + iso.CONTRIBUTION_SUBDIR, 1)[0]),
+        "physical_output_root": iso.resolve(out_root),
+        "code_revision": "rev",
+        "resolved_settings_hash": "r" * 8,
+        "replay_overlay_hash": "o" * 8,
+        "source_input_manifest_hash": "s" * 8,
+        "checkpoint_input_hash": "i" * 8,
+        "checkpoint_output_hash": "u" * 8,
+        "checkpoint_write_status": "WRITTEN",
+        "diagnostics_schema_version": contrib.SCHEMA_VERSION,
+        "iteration_completion_status": "COMPLETED_VERIFIED",
+    }
+
+
+def test_final_iteration_manifest_checkpoint_linkage_completion(tmp_path):
+    out_root = iso.arm_output_root(str(tmp_path / "control"))
+    fields = _final_fields("control", out_root)
+    path = iso.write_final_iteration_manifest(out_root, 256, fields)
+    assert os.path.exists(path)
+    m = _read_json(path)
+    assert m["iteration"] == 256
+    assert m["checkpoint_output_hash"] == "u" * 8
+    assert m["checkpoint_input_hash"] == "i" * 8
+    assert m["checkpoint_write_status"] == "WRITTEN"
+    assert m["source_input_manifest_hash"] == "s" * 8
+    # identical re-write is a no-op; different content is refused
+    assert iso.write_final_iteration_manifest(out_root, 256, fields) == path
+    bad = dict(fields)
+    bad["checkpoint_output_hash"] = "DIFFERENT"
+    with pytest.raises(RuntimeError):
+        iso.write_final_iteration_manifest(out_root, 256, bad)
+    # missing required fields fail loudly
+    with pytest.raises(ValueError):
+        iso.write_final_iteration_manifest(out_root, 257, {"experiment_id": "exp"})
+
+
+def test_two_arm_final_manifests_distinct_roots_and_linkage(tmp_path):
+    idn = {"experiment_id": "exp", "run_id": "run", "code_revision": "rev",
+           "resolved_settings_hash": "r" * 8, "replay_overlay_hash": "o" * 8}
+    manifests = {}
+    for arm in ("control", "candidate"):
+        root = str(tmp_path / arm)
+        rec = iso.prepare_arm_output(arm, arm, root, idn)
+        path = iso.write_final_iteration_manifest(
+            rec["out_root"], 256, _final_fields(arm, rec["out_root"])
+        )
+        manifests[arm] = _read_json(path)
+        assert manifests[arm]["arm_id"] == arm
+        assert iso.resolve(manifests[arm]["physical_output_root"]).startswith(iso.resolve(root))
+    assert manifests["control"]["physical_output_root"] != manifests["candidate"]["physical_output_root"]
+    assert manifests["control"]["arm_root"] != manifests["candidate"]["arm_root"]
+    assert manifests["control"]["checkpoint_output_hash"] == manifests["candidate"]["checkpoint_output_hash"]
+
+
+def test_summary_write_refuses_to_overwrite(tmp_path):
+    rec = contrib.ContributionRecorder(str(tmp_path / "iter256"), _meta("control"), 2)
+    rec.record_batch(np.array([0, 1], dtype=np.int64), np.array([0, 0], dtype=np.int8), None, None)
+    rec.write()
+    with pytest.raises(FileExistsError):
+        rec.write()
+
+
+def test_written_summary_carries_diagnostic_perf_and_pending_output_hash(tmp_path):
+    rec = contrib.ContributionRecorder(str(tmp_path / "iter256"), _meta("control"), 2)
+    rec.init_loss_accumulators(torch.device("cpu"), 9, ["total"])
+    rec.accumulate_loss_device(torch.tensor([0, 1], dtype=torch.long), {"total": torch.rand(2)})
+    rec.finalize_loss_device()
+    snap = rec.write()
+    assert snap["diagnostic_perf"]["diagnostic_d2h_transfers"] == 1
+    assert snap["artifact_bytes_before_summary"] > 0
+

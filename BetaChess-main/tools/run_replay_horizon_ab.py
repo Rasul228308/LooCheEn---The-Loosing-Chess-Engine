@@ -72,6 +72,23 @@ def _now() -> str:
     return ab._now_utc()
 
 
+def _canonical_hash(obj) -> str:
+    import hashlib
+
+    payload = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _source_input_manifest_hash(manifest: dict) -> str:
+    return _canonical_hash(manifest.get("input_manifest") or {})
+
+
+def _replay_schema_version() -> str:
+    from beta_chess import replay_contribution as _rc
+
+    return _rc.SCHEMA_VERSION
+
+
 def _exp_dir(run_id: str) -> str:
     return os.path.join(ab.EXP_BASE, f"position_sampling_ab_{run_id}")
 
@@ -502,6 +519,46 @@ def _run(args) -> int:
             "depth_verified",
             {"arm": arm, "depth": depth, "sha": verified["output_checkpoint_sha256"][:12]},
         )
+        if contribution_on:
+            # Post-pipeline immutable manifest binding the OUTPUT checkpoint
+            # (the in-train telemetry only carries PENDING).
+            rec = (manifest.get("arms") or {}).get(arm) or {}
+            out_root = iso.arm_output_root(root)
+            try:
+                iso.write_final_iteration_manifest(
+                    out_root,
+                    global_iter,
+                    {
+                        "experiment_id": manifest.get("experiment_id"),
+                        "run_id": manifest.get("run_id"),
+                        "arm_id": arm,
+                        "arm_role": arm,
+                        "arm_root": iso.resolve(root),
+                        "physical_output_root": iso.resolve(out_root),
+                        "code_revision": manifest.get("git_sha"),
+                        "resolved_settings_hash": rec.get("resolved_settings_sha256"),
+                        "replay_overlay_hash": rec.get("overlay_sha256"),
+                        "source_input_manifest_hash": _source_input_manifest_hash(manifest),
+                        "checkpoint_input_hash": verified.get("input_checkpoint_sha256"),
+                        "checkpoint_output_hash": verified.get("output_checkpoint_sha256"),
+                        "checkpoint_write_status": "WRITTEN",
+                        "diagnostics_schema_version": _replay_schema_version(),
+                        "iteration_completion_status": "COMPLETED_VERIFIED",
+                    },
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                ab._append_history(
+                    exp,
+                    "final_manifest_failed",
+                    {"arm": arm, "depth": depth, "error": str(exc)},
+                )
+                ab._write_state_cache(exp, "FAILED_PRECONDITION", {"arm": arm, "depth": depth})
+                return 1
+            ab._append_history(
+                exp,
+                "final_iteration_manifest_written",
+                {"arm": arm, "depth": depth},
+            )
         if all(ab._max_verified_depth(exp, a) >= depth for a in ARMS):
             gate = ab._paired_depth_audit_gate(exp, depth, global_iter, prefix, audit_mode, arms=ARMS)
             if gate:
