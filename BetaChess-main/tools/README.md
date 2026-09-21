@@ -53,6 +53,7 @@ generated outputs never live in `tools/` — they go to `diagnostics/` or `logs/
 | Analysis/eval | `p4_c20_causal_diagnosis.py` | read-only causal diagnosis of the audited c20 matched experiment (coverage/value/replay/gradient/activation/performance) |
 | Analysis/eval | `replay_capacity_preflight.py` | read-only replay capacity/generation preflight (memory/loader/dedup cost; recommended generations) |
 | Analysis/eval | `replay_horizon_report.py` | consolidated read-only tables/plots/report for a replay-horizon AB run |
+| Analysis/eval | `replay_exposure_report.py` | real training/replay exposure + normalized gradient/non-finite rates (flags un-instrumented metrics) |
 | Play/vis shims | `play.py` | play against / self-play a model |
 | Play/vis shims | `activation_analysis.py` | activation statistics figures |
 | Superseded (archive candidates) | `bench_data.py` | legacy loader micro-bench (superseded by columnar path) |
