@@ -87,6 +87,7 @@ class ChessLoss(nn.Module):
         moves_left_pred=None,
         moves_left_weight=None,
         return_parts=False,
+        return_per_example=False,
     ):
         POLICY_LOSS_WEIGHT, VALUE_LOSS_WEIGHT, _, MOVES_LEFT_LOSS_WEIGHT = _get_loss_defaults()
 
@@ -124,10 +125,22 @@ class ChessLoss(nn.Module):
 
         total_error = (policy_component + value_component + moves_left_component).mean()
         if return_parts:
-            return (
+            parts = (
                 total_error,
                 policy_component.mean(),
                 value_component.mean(),
                 moves_left_component.mean(),
             )
+            if return_per_example:
+                # Detached per-example components for diagnostics only. The
+                # returned scalar parts (and total_error, hence backprop) are
+                # unchanged; these tensors never carry grad.
+                per_example = {
+                    "total": (policy_component + value_component + moves_left_component).detach(),
+                    "policy": policy_component.detach(),
+                    "value": value_component.detach(),
+                    "moves_left": moves_left_component.detach(),
+                }
+                return (*parts, per_example)
+            return parts
         return total_error

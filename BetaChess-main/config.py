@@ -263,6 +263,13 @@ class LegacyGenerationSettings:
 @dataclass
 class DiagnosticsSettings:
     log_activations: bool = False
+    # Behavior-neutral realized-minibatch provenance + loss attribution
+    # (default off; see beta_chess/replay_contribution.py). When enabled, no
+    # replay/loss/optimizer semantics change; only diagnostics are emitted.
+    replay_contribution_enabled: bool = False
+    # Dedup survivor rule: "legacy_first" (default, unchanged behavior) or
+    # "freshest_selfplay" (an explicit, separately-approved data change).
+    replay_dedup_survivor_rule: str = "legacy_first"
 
 
 @dataclass
@@ -504,6 +511,12 @@ def load_config(path: Path = SETTINGS_PATH) -> Config:
                 "settings.json training.max_replay_positions must be > 0 "
                 "when training.replay_generation_aware is enabled"
             )
+    _rule = str(_config.diagnostics.replay_dedup_survivor_rule)
+    if _rule not in ("legacy_first", "freshest_selfplay"):
+        raise ValueError(
+            f"settings.json diagnostics.replay_dedup_survivor_rule={_rule!r} is not supported; "
+            "use 'legacy_first' (default) or 'freshest_selfplay'"
+        )
     return _config
 
 

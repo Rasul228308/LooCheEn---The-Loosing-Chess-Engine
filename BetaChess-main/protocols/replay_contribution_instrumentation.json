@@ -1,0 +1,72 @@
+{
+  "schema": "replay_contribution_instrumentation_v1",
+  "status": "IMPLEMENTED_NOT_TRAINING_VALIDATED",
+  "training_launched": false,
+  "modules": {
+    "origin_provenance": "beta_chess/origin_provenance.py",
+    "recorder": "beta_chess/replay_contribution.py",
+    "loader_integration": "beta_chess/data_loader.py",
+    "loss_integration": "beta_chess/loss.py::ChessLoss.forward(return_per_example=...)",
+    "trainer_integration": "beta_chess/trainer.py",
+    "config": "config.DiagnosticsSettings.replay_contribution_enabled / replay_dedup_survivor_rule"
+  },
+  "origin_fields": {
+    "origin_kind": "int8 SELFPLAY=0 EXTERNAL=1 BOOK=2 SOLVED=3 UNKNOWN_LEGACY=4",
+    "origin_iteration": "int32 self-play generation iteration or sentinel (-1 external, -2 unknown)",
+    "replay_age": "derived only: current_training_iteration - origin_iteration (self-play only)",
+    "provenance_resolution": "int8 dedup survivor-rule outcome",
+    "external_never_aged": true,
+    "fixed_age_field_persisted": false
+  },
+  "dedup_rule": {
+    "default": "legacy_first (behavior unchanged)",
+    "optional": "freshest_selfplay (freshest self-play iteration, then source priority, then stable order)",
+    "counters": ["duplicate_rows_removed", "collisions_multi_origin_iteration", "legacy_survivor_not_freshest"],
+    "optional_rule_is_explicit_data_change": true
+  },
+  "batch_carry_through": {
+    "fields_added": ["origin_kind", "origin_iteration"],
+    "aligned_in_same_batch": true,
+    "num_workers_does_not_downgrade_loss_by_age": true
+  },
+  "artifacts": [
+    "draw_contribution_by_source.jsonl",
+    "draw_contribution_by_generation.jsonl",
+    "draw_contribution_by_age_bucket.jsonl",
+    "row_reuse_summary.jsonl",
+    "loss_attribution_by_source.jsonl",
+    "loss_attribution_by_replay_age.jsonl",
+    "provenance_collision_summary.json",
+    "replay_contribution_availability.json",
+    "replay_contribution_schema.json"
+  ],
+  "distributions_distinguished": [
+    "eligible_pool_distribution",
+    "intended_sampler_distribution",
+    "realized_minibatch_distribution",
+    "loss_weighted_contribution_distribution"
+  ],
+  "unavailable": {
+    "historical_realized_composition_for_c20_ab": "NOT_RECORDED",
+    "historical_per_row_draws_for_c20_ab": "NOT_RECORDED",
+    "historical_source_age_losses_for_c20_ab": "NOT_RECORDED",
+    "validation_loss_by_source_age": "PARTIAL",
+    "cross_iteration_row_identity": "OUT_OF_SCOPE (dataset index is iteration-local)"
+  },
+  "behavior_neutrality_evidence": {
+    "sampler_sequence_identical": true,
+    "zero_extra_rng": true,
+    "loss_and_gradients_unchanged_by_per_example": true,
+    "disabled_no_origin_arrays": true
+  },
+  "overhead": "target <1%, to be measured on an approved validation run; not claimed",
+  "validation_run": {
+    "launched": false,
+    "requires": "scratch settings snapshot with diagnostics.replay_contribution_enabled=true (production untouched)",
+    "budget": "1-2 iterations, ~10-20 min",
+    "note": "replay-arm overlay validator permits only replay keys; enabling diagnostics needs a small separately-approved config-surface decision"
+  },
+  "c20_caveat": "c20 solved_val metadata/content-identity caveat preserved; not modified",
+  "production_unchanged": true,
+  "decision": "DECISION_REVIEW_REQUIRED"
+}

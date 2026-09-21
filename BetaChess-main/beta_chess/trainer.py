@@ -20,6 +20,8 @@ try:
 except ImportError:
     SummaryWriter = None  # type: ignore[assignment]
 
+import beta_chess.origin_provenance as _origin
+import beta_chess.replay_contribution as _contrib
 import encoding
 from beta_chess.checkpoint import (
     _delete_crash_checkpoint,
@@ -38,6 +40,7 @@ from beta_chess.data_loader import (
     _coerce_dataset_rows,
     _concat_columnar,
     _estimate_columnar_memory,
+    _normalize_source,
     _slice_columnar,
     apply_source_fraction_limits_columnar,
     collate_sparse_batch,
@@ -47,6 +50,7 @@ from beta_chess.data_loader import (
     load_some_previous_games,
     policy_target_stats,
     rows_to_columnar,
+    tag_selfplay,
 )
 from beta_chess.loss import ChessLoss, get_q_loss_weight, wdl_to_q
 from beta_chess.model import ChessNet
@@ -124,6 +128,15 @@ def train(net, dataset, iteration=0, cfg=None):
     batch_quotas = d._phase_batch_quotas if d._phase_batch_quotas else d.source_batch_quotas
     ckpt_prefix = f"current_net_b{t.num_residual_blocks}c{t.conv_channels}"
 
+    # Behavior-neutral realized-minibatch provenance (default off). When on it
+    # tags origins, records draw/reuse/loss attribution, and changes NO sampling,
+    # loss, optimizer, or replay semantics.
+    _contrib_on = bool(getattr(dg, "replay_contribution_enabled", False))
+    _origin.set_enabled(_contrib_on)
+    if _contrib_on:
+        _origin.reset_dedup_stats()
+        print("[REPLAY-CONTRIB] realized-minibatch provenance enabled (behavior-neutral)")
+
     max_train_auto = (
         rt.max_train_positions_auto if rt.max_train_positions_auto is not None else t.max_train_positions_auto
     )
@@ -153,6 +166,9 @@ def train(net, dataset, iteration=0, cfg=None):
     # per-row Python object is ever materialized on the columnar path —
     # this is the fix for the ~1100 s/iter object tax measured in the perf
     # pass (per-row arrays were built at load, then torn down at return).
+    # Fresh self-play slice carries its origin generation (no-op when disabled).
+    if _contrib_on and isinstance(dataset, ColumnarData):
+        dataset = tag_selfplay(dataset, iteration)
     if isinstance(dataset, ColumnarData):
         cd = _cap_columnar(dataset, max_train)
     else:
@@ -395,6 +411,24 @@ def train(net, dataset, iteration=0, cfg=None):
                 0,
             )
 
+    recorder = None
+    if _contrib_on:
+        out_dir = os.path.join("diagnostics", "replay_contribution", f"iter{iteration}")
+        metadata = {
+            "schema_version": _contrib.SCHEMA_VERSION,
+            "iteration": int(iteration),
+            "code_revision": os.environ.get("BETACHESS_CODE_REV"),
+            "run_id": os.environ.get("BETACHESS_RUN_ID"),
+            "replay_generation_aware": bool(getattr(t, "replay_generation_aware", False)),
+            "max_replay_positions": int(getattr(t, "max_replay_positions", 0) or 0),
+            "replay_recent_generation_count": int(getattr(t, "replay_recent_generation_count", 0) or 0),
+            "sampler_id": "source_quota_batch_sampler",
+            "batch_size": int(batch_size),
+            "grad_accum": int(accum_steps),
+            "origin_iteration_semantics": "self-play generation iteration; sentinel otherwise",
+        }
+        recorder = _contrib.ContributionRecorder(out_dir, metadata, len(train_set))
+
     if d.per_batch_source_quotas and batch_quotas:
         train_sources = set(train_set.sources)
         quota_sources_available = train_sources & set(batch_quotas.keys())
@@ -402,6 +436,8 @@ def train(net, dataset, iteration=0, cfg=None):
             train_loader, _ = _safe_create_loader(train_set, True, batch_size, nw, pin_memory)
         else:
             batch_sampler = SourceQuotaBatchSampler(train_set, batch_size, batch_quotas)
+            if recorder is not None:
+                batch_sampler = _contrib.RecordingBatchSampler(batch_sampler, recorder, train_set)
             try:
                 train_loader = DataLoader(
                     train_set,
@@ -513,8 +549,10 @@ def train(net, dataset, iteration=0, cfg=None):
                     q_value,
                     policy_weight,
                     value_weight,
-                    _,
+                    sources_batch,
                     moves_left,
+                    origin_kind_batch,
+                    origin_iteration_batch,
                 ) = data
                 state = state.to(DEVICE, non_blocking=True).float()
                 policy_indices = policy_indices.to(DEVICE, non_blocking=True)
@@ -530,18 +568,45 @@ def train(net, dataset, iteration=0, cfg=None):
 
                 with torch.amp.autocast("cuda", enabled=torch.cuda.is_available()):
                     policy_pred, value_pred, moves_left_pred = net(state)
-                    loss, policy_loss, value_loss, moves_left_loss = criterion(
-                        value,
-                        value_pred,
-                        (policy_indices, policy_probs, policy_row_ptr),
-                        policy_pred,
-                        policy_weight,
-                        value_weight,
-                        target_moves_left=moves_left,
-                        moves_left_pred=moves_left_pred,
-                        return_parts=True,
-                    )
+                    if recorder is not None:
+                        loss, policy_loss, value_loss, moves_left_loss, _per_example = criterion(
+                            value,
+                            value_pred,
+                            (policy_indices, policy_probs, policy_row_ptr),
+                            policy_pred,
+                            policy_weight,
+                            value_weight,
+                            target_moves_left=moves_left,
+                            moves_left_pred=moves_left_pred,
+                            return_parts=True,
+                            return_per_example=True,
+                        )
+                    else:
+                        loss, policy_loss, value_loss, moves_left_loss = criterion(
+                            value,
+                            value_pred,
+                            (policy_indices, policy_probs, policy_row_ptr),
+                            policy_pred,
+                            policy_weight,
+                            value_weight,
+                            target_moves_left=moves_left,
+                            moves_left_pred=moves_left_pred,
+                            return_parts=True,
+                        )
+                        _per_example = None
                 t2 = time.perf_counter()
+
+                if recorder is not None and _per_example is not None:
+                    _components = {
+                        name: vec.float().detach().cpu().numpy().reshape(-1)
+                        for name, vec in _per_example.items()
+                    }
+                    _src_codes = np.array(
+                        [_normalize_source(s) for s in sources_batch], dtype=np.int64
+                    )
+                    recorder.record_loss(
+                        _src_codes, origin_kind_batch, origin_iteration_batch, _components
+                    )
 
                 scaler.scale(loss).backward()
                 if (i + 1) % accum_steps == 0:
@@ -655,6 +720,8 @@ def train(net, dataset, iteration=0, cfg=None):
                             value_weight,
                             _,
                             moves_left,
+                            _,
+                            _,
                         ) = data
                         state = state.to(DEVICE, non_blocking=True).float()
                         policy_indices = policy_indices.to(DEVICE, non_blocking=True)
@@ -1071,6 +1138,21 @@ def train(net, dataset, iteration=0, cfg=None):
             "peak_vram_mb": round(torch.cuda.max_memory_allocated() / 1024**2, 1) if torch.cuda.is_available() else None,
             "train_timing_note": "host-side approximate (async kernels); synchronized/precise mode via profile_resources",
         }
+        if recorder is not None:
+            recorder.metadata.update({
+                "optimizer_steps": int(_optimizer_steps),
+                "batches_consumed": int(_batches_consumed),
+                "unique_rows_after_dedup": int(_unique_rows_after_dedup),
+                "effective_total_batch": int(batch_size * accum_steps),
+            })
+            _snap = recorder.write()
+            train_metrics["replay_contribution"] = {
+                "output_dir": recorder.output_dir.replace("\\", "/"),
+                "total_draws": _snap["total_draws"],
+                "draw_by_age_bucket": _snap["draw_by_age_bucket"],
+                "dedup": _snap["dedup"],
+            }
+            _origin.set_enabled(False)
         print(
             f"[TRAIN-PROGRESS] epochs={len(train_losses)} optimizer_steps={_optimizer_steps} "
             f"batches={_batches_consumed} param_delta_norm={_param_delta_norm:.6g}"

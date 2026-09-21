@@ -371,8 +371,9 @@ class FromColumnsTests(unittest.TestCase):
         cd = rows_to_columnar(rows)
         ds = BoardData.from_columns(cd)
         sample = ds[0]
-        # 10-tuple: X, indices, probs, local ptr, value, q, pw, vw, src, ml.
-        self.assertEqual(len(sample), 10)
+        # 12-tuple: X, indices, probs, local ptr, value, q, pw, vw, src, ml,
+        # origin_kind, origin_iteration.
+        self.assertEqual(len(sample), 12)
         self.assertEqual(sample[0].shape, (encoding.INPUT_CHANNELS, 8, 8))
         self.assertEqual(len(sample[1]), 1)  # one-hot rows -> k=1
         np.testing.assert_array_equal(sample[3], np.array([0, 1], dtype=np.int64))
@@ -398,7 +399,7 @@ class FromColumnsTests(unittest.TestCase):
         ds = BoardData.from_columns(cd)
         batch = [ds[i] for i in range(10)]
         out = collate_sparse_batch(batch)
-        xs, indices, probs, row_ptr, y_v, y_q, pws, vws, sources, ml = out
+        xs, indices, probs, row_ptr, y_v, y_q, pws, vws, sources, ml, origin_kind, origin_iteration = out
         self.assertEqual(xs.shape, (10, encoding.INPUT_CHANNELS, 8, 8))
         # row_ptr invariant: [0, k1, k1+k2, ...] ending at len(indices).
         self.assertEqual(row_ptr[-1], len(indices))
@@ -406,6 +407,8 @@ class FromColumnsTests(unittest.TestCase):
         np.testing.assert_array_equal(row_ptr, ds.policy_row_ptr)
         np.testing.assert_array_equal(indices, ds.policy_indices)
         self.assertEqual(len(sources), 10)
+        self.assertEqual(len(origin_kind), 10)
+        self.assertEqual(len(origin_iteration), 10)
 
 
 class SourceCodeTests(unittest.TestCase):

@@ -276,9 +276,9 @@ class TrainingDataTests(unittest.TestCase):
         dataset = beta_chess.BoardData(np.array(rows, dtype=object))
         sample = dataset[0]
 
-        # Sparse-policy 10-tuple: X, indices, probs, local ptr, value, q,
-        # pw, vw, source, moves_left.
-        self.assertEqual(len(sample), 10)
+        # Sparse-policy 12-tuple: X, indices, probs, local ptr, value, q,
+        # pw, vw, source, moves_left, origin_kind, origin_iteration.
+        self.assertEqual(len(sample), 12)
         self.assertEqual(sample[0].shape, (encoding.INPUT_CHANNELS, 8, 8))
         self.assertEqual(len(sample[1]), 1)  # one-hot row -> k=1 target
         np.testing.assert_array_equal(sample[3], np.array([0, 1], dtype=np.int64))

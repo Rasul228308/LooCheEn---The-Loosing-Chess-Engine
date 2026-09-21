@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+import beta_chess.origin_provenance as _origin
 from encoding import INPUT_CHANNELS, MOVE_REPRESENTATION_SIZE
 
 
@@ -123,6 +124,13 @@ class ColumnarData:
     value_weights: np.ndarray  # (N,) float32
     sources: np.ndarray  # (N,) int8 codes (see SOURCE_CODES)
     moves_left: np.ndarray  # (N,) float32 (NaN where unknown)
+    # Origin provenance (optional; only populated when origin tracking is enabled).
+    # origin_kind: int8 (see beta_chess.origin_provenance). origin_iteration:
+    # int32 self-play generation iteration, or a sentinel for non-self-play.
+    # provenance_resolution: int8 dedup survivor-rule outcome code.
+    origin_kind: np.ndarray | None = None
+    origin_iteration: np.ndarray | None = None
+    provenance_resolution: np.ndarray | None = None
 
     def __len__(self):
         return len(self.states)
@@ -811,6 +819,7 @@ def load_external_training_rows(cfg=None):
         _absorb(pending)
 
     print(f"loaded {loaded_files} external shard files")
+    loaded_cd = tag_external(loaded_cd)
     loaded_cd = _cap_columnar(loaded_cd, _max_ext)
     describe_columnar(loaded_cd, "external training data")
     return loaded_cd, lichess_exhausted
@@ -901,6 +910,85 @@ def _cap_rows(rows, limit):
     return random.sample(rows, limit)
 
 
+def _origin_arrays(cd):
+    """Return (kind, iteration, resolution) arrays or (None, None, None).
+
+    Only materializes arrays when origin tracking is enabled; when disabled the
+    caller sees None and the existing data path is unchanged.
+    """
+    if cd is None:
+        return None, None, None
+    if cd.origin_kind is not None:
+        return cd.origin_kind, cd.origin_iteration, cd.provenance_resolution
+    if not _origin.enabled():
+        return None, None, None
+    n = len(cd)
+    kind = np.empty(n, dtype=np.int8)
+    for i, c in enumerate(cd.sources.tolist()):
+        kind[i] = _origin.kind_from_source_code(c)
+    it = np.empty(n, dtype=np.int32)
+    for i, k in enumerate(kind.tolist()):
+        it[i] = _origin.default_iteration_for_kind(k)
+    res = np.full(n, _origin.RESOLUTION_SINGLETON, dtype=np.int8)
+    return kind, it, res
+
+
+def _attach_origin(res, kind, iteration, resolution=None):
+    """Assign origin arrays onto a freshly built ColumnarData (no data copy)."""
+    if kind is None:
+        return res
+    res.origin_kind = kind
+    res.origin_iteration = iteration
+    res.provenance_resolution = (
+        resolution if resolution is not None else np.full(len(res), _origin.RESOLUTION_SINGLETON, dtype=np.int8)
+    )
+    return res
+
+
+def tag_selfplay(cd, iteration):
+    """Tag a self-play slice (fresh or replay) with its origin generation."""
+    if cd is None or len(cd) == 0 or not _origin.enabled():
+        return cd
+    n = len(cd)
+    res = _copy_shell(cd)
+    res.origin_kind = np.full(n, _origin.ORIGIN_SELFPLAY, dtype=np.int8)
+    res.origin_iteration = np.full(n, int(iteration), dtype=np.int32)
+    res.provenance_resolution = np.full(n, _origin.RESOLUTION_SINGLETON, dtype=np.int8)
+    return res
+
+
+def tag_external(cd):
+    """Tag non-self-play rows with source-derived kinds and sentinel iterations."""
+    if cd is None or len(cd) == 0 or not _origin.enabled():
+        return cd
+    n = len(cd)
+    kind = np.empty(n, dtype=np.int8)
+    for i, c in enumerate(cd.sources.tolist()):
+        kind[i] = _origin.kind_from_source_code(c)
+    it = np.empty(n, dtype=np.int32)
+    for i, k in enumerate(kind.tolist()):
+        it[i] = _origin.default_iteration_for_kind(k)
+    return _attach_origin(
+        _copy_shell(cd), kind, it, np.full(n, _origin.RESOLUTION_SINGLETON, dtype=np.int8)
+    )
+
+
+def _copy_shell(cd):
+    res = ColumnarData(
+        states=cd.states,
+        policy_indices=cd.policy_indices,
+        policy_probs=cd.policy_probs,
+        policy_row_ptr=cd.policy_row_ptr,
+        values=cd.values,
+        q_values=cd.q_values,
+        policy_weights=cd.policy_weights,
+        value_weights=cd.value_weights,
+        sources=cd.sources,
+        moves_left=cd.moves_left,
+    )
+    return res
+
+
 def _slice_columnar(cd, idx):
     """Index a ColumnarData by a slice or an integer array.
 
@@ -921,7 +1009,7 @@ def _slice_columnar(cd, idx):
             return _slice_columnar(cd, np.arange(len(cd))[idx])
         sel = slice(start, stop)
         ptr = cd.policy_row_ptr
-        return ColumnarData(
+        res = ColumnarData(
             states=cd.states[sel],
             policy_indices=cd.policy_indices[ptr[start] : ptr[stop]],
             policy_probs=cd.policy_probs[ptr[start] : ptr[stop]],
@@ -933,6 +1021,10 @@ def _slice_columnar(cd, idx):
             sources=cd.sources[sel],
             moves_left=cd.moves_left[sel],
         )
+        ok, oi, orr = _origin_arrays(cd)
+        if ok is not None:
+            _attach_origin(res, ok[sel], oi[sel], orr[sel])
+        return res
 
     idx = np.asarray(idx, dtype=np.int64)
     # CSR reordering: each flat element belongs to a source row; map every
@@ -948,7 +1040,7 @@ def _slice_columnar(cd, idx):
     keep_elems = element_pos >= 0
     order = np.argsort(element_pos[keep_elems], kind="stable")
     new_ptr = np.concatenate([[0], np.cumsum(np.diff(cd.policy_row_ptr)[idx])]).astype(np.int64)
-    return ColumnarData(
+    res = ColumnarData(
         states=cd.states[idx],
         policy_indices=cd.policy_indices[keep_elems][order],
         policy_probs=cd.policy_probs[keep_elems][order],
@@ -960,6 +1052,10 @@ def _slice_columnar(cd, idx):
         sources=cd.sources[idx],
         moves_left=cd.moves_left[idx],
     )
+    ok, oi, orr = _origin_arrays(cd)
+    if ok is not None:
+        _attach_origin(res, ok[idx], oi[idx], orr[idx])
+    return res
 
 
 def _concat_columnar(shards):
@@ -983,7 +1079,7 @@ def _concat_columnar(shards):
     ptr_parts = [shards[0].policy_row_ptr]
     for s, off in zip(shards[1:], offsets[1:], strict=True):
         ptr_parts.append(s.policy_row_ptr[1:] + off)
-    return ColumnarData(
+    res = ColumnarData(
         states=np.concatenate([s.states for s in shards]),
         policy_indices=np.concatenate([s.policy_indices for s in shards]),
         policy_probs=np.concatenate([s.policy_probs for s in shards]),
@@ -995,6 +1091,15 @@ def _concat_columnar(shards):
         sources=np.concatenate([s.sources for s in shards]),
         moves_left=np.concatenate([s.moves_left for s in shards]),
     )
+    kinds = [_origin_arrays(s) for s in shards]
+    if kinds and kinds[0][0] is not None:
+        _attach_origin(
+            res,
+            np.concatenate([k for k, _i, _r in kinds]),
+            np.concatenate([i for _k, i, _r in kinds]),
+            np.concatenate([r for _k, _i, r in kinds]),
+        )
+    return res
 
 
 def _estimate_columnar_memory(cd):
@@ -1005,7 +1110,7 @@ def _estimate_columnar_memory(cd):
     """
     if cd is None:
         return 0
-    return int(
+    total = (
         cd.states.nbytes
         + cd.policy_indices.nbytes
         + cd.policy_probs.nbytes
@@ -1017,6 +1122,11 @@ def _estimate_columnar_memory(cd):
         + cd.sources.nbytes
         + cd.moves_left.nbytes
     )
+    if cd.origin_kind is not None:
+        total += cd.origin_kind.nbytes + cd.origin_iteration.nbytes
+        if cd.provenance_resolution is not None:
+            total += cd.provenance_resolution.nbytes
+    return int(total)
 
 
 def _cap_columnar(cd, limit, rng=None):
@@ -1034,37 +1144,101 @@ def _cap_columnar(cd, limit, rng=None):
     return _slice_columnar(cd, idx)
 
 
-def dedup_columnar(cd):
+def dedup_columnar(cd, survivor_rule=None):
     """Deduplicate by exact state bytes, order-preserving, vectorized.
 
-    Legacy dedup hashed np.asarray(row[0]).tobytes() per row (~26 s at 165k
-    rows). Here rows are sorted by a cheap (byte-sum, byte-xor) hash key —
-    equal rows always share the key, so they become adjacent, and full 4KB
-    equality is then only compared between same-key neighbors (a handful of
-    memcmp calls on real data instead of a full np.unique sort of 4096-wide
-    rows, measured 67 s). Equal keys with unequal rows are compared and
-    correctly kept. Sorting the kept first-occurrence indices restores the
-    legacy set()-like order.
+    When origin tracking is enabled the survivor of each true-duplicate group
+    records a deterministic provenance resolution. The default survivor rule is
+    the historical one (first occurrence in key-sorted order) so behavior is
+    unchanged; ``DEDUP_RULE_FRESHEST_SELFPLAY`` selects the freshest self-play
+    origin (then source priority, then stable input order) and is an explicit,
+    separately-approved data change.
     """
     if cd is None or len(cd) < 2:
         return cd
+    rule = survivor_rule or _origin.DEDUP_RULE_LEGACY_FIRST
+    ok, oi, _orr = _origin_arrays(cd)
+    tracking = ok is not None
     view = np.ascontiguousarray(cd.states).view(np.uint8).reshape(len(cd), -1)
     key_sum = view.sum(axis=1, dtype=np.uint64)
     key_xor = np.bitwise_xor.reduce(view, axis=1)
     order = np.lexsort((key_xor, key_sum))
     rows = view[order]
     keep = np.ones(len(rows), dtype=bool)
+    res_sorted = np.full(len(rows), _origin.RESOLUTION_SINGLETON, dtype=np.int8)
     if len(rows) > 1:
         s = key_sum[order]
         x = key_xor[order]
         same_key = (s[:-1] == s[1:]) & (x[:-1] == x[1:])
-        for i in np.flatnonzero(same_key):
-            if np.array_equal(rows[i], rows[i + 1]):
-                keep[i + 1] = False
-    first_idx = np.sort(order[keep])
+        oi_s = oi[order] if tracking else None
+        ok_s = ok[order] if tracking else None
+        src_s = cd.sources[order] if tracking else None
+        p = 0
+        while p < len(rows):
+            q = p + 1
+            while q < len(rows) and same_key[q - 1]:
+                q += 1
+            if q - p > 1:
+                reps = []
+                classes = []
+                for r in range(p, q):
+                    cid = None
+                    for c, rep in enumerate(reps):
+                        if np.array_equal(rows[r], rows[rep]):
+                            cid = c
+                            break
+                    if cid is None:
+                        reps.append(r)
+                        classes.append([r])
+                    else:
+                        classes[cid].append(r)
+                removed = multi_origin = legacy_not_fresh = 0
+                for cls in classes:
+                    if len(cls) < 2:
+                        continue
+                    legacy_surv = cls[0]
+                    survivor = legacy_surv
+                    if tracking:
+                        fresh_surv = legacy_surv
+                        best_key = None
+                        origins = set()
+                        for m in cls:
+                            is_sp = int(ok_s[m]) == _origin.ORIGIN_SELFPLAY and int(oi_s[m]) >= 0
+                            if is_sp:
+                                origins.add(int(oi_s[m]))
+                            key = (
+                                1 if is_sp else 0,
+                                int(oi_s[m]) if is_sp else -(10**9),
+                                -int(src_s[m]),
+                                -m,
+                            )
+                            if best_key is None or key > best_key:
+                                best_key = key
+                                fresh_surv = m
+                        if len(origins) > 1:
+                            multi_origin += 1
+                        if fresh_surv != legacy_surv:
+                            legacy_not_fresh += 1
+                        if rule == _origin.DEDUP_RULE_FRESHEST_SELFPLAY and fresh_surv != legacy_surv:
+                            survivor = fresh_surv
+                            res_sorted[survivor] = _origin.RESOLUTION_FRESHEST_SELFPLAY
+                        elif fresh_surv != legacy_surv:
+                            res_sorted[legacy_surv] = _origin.RESOLUTION_STABLE_TIEBREAK
+                    for m in cls:
+                        if m != survivor:
+                            keep[m] = False
+                    removed += len(cls) - 1
+                if tracking:
+                    _origin.note_dedup(removed, multi_origin, legacy_not_fresh)
+            p = q
+    first_sorted = np.flatnonzero(keep)
+    first_idx = np.sort(order[first_sorted])
     if len(first_idx) == len(cd):
         return cd
-    return _slice_columnar(cd, first_idx)
+    res = _slice_columnar(cd, first_idx)
+    if tracking:
+        _attach_origin(res, res.origin_kind, res.origin_iteration, res_sorted[first_sorted])
+    return res
 
 
 def policy_target_stats(cd):
@@ -1159,6 +1333,7 @@ def _load_replay_generation_aware(iteration, cfg, _max_replay, _prov):
                 print(f"Error loading {file}: {e}")
                 continue
             if cd is not None and len(cd) > 0:
+                cd = tag_selfplay(cd, prev_iter)
                 rows_available += len(cd)
                 gen_cd = cd if gen_cd is None else _concat_columnar([gen_cd, cd])
                 files_loaded += 1
@@ -1274,6 +1449,7 @@ def load_some_previous_games(iteration):
             try:
                 cd = _load_training_shard(file, "self_play")
                 if cd is not None and len(cd) > 0:
+                    cd = tag_selfplay(cd, prev_iter)
                     loaded_cd = cd if loaded_cd is None else _concat_columnar([loaded_cd, cd])
                     rows_loaded += len(cd)
             except Exception as e:
@@ -1334,7 +1510,10 @@ class BoardData:
         self.policy_weights = torch.from_numpy(np.asarray(dataset[:, 4], dtype=np.float32))
         self.value_weights = torch.from_numpy(np.asarray(dataset[:, 5], dtype=np.float32))
         self.sources = [str(source) for source in dataset[:, 6]]
+        self.source_codes = np.array([_normalize_source(s) for s in self.sources], dtype=np.int8)
         self.moves_left = torch.from_numpy(np.asarray(dataset[:, 7], dtype=np.float32))
+        self.origin_kind = None
+        self.origin_iteration = None
         self.augment_symmetry = augment_symmetry
         # Free the object-array wrappers (raw numpy arrays are kept alive by
         # the tensors above, so this releases only row objects).
@@ -1365,7 +1544,12 @@ class BoardData:
         # sampler and tests key off strings; codes stay the canonical int8
         # form on the data path.
         self.sources = [SOURCE_CODE_TO_LABEL.get(int(c), "unknown") for c in cd.sources.tolist()]
+        self.source_codes = np.ascontiguousarray(cd.sources).astype(np.int8)
         self.moves_left = torch.from_numpy(np.ascontiguousarray(cd.moves_left)).float()
+        # Origin provenance (numpy arrays) only when tracking is enabled and the
+        # columnar data carries it; otherwise None (batch tuple gets sentinels).
+        self.origin_kind = cd.origin_kind if (_origin.enabled() and cd.origin_kind is not None) else None
+        self.origin_iteration = cd.origin_iteration if self.origin_kind is not None else None
         self.augment_symmetry = augment_symmetry
         return self
 
@@ -1396,6 +1580,8 @@ class BoardData:
             self.value_weights[idx],
             self.sources[idx],
             self.moves_left[idx],
+            int(self.origin_kind[idx]) if self.origin_kind is not None else _origin.ORIGIN_UNKNOWN_LEGACY,
+            int(self.origin_iteration[idx]) if self.origin_iteration is not None else _origin.UNKNOWN_SENTINEL,
         )
 
     def source_counts(self):
@@ -1421,7 +1607,25 @@ def collate_sparse_batch(batch):
     value_weights = torch.stack([b[7] for b in batch])
     sources = [b[8] for b in batch]
     moves_left = torch.stack([b[9] for b in batch])
-    return xs, indices, probs, row_ptr, y_v, y_q, policy_weights, value_weights, sources, moves_left
+    # Origin provenance carried in the SAME batch as tensors/targets/sources so
+    # per-example loss attribution stays aligned regardless of DataLoader
+    # prefetch order (num_workers does not break within-batch correspondence).
+    origin_kind = [b[10] for b in batch]
+    origin_iteration = [b[11] for b in batch]
+    return (
+        xs,
+        indices,
+        probs,
+        row_ptr,
+        y_v,
+        y_q,
+        policy_weights,
+        value_weights,
+        sources,
+        moves_left,
+        origin_kind,
+        origin_iteration,
+    )
 
 
 class SourceQuotaBatchSampler:
