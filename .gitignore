@@ -33,3 +33,7 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
+
+# Agent runtime state (compact handoff written at runtime, not versioned)
+.agent/state/
+.agent/logs/

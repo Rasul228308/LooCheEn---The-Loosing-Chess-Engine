@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": ["AGENTS.md", "BetaChess-main/docs/agent/low_token_protocol.md"],
+  "tool_output": { "max_lines": 200, "max_bytes": 16384 },
+  "compaction": { "auto": true, "tail_turns": 15 },
+  "permission": {
+    "task": "allow"
+  },
+  "agent": {
+    "explore": {
+      "mode": "subagent",
+      "description": "Bounded read-only repository exploration. No edits, no subagents.",
+      "permission": { "edit": "deny", "task": "deny", "webfetch": "deny" }
+    },
+    "general": {
+      "mode": "subagent",
+      "description": "Bounded general subagent. No edits; artifacts to files, concise chat.",
+      "permission": { "edit": "deny" }
+    }
+  }
+}
