@@ -124,3 +124,25 @@ python -m tools.finalize_experiment finalize --run <path> --verify --cleanup --a
 
 The FAT32 USB (`D:`) must never be used as a temporary workspace for this system
 (removable, 4 GB file cap, no NTFS link semantics).
+
+## 9. Manual deletion vs. finalization (`externally_deleted`)
+
+A bundle removed by hand (not by `tools/finalize_experiment.py`) must be
+registered as **`externally_deleted`** in
+`protocols/externally_deleted_bundles.md` (machine-readable:
+`diagnostics/runs/externally_deleted_bundles.json`).
+
+Rules:
+
+- `externally_deleted` bundles **cannot receive `FINALIZED` retroactively**.
+- Absence of a bundle is **not** proof of safe finalization; a pre-deletion
+  manifest (e.g. a corrected manifest) is **not** proof of current existence.
+- Do not restore, recreate, or finalize a missing bundle; do not use recovery
+  tools.
+- Record for each: deletion time (if available), surviving reports/manifests/
+  checkpoint paths with hashes, and the scientific claims that are now
+  unrecoverable.
+- Finalization validation must use a synthetic fixture or a **copied** legacy run,
+  never the missing bundles. The tool preserves model weights only when they are
+  explicitly declared or verified from a final-checkpoint record; otherwise it
+  fails closed.
