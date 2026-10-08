@@ -518,13 +518,13 @@ def _human(n: int) -> str:
 
 def write_scan_artifacts(scan: ScanResult, out_dir: str) -> dict:
     os.makedirs(out_dir, exist_ok=True)
-    csv_path = os.path.join(out_dir, "monitor60_files.csv")
+    csv_path = os.path.join(out_dir, "files.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(["rel_path", "apparent_bytes", "allocated_bytes", "n_links", "file_id"])
         for entry in scan.entries:
             writer.writerow([entry.rel, entry.apparent, entry.allocated, entry.n_links, entry.file_id])
-    junctions_path = os.path.join(out_dir, "monitor60_junctions.txt")
+    junctions_path = os.path.join(out_dir, "junctions.txt")
     with open(junctions_path, "w", encoding="utf-8") as handle:
         handle.write("\n".join(scan.junctions) + "\n")
     return {"files_csv": csv_path, "junctions": junctions_path}
