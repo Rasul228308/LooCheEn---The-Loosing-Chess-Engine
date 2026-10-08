@@ -15,6 +15,7 @@ generated outputs never live in `tools/` — they go to `diagnostics/` or `logs/
 | Lineage/integrity | `trace_lineage.py` | checkpoint-hash chain continuity check |
 | Lineage/integrity | `make_anchor.py` | content-addressed immutable checkpoint anchor |
 | Lineage/integrity | `validate_shadow_sprt.py` | shadow-SPRT row-spacing validation |
+| Lifecycle | `finalize_experiment.py` | junction/hardlink-aware scan + fail-closed verify/finalize/cleanup (dry-run default; policy in `protocols/experiment_output_lifecycle.md`) |
 | Experiment harness | `run_positions_ab.py` | position-sampling A/B driver (prepare/run/eval/report/status/verify/backfill) |
 | Experiment harness | `run_positions_ab_eval.py` | final paired-FEN + book bootstrap evaluations |
 | Experiment harness | `ab_arm_report.py` | per-arm integrity/diversity report |
