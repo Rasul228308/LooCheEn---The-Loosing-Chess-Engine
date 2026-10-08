@@ -61,6 +61,13 @@ class TestDiscardTests:
         assert fe.categorize_discard("plots/old_iter1.png") == "redundant_charts"
         assert fe.categorize_discard("debug/trace_A.json") == "raw_traces"
         assert fe.categorize_discard("history.jsonl") == "raw_records"
+        assert fe.categorize_discard("model_data/current_net_iter9.pth.tar") == "model_weights"
+
+    def test_weights_flagged_as_not_recomputable(self):
+        entries = [
+            _entry("C:/r/model_data/current_net_iter9.pth.tar", "model_data/current_net_iter9.pth.tar", 1, 1, "v:1:1")
+        ]
+        assert any("model weight" in s for s in fe.no_longer_recomputable(entries))
 
     def test_summary_and_no_longer_recomputable(self):
         entries = [

@@ -532,6 +532,8 @@ def write_scan_artifacts(scan: ScanResult, out_dir: str) -> dict:
 
 def categorize_discard(rel: str) -> str:
     lower = rel.lower()
+    if lower.endswith((".pth.tar", ".pth", ".pt", ".ckpt", ".safetensors", ".bin")):
+        return "model_weights"
     if lower.endswith(".png"):
         return "redundant_charts"
     if "__pycache__" in lower or ".cache" in lower:
@@ -562,6 +564,12 @@ def summarize_discarded(entries: list[FileEntry]) -> dict:
 def no_longer_recomputable(entries: list[FileEntry]) -> list[str]:
     summary = summarize_discarded(entries)
     statements: list[str] = []
+    if "model_weights" in summary:
+        s = summary["model_weights"]
+        statements.append(
+            f"{s['count']} model weight file(s) ({_human(s['bytes'])}) would be removed: undeclared checkpoints are "
+            "not recomputable; declare selected weights before cleanup."
+        )
     if "raw_records" in summary:
         s = summary["raw_records"]
         statements.append(
