@@ -9,9 +9,9 @@ Each run is classified as exactly one of: `active`, `resumable`, `protected`,
 |---|---:|
 | active | 0 |
 | resumable | 0 |
-| protected | 3 |
+| protected | 2 |
 | quarantined | 2 |
-| finalized | 1 |
+| finalized | 0 |
 | summary_only | 2 |
 | externally_deleted | 4 |
 | unresolved | 1 |
@@ -31,7 +31,6 @@ Each run is classified as exactly one of: `active`, `resumable`, `protected`,
 | `simple_recipe_control_2026-10-02` | `unresolved` | completed control (checkpoint `status=completed`, `last_completed_iteration=284`); has `manifest.json` + weights but **no** `metrics.csv`/`summary.json`/`REPORT.md`; not finalized |
 | `arena_compare_v2_2026-10-02` | `summary_only` | superseded by v3; only `arena_v2_results.json` + partial survive; no compact record |
 | `arena_compare_v3_2026-10-03` | `summary_only` | latest arena comparison; `arena_v2_results.json` only; no compact record |
-| `experiments/replay_weight_bc…` evaluation inputs | `protected` | frozen suite / book corpus |
 
 ## Protected non-experiment roots
 
