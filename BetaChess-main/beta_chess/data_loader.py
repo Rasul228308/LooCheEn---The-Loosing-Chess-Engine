@@ -1578,7 +1578,7 @@ class BoardData:
             self.y_q[idx],
             self.policy_weights[idx],
             self.value_weights[idx],
-            self.sources[idx],
+            self.source_codes[idx],  # int8 source code — no string round-trip on hot path
             self.moves_left[idx],
             int(self.origin_kind[idx]) if self.origin_kind is not None else _origin.ORIGIN_UNKNOWN_LEGACY,
             int(self.origin_iteration[idx]) if self.origin_iteration is not None else _origin.UNKNOWN_SENTINEL,
@@ -1605,13 +1605,15 @@ def collate_sparse_batch(batch):
     y_q = torch.stack([b[5] for b in batch])
     policy_weights = torch.stack([b[6] for b in batch])
     value_weights = torch.stack([b[7] for b in batch])
-    sources = [b[8] for b in batch]
+    # source_codes: int8 array — stacked once so the trainer never does a per-batch
+    # Python string→int normalization loop on the hot path.
+    source_codes = torch.tensor(np.stack([b[8] for b in batch]), dtype=torch.int8)
     moves_left = torch.stack([b[9] for b in batch])
     # Origin provenance carried in the SAME batch as tensors/targets/sources so
     # per-example loss attribution stays aligned regardless of DataLoader
     # prefetch order (num_workers does not break within-batch correspondence).
-    origin_kind = [b[10] for b in batch]
-    origin_iteration = [b[11] for b in batch]
+    origin_kind = torch.tensor(np.stack([b[10] for b in batch]), dtype=torch.int8)
+    origin_iteration = torch.tensor(np.stack([b[11] for b in batch]), dtype=torch.int32)
     return (
         xs,
         indices,
@@ -1621,7 +1623,7 @@ def collate_sparse_batch(batch):
         y_q,
         policy_weights,
         value_weights,
-        sources,
+        source_codes,
         moves_left,
         origin_kind,
         origin_iteration,

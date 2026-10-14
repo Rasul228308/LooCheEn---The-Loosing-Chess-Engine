@@ -42,7 +42,6 @@ from beta_chess.data_loader import (
     _coerce_dataset_rows,
     _concat_columnar,
     _estimate_columnar_memory,
-    _normalize_source,
     _slice_columnar,
     apply_source_fraction_limits_columnar,
     collate_sparse_batch,
@@ -444,6 +443,10 @@ def train(net, dataset, iteration=0, cfg=None):
             "resolved_settings_hash": os.environ.get("BETACHESS_RESOLVED_SETTINGS_HASH"),
             "replay_overlay_hash": os.environ.get("BETACHESS_REPLAY_OVERLAY_HASH"),
             "checkpoint_input_hash": _sha256_file(_in_ckpt),
+            # Source-input manifest hash: binds replay telemetry to the frozen
+            # input manifest for the current experiment. Injected by the driver
+            # so the v3 manifest can verify that the same frozen inputs were used.
+            "source_input_manifest_hash": os.environ.get("BETACHESS_SOURCE_INPUT_MANIFEST_HASH"),
             # The output checkpoint is written *after* train() returns, so it is
             # genuinely unknown here. Never pretend it is known: the immutable
             # final_iteration_manifest.json (written by the driver after the
@@ -632,14 +635,12 @@ def train(net, dataset, iteration=0, cfg=None):
                 if _contrib.diagnostics_active(recorder, _per_example):
                     # Device-side grouped accumulation: the per-example loss
                     # vectors stay on DEVICE and are grouped by compact integer
-                    # ids with index_add_. No .cpu()/.numpy()/.item() here.
-                    _src_t = torch.tensor(
-                        [_normalize_source(s) for s in sources_batch],
-                        dtype=torch.long,
-                        device=DEVICE,
-                    )
-                    _ok_t = torch.as_tensor(origin_kind_batch, dtype=torch.long, device=DEVICE)
-                    _oi_t = torch.as_tensor(origin_iteration_batch, dtype=torch.long, device=DEVICE)
+                    # ids with index_add_. No per-batch GPU->CPU diagnostic sync.
+                    # source_codes_batch is an int8 tensor from collate_sparse_batch
+                    # (no Python string->int normalization on the hot path).
+                    _src_t = sources_batch.to(torch.long, non_blocking=True)
+                    _ok_t = origin_kind_batch.to(torch.long, non_blocking=True)
+                    _oi_t = origin_iteration_batch.to(torch.long, non_blocking=True)
                     _age_t = _contrib.age_bucket_codes_tensor(_ok_t, _oi_t, iteration)
                     _gid = _contrib.group_ids_tensor(_src_t, _age_t, len(_origin.AGE_BUCKETS))
                     if recorder._count_t is None:

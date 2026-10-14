@@ -306,6 +306,53 @@ class ContributionRecorder:
         _write_json_atomic(summary_path, snap)
         return snap
 
+    def write_final_iteration_manifest(
+        self,
+        output_checkpoint_sha256: str | None,
+    ) -> dict:
+        """Write the immutable final_iteration_manifest.json linking telemetry to the output checkpoint.
+
+        Called ONCE by the driver after the pipeline writes and hashes the output checkpoint.
+        This is the authoritative binding between the per-iteration replay telemetry and the
+        checkpoint it was produced alongside.
+
+        When *output_checkpoint_sha256* is ``None``, the checkpoint either does not exist yet
+        or its hash could not be computed — the manifest records that status rather than
+        pretending a hash is known.
+        """
+        os.makedirs(self.output_dir, exist_ok=True)
+        path = os.path.join(self.output_dir, "final_iteration_manifest.json")
+        if os.path.exists(path):
+            raise FileExistsError(
+                f"refusing to overwrite existing final_iteration_manifest: {path}"
+            )
+        output_status = (
+            "present"
+            if output_checkpoint_sha256 is not None
+            else "absent_or_unhashed"
+        )
+        manifest = {
+            **self.base,
+            "generated_utc": _now(),
+            "schema_version": SCHEMA_VERSION,
+            "output_checkpoint_path": self.metadata.get("output_checkpoint_path"),
+            "output_checkpoint_sha256": output_checkpoint_sha256,
+            "output_checkpoint_status": output_status,
+            "input_checkpoint_sha256": self.metadata.get("checkpoint_input_hash"),
+            "resolved_settings_hash": self.metadata.get("resolved_settings_hash"),
+            "replay_overlay_hash": self.metadata.get("replay_overlay_hash"),
+            "source_input_manifest_hash": self.metadata.get("source_input_manifest_hash"),
+            "source_input_manifest_present": bool(self.metadata.get("source_input_manifest_hash")),
+            "code_revision": self.metadata.get("code_revision"),
+            "iteration": self.metadata.get("iteration"),
+            "telemetry_summary_path": os.path.join(
+                self.output_dir, "summary.json"
+            ).replace("\\", "/"),
+            "write_status": "complete",
+        }
+        _write_json_atomic(path, manifest)
+        return manifest
+
 
 class RecordingBatchSampler:
     """Wrap a batch sampler; record the realized index batches then yield them.
