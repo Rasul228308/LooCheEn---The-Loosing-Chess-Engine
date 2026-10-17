@@ -38,6 +38,7 @@ from tools.checkpoint_util import (
     checkpoint_path,
     ensure_checkpoint,
     load_checkpoint,
+    resolve_input_checkpoint,
     save_checkpoint,
 )
 from tools.startup import get_legacy_model_info, print_startup_banner
@@ -764,7 +765,7 @@ def run_net_training(iteration, cfg=None):
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    net_to_train = checkpoint_path(iteration)
+    net_to_train = resolve_input_checkpoint(iteration)
     save_as = checkpoint_output_path(iteration + 1)
 
     data_path = f"./datasets/iter{iteration}/"

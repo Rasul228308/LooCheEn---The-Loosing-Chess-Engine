@@ -8,6 +8,7 @@ clearly without creating replacement directories or falling back elsewhere.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import os
 import sys
@@ -147,3 +148,77 @@ def test_real_f_asset_root_reads_but_never_writes(tmp_path, monkeypatch):
     write_path = checkpoint_util.checkpoint_output_path(235)
     assert not storage_paths.asset_root_contains(os.path.abspath(write_path))
     assert not os.path.abspath(write_path).startswith(os.path.abspath(f_root))
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_explicit_input_selection_beats_stale_local_copy(tmp_path, monkeypatch):
+    """An explicitly selected F:-style input is used even when a same-named
+    stale C: copy exists; the selection is verified against its expected hash."""
+    checkpoint_util = pytest.importorskip("tools.checkpoint_util")
+    name = f"{checkpoint_util.checkpoint_prefix()}_iter235.pth.tar"
+    monkeypatch.delenv("ASSET_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    selected_bytes = b"selected-f-asset"
+    selected = tmp_path / "f_assets" / name
+    selected.parent.mkdir()
+    selected.write_bytes(selected_bytes)
+
+    stale = tmp_path / "model_data" / name
+    stale.parent.mkdir()
+    stale.write_bytes(b"stale-c-copy")
+
+    resolved = checkpoint_util.resolve_input_checkpoint(
+        235, path=str(selected), expected_sha256=_sha256(selected_bytes)
+    )
+    assert os.path.abspath(resolved) == os.path.abspath(selected)
+    assert Path(resolved).read_bytes() == selected_bytes
+
+
+def test_explicit_input_selection_hash_mismatch_refused(tmp_path, monkeypatch):
+    checkpoint_util = pytest.importorskip("tools.checkpoint_util")
+    selected = tmp_path / "asset.pth.tar"
+    selected.write_bytes(b"real-bytes")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError):
+        checkpoint_util.resolve_input_checkpoint(235, path=str(selected), expected_sha256=_sha256(b"other-bytes"))
+
+
+def test_explicit_input_selection_missing_fails(tmp_path, monkeypatch):
+    checkpoint_util = pytest.importorskip("tools.checkpoint_util")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        checkpoint_util.resolve_input_checkpoint(235, path=str(tmp_path / "absent.pth.tar"))
+
+
+def test_expected_hash_without_selection_is_refused(tmp_path, monkeypatch):
+    checkpoint_util = pytest.importorskip("tools.checkpoint_util")
+    monkeypatch.delenv("BETACHESS_INPUT_CHECKPOINT", raising=False)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError):
+        checkpoint_util.resolve_input_checkpoint(235, expected_sha256="0" * 64)
+
+
+def test_input_selection_default_is_checkpoint_path(tmp_path, monkeypatch):
+    checkpoint_util = pytest.importorskip("tools.checkpoint_util")
+    monkeypatch.delenv("BETACHESS_INPUT_CHECKPOINT", raising=False)
+    monkeypatch.delenv("ASSET_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert checkpoint_util.resolve_input_checkpoint(235) == checkpoint_util.checkpoint_path(235)
+
+
+def test_checkpoint_output_uses_run_root_when_configured(tmp_path, monkeypatch):
+    """Outputs follow the mutable run root when configured, never the asset root."""
+    checkpoint_util = pytest.importorskip("tools.checkpoint_util")
+    root = _configured_root(tmp_path, monkeypatch)
+    run_root = tmp_path / "run_root"
+    run_root.mkdir()
+    monkeypatch.setenv("RUN_ROOT", str(run_root))
+    name = f"{checkpoint_util.checkpoint_prefix()}_iter9.pth.tar"
+    out = checkpoint_util.checkpoint_output_path(9)
+    assert os.path.abspath(out) == os.path.abspath(run_root / "model_data" / name)
+    assert not storage_paths.asset_root_contains(os.path.abspath(out))
+    assert not os.path.abspath(out).startswith(os.path.abspath(root))

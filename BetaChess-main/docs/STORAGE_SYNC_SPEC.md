@@ -32,12 +32,22 @@ Implemented:
 - Checkpoint reads and writes have **separate destinations**:
   `tools/checkpoint_util.checkpoint_path(iter)` is the read/resume path (existing
   local file, else an existing supplied weight under ASSET_ROOT, else the local
-  write location); `checkpoint_output_path(iter)` is the write path and is always
-  the mutable working directory. `pipeline.py` writes the candidate and
-  carry-forward checkpoint via `checkpoint_output_path`. As defence in depth,
+  write location); `checkpoint_output_path(iter)` is the write path and follows
+  the mutable run root when `RUN_ROOT` is configured, else the mutable working
+  directory. `pipeline.py` writes the candidate and carry-forward checkpoint via
+  `checkpoint_output_path`. As defence in depth,
   `beta_chess.checkpoint.save_model_checkpoint` raises `PermissionError` for any
   path inside a configured ASSET_ROOT, so a new run can never overwrite an
   immutable backup/anchor asset at `F:\backup\workdir-required\BetaChess-main`.
+- Explicit input selection: `tools/checkpoint_util.resolve_input_checkpoint(iter,
+  path=None, expected_sha256=None)` (or `BETACHESS_INPUT_CHECKPOINT` /
+  `BETACHESS_INPUT_CHECKPOINT_SHA256`) is used by `pipeline.py` for the training
+  input. When a selection is given it is honored **verbatim**: it must exist
+  (`FileNotFoundError` otherwise) and, when an expected hash is supplied, its
+  SHA-256 must match (`ValueError` otherwise). An explicit selection never falls
+  back to a same-named local file, so a stale C: copy can never silently shadow a
+  selected F: asset. Without a selection the default `checkpoint_path(iter)` read
+  path is used (unchanged). An expected hash without a selected path is refused.
 - Tested: `tests/test_storage_sync.py` (working-directory independence,
   missing root/asset, hash of the frozen suite, both checkpoints load, suite
   has 120 positions, default-vs-configured resolution) and
