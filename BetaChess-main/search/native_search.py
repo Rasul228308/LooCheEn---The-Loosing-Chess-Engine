@@ -15,6 +15,7 @@ Requesting "legacy", or importing the native extension when it is not built,
 raises an actionable error — there is no silent Python fallback.
 """
 
+import hashlib
 import json
 import os
 import time
@@ -182,6 +183,111 @@ class InferStats:
 _TIMING_NOTE = "host-side approximate (async CUDA kernels; no cuda.synchronize for timing)"
 
 
+# --- Evaluator-lifetime contract (Contract A) -------------------------------
+# A NativeSearchHandle is permanently bound to (a) its original model object,
+# (b) the evaluator configuration captured at creation (training/eval mode,
+# dtype/device/shape of every registered tensor) and (c) one weight generation.
+# Cached TT/tree state is never re-labelled onto changed weights: a genuine
+# generation change raises and requires a fresh handle (``root=None``).
+#
+# Detection layers:
+#   fast  - identity + metadata + version counters of the *registered*
+#           Parameter/buffer objects (microseconds). Covers supported routes:
+#           in-place tensor ops, ``load_state_dict`` (incl. ``assign=True``
+#           replacement), parameter/buffer object replacement, device/dtype
+#           migration and mode flips (mode is checked separately).
+#   heavy - sha256 over the evaluated parameter/buffer bytes (once per handle,
+#           plus once per suspicious fast-signature mismatch). Benchmarks the
+#           by-value check, not identity.
+#
+# Supported mutation route: ``load_state_dict`` / in-place ops on registered
+# tensors between handles (never while a handle is alive). UNSUPPORTED and
+# undetected: autograd-bypassing writes through ``tensor.data`` (verified to
+# leave ``_version`` unchanged), direct storage manipulation, and unregistered
+# attributes. Version counters are absent on inference tensors; that case
+# falls back to a full content hash on every search (slower, explicit).
+# Inference runs synchronously (Rust ``infer`` is a blocking call), so there
+# are no queued async results; concurrent weight mutation from another thread
+# is prohibited and not protected beyond this guard.
+
+_EVALUATOR_CONTRACT_HINT = (
+    "NativeSearchHandle is permanently bound to its original evaluator object "
+    "and weight generation; cached tree/TT state is never relabelled onto "
+    "changed weights. Create a new handle (pass root=None) for the new "
+    "evaluator generation."
+)
+
+_MODE_SENSITIVE_TYPES = (
+    torch.nn.modules.batchnorm._BatchNorm,
+    torch.nn.modules.dropout._DropoutNd,
+)
+
+
+def _registered_tensors(net):
+    """name -> registered Parameter/buffer object (strong references).
+
+    ``state_dict()`` values are temporary wrappers; identity checks must use
+    the registered objects themselves. Non-persistent buffers are included
+    (they still affect predictions).
+    """
+    tensors = {}
+    for name, tensor in net.named_parameters():
+        tensors[name] = tensor
+    for name, tensor in net.named_buffers():
+        tensors.setdefault(name, tensor)
+    return tensors
+
+
+def _tensor_version(tensor):
+    """Version counter of a registered tensor, or None if untracked
+    (e.g. inference tensors: ``Inference tensors do not track version
+    counter``)."""
+    try:
+        return int(tensor._version)
+    except RuntimeError:
+        return None
+
+
+def _has_mode_sensitive_layers(net):
+    return any(isinstance(module, _MODE_SENSITIVE_TYPES) for module in net.modules())
+
+
+def _fast_signature(net, tensors):
+    """Cheap identity/metadata/version signature (microseconds).
+
+    ``tensors`` must be the dictionary returned by ``_registered_tensors``;
+    the handle keeps those exact objects referenced so their ``id()`` values
+    can never be recycled while the handle lives.
+    """
+    parts = []
+    for name, tensor in tensors.items():
+        parts.append(
+            (
+                name,
+                id(tensor),
+                _tensor_version(tensor),
+                tuple(tensor.shape),
+                str(tensor.dtype),
+                str(tensor.device),
+            )
+        )
+    return (bool(net.training), tuple(parts))
+
+
+def _state_fingerprint(net):
+    """sha256 over registered tensor names/shapes/dtypes/bytes.
+
+    By-value: equal bytes on two different model objects produce the same
+    digest, but object identity is still enforced separately (Contract A)."""
+    digest = hashlib.sha256()
+    for name, tensor in _registered_tensors(net).items():
+        digest.update(name.encode("utf-8"))
+        digest.update(str(tuple(tensor.shape)).encode("utf-8"))
+        digest.update(str(tensor.dtype).encode("utf-8"))
+        digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+    return digest.hexdigest()
+
+
 class NativeSearchHandle:
     """Handle to a persistent Rust ``UctSearch``.
 
@@ -189,12 +295,32 @@ class NativeSearchHandle:
     moves so the native tree can be reused (subtree reuse). Exposes the small
     surface the shared self-play loop needs: ``policy``, ``total_value``,
     ``number_visits``.
+
+    Evaluator-lifetime contract (Contract A): the handle is bound to the
+    ``net`` object, its mode and its weight generation at creation. Weight
+    updates through supported routes (``load_state_dict``, in-place ops,
+    parameter replacement) are detected and rejected with a fresh-handle
+    requirement; an identical-state reload is accepted only after a content
+    re-hash. Models with mode-sensitive layers (BatchNorm/Dropout) must be in
+    ``eval()`` mode; for stateless models the creation-time mode is frozen.
     """
 
     def __init__(self, net, params, infer_stats=None):
         import betachess_native as native
 
+        if bool(net.training) and _has_mode_sensitive_layers(net):
+            raise ValueError(
+                "Evaluator with mode-sensitive layers (BatchNorm/Dropout) must be "
+                "in eval mode before searching: call net.eval()."
+            )
         self._params = dict(params)
+        self._net = net
+        self._eval_mode = bool(net.training)
+        self._tensors = _registered_tensors(net)
+        self._fingerprint = _state_fingerprint(net)
+        self._generation = self._fingerprint[:16]
+        self._signature = _fast_signature(net, self._tensors)
+        self._version_tracking = all(_tensor_version(tensor) is not None for tensor in self._tensors.values())
         self._backend = native.UctSearch(self._params, _make_infer(net, infer_stats), seed=0)
         self._game_start_fen = None
         self.policy = np.zeros(MOVE_REPRESENTATION_SIZE, dtype=np.float32)
@@ -205,6 +331,53 @@ class NativeSearchHandle:
         self._root_visits_array = np.zeros(0, dtype=np.float32)
         self._last_status = "searched"
         self._last_simulations = -1
+
+    def _verify_evaluator(self):
+        """Reject a changed evaluator BEFORE any TT/tree/result reuse.
+
+        Runs at the top of ``search`` and ``advance``. A genuine change raises;
+        the handle never refreshes retained state onto new weights. Identical
+        bytes re-loaded through a supported route keep the same generation and
+        only refresh the fast signature after a content re-hash.
+        """
+        net = self._net
+        if bool(net.training) != self._eval_mode:
+            raise RuntimeError(
+                f"Evaluator training/eval mode changed during a handle's lifetime "
+                f"(handle generation {self._generation}, eval_mode={self._eval_mode}). "
+                f"{_EVALUATOR_CONTRACT_HINT}"
+            )
+        if not self._version_tracking:
+            if _state_fingerprint(net) != self._fingerprint:
+                raise RuntimeError(
+                    f"Evaluator weight generation changed during a handle's lifetime "
+                    f"(version counters unavailable; content hash mismatch with "
+                    f"{self._generation}). {_EVALUATOR_CONTRACT_HINT}"
+                )
+            return
+        signature = _fast_signature(net, _registered_tensors(net))
+        if signature == self._signature:
+            return
+        if _state_fingerprint(net) != self._fingerprint:
+            raise RuntimeError(
+                f"Evaluator weight generation changed during a handle's lifetime "
+                f"(handle generation {self._generation}). {_EVALUATOR_CONTRACT_HINT}"
+            )
+        # Identical bytes reached through a supported route (e.g. re-loading the
+        # same state dict, or a same-weights device migration): same generation.
+        self._tensors = _registered_tensors(net)
+        self._signature = signature
+
+    @property
+    def evaluator_fingerprint(self):
+        """Content fingerprint of the evaluator generation bound to this handle."""
+        return self._fingerprint
+
+    @property
+    def evaluator_version_tracking(self):
+        """False when the bound tensors expose no version counters (the guard
+        then falls back to a full content hash on every search)."""
+        return self._version_tracking
 
     # UCTNode-compatible surface (used by the shared self-play loop and the
     # legacy introspection tests).
@@ -233,6 +406,7 @@ class NativeSearchHandle:
         return self._root_visits
 
     def search(self, board, num_reads, add_root_noise, search_mode, profiler=None):
+        self._verify_evaluator()
         if self._game_start_fen is None:
             self._game_start_fen = _initial_fen(board)
         moves = [m.uci() for m in board.move_stack]
@@ -283,6 +457,7 @@ class NativeSearchHandle:
         return self._last_timings
 
     def advance(self, action, reuse_prob):
+        self._verify_evaluator()
         self._backend.advance(int(action), float(reuse_prob))
 
 
@@ -311,11 +486,17 @@ def uct_search(
     """Native UCT search. Returns (best_action, handle)."""
     if params is None:
         params = _mcts_params(None)
-    handle = (
-        NativeSearchHandle(net, params, infer_stats=infer_stats)
-        if root is None or not isinstance(root, NativeSearchHandle)
-        else root
-    )
+    if root is not None and isinstance(root, NativeSearchHandle):
+        if net is not root._net:
+            raise ValueError(
+                "Evaluator object mismatch: this handle is bound to a different "
+                f"model object (handle generation {root._generation}); matching "
+                f"weight bytes do not make a different object the same evaluator. "
+                f"{_EVALUATOR_CONTRACT_HINT}"
+            )
+        handle = root
+    else:
+        handle = NativeSearchHandle(net, params, infer_stats=infer_stats)
 
     mode = str(search_mode or params["search_mode"])
     if add_root_noise is None:
