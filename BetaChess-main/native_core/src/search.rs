@@ -790,7 +790,7 @@ impl Search {
         let mut need_inference: Vec<usize> = Vec::new();
 
         for &l in &unique {
-            let key = self.node(l).board.key();
+            let key = self.node(l).board.eval_key();
             if let Some(entry) = self.tt.probe(key) {
                 q_cache.insert(l, entry.q);
                 if !entry.raw_priors.is_empty() {
@@ -839,7 +839,7 @@ impl Search {
                 let priors_row = &priors[k * MOVE_REPRESENTATION_SIZE..(k + 1) * MOVE_REPRESENTATION_SIZE];
                 self.expand(l, priors_row);
                 // TT store with raw priors at legal actions.
-                let key = self.node(l).board.key();
+                let key = self.node(l).board.eval_key();
                 let actions = self.node(l).action_idxes.clone();
                 if !actions.is_empty() {
                     let raw: Vec<f32> = actions.iter().map(|&a| priors_row[a as usize]).collect();
@@ -894,7 +894,7 @@ impl Search {
         // with zero legal actions (which previously panicked).
         let terminal = self.nodes[self.root].terminal_value();
         if let Some(v) = terminal {
-            let key = self.nodes[self.root].board.key();
+            let key = self.nodes[self.root].board.eval_key();
             let depth = self.depth_of(self.root);
             self.tt.store_q_only(key, v, depth);
             self.backup(self.root, v);
@@ -926,7 +926,7 @@ impl Search {
                 let value = self.nodes[leaf].terminal_value();
                 if value.is_some() {
                     let v = value.unwrap();
-                    let key = self.nodes[leaf].board.key();
+                    let key = self.nodes[leaf].board.eval_key();
                     let depth = self.depth_of(leaf);
                     self.tt.store_q_only(key, v, depth);
                     self.backup(leaf, v);
@@ -945,7 +945,7 @@ impl Search {
             self.t_terminal += ms(t0);
             let value = self.nodes[leaf].terminal_value();
             if let Some(v) = value {
-                let key = self.nodes[leaf].board.key();
+                let key = self.nodes[leaf].board.eval_key();
                 let depth = self.depth_of(leaf);
                 self.tt.store_q_only(key, v, depth);
                 self.backup(leaf, v);

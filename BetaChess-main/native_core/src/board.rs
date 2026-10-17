@@ -248,9 +248,10 @@ impl Board {
         false
     }
 
-    /// Transposition key: piece placement, side to move, and ep file.
+    /// Repetition/history key: piece placement, side to move, and ep file.
     /// Halfmove/fullmove clocks are intentionally excluded (python-chess parity).
     /// The ep file counts only when a legal en passant capture exists.
+    /// Used for `key_history` and repetition detection only.
     #[inline]
     pub fn key(&self) -> u64 {
         let mut k = 0u64;
@@ -267,6 +268,15 @@ impl Board {
             k ^= ZOBRIST_EP[ep as usize % 8];
         }
         k
+    }
+
+    /// Evaluation/TT key: repetition key XOR a deterministic hash of the
+    /// halfmove clock. The encoder consumes halfmove (plane 14) and terminal
+    /// detection depends on it (50-move, 75-move rules), so positions with
+    /// different halfmove values must not share a TT entry.
+    #[inline]
+    pub fn eval_key(&self) -> u64 {
+        self.key() ^ zobrist_halfmove(self.halfmove)
     }
 
     /// Apply a move, pushing the new position onto the key history.
@@ -363,6 +373,19 @@ fn zobrist_piece(code: u8, sq: u8) -> u64 {
         t
     });
     table[code as usize][sq as usize]
+}
+
+/// Deterministic hash of the halfmove clock for the eval/TT key.
+/// Uses a splitmix64 finalizer so any u32 value maps to a well-distributed u64.
+#[inline]
+fn zobrist_halfmove(halfmove: u32) -> u64 {
+    let mut x = halfmove as u64;
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    x
 }
 
 // ---------------------------------------------------------------------------
@@ -499,5 +522,105 @@ mod tests {
         promos.sort();
         // Q, K, R, B, N promotions (king duplicated with queen in python-chess).
         assert_eq!(promos, vec![2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn eval_key_cross_clock_miss() {
+        let b0 = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1").unwrap();
+        let b99 = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 99 1").unwrap();
+        let b100 = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 100 1").unwrap();
+        assert_ne!(b0.eval_key(), b99.eval_key());
+        assert_ne!(b0.eval_key(), b100.eval_key());
+        assert_ne!(b99.eval_key(), b100.eval_key());
+    }
+
+    #[test]
+    fn eval_key_same_clock_hit() {
+        let b1 = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 5 1").unwrap();
+        let b2 = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 5 1").unwrap();
+        assert_eq!(b1.eval_key(), b2.eval_key());
+    }
+
+    #[test]
+    fn eval_key_repetition_key_unchanged() {
+        let b0 = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1").unwrap();
+        let b50 = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 50 1").unwrap();
+        let b100 = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 100 1").unwrap();
+        assert_eq!(b0.key(), b50.key());
+        assert_eq!(b0.key(), b100.key());
+    }
+
+    #[test]
+    fn eval_key_clock_boundaries() {
+        let cases = [
+            ("4k3/8/8/8/8/8/8/4K3 w - - 0 1", 0u32),
+            ("4k3/8/8/8/8/8/8/4K3 w - - 99 1", 99),
+            ("4k3/8/8/8/8/8/8/4K3 w - - 100 1", 100),
+            ("4k3/8/8/8/8/8/8/4K3 w - - 149 1", 149),
+            ("4k3/8/8/8/8/8/8/4K3 w - - 150 1", 150),
+            ("4k3/8/8/8/8/8/8/4K3 w - - 999 1", 999),
+        ];
+        let mut keys = std::collections::HashSet::new();
+        for (fen, _) in &cases {
+            let b = Board::from_fen(fen).unwrap();
+            keys.insert(b.eval_key());
+        }
+        assert_eq!(keys.len(), cases.len(), "all clock boundaries must produce distinct eval keys");
+    }
+
+    #[test]
+    fn eval_key_move_changes_key() {
+        let start = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
+        let mut moved = start.clone();
+        moved.make_move(Move { from: 12, to: 28, promo: 0 });
+        assert_ne!(start.eval_key(), moved.eval_key());
+        assert_ne!(start.key(), moved.key());
+    }
+
+    #[test]
+    fn eval_key_halfmove_resets_on_pawn() {
+        let mut b = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 50 1").unwrap();
+        let before = b.eval_key();
+        b.make_move(Move { from: 12, to: 28, promo: 0 });
+        assert_eq!(b.halfmove, 0);
+        assert_ne!(b.eval_key(), before);
+    }
+
+    #[test]
+    fn eval_key_large_halfmove() {
+        let b = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 4294967295 1").unwrap();
+        let _ = b.eval_key();
+        let b2 = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 4294967294 1").unwrap();
+        assert_ne!(b.eval_key(), b2.eval_key());
+    }
+
+    #[test]
+    fn tt_clock_separation_before_after() {
+        use crate::tt::TranspositionTable;
+        let b0 = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1").unwrap();
+        let b100 = Board::from_fen("4k3/8/8/8/8/8/8/4K3 w - - 100 1").unwrap();
+
+        // BEFORE (pre-fix, TT keyed by key()): store at halfmove 0, probe at
+        // halfmove 100 — the stale cross-clock HIT this fix eliminates.
+        let mut before = TranspositionTable::new(16);
+        before.store_q_only(b0.key(), 0.42, 3);
+        let before_cross_hit = before.probe(b100.key()).is_some();
+        let before_same_hit = before.probe(b0.key()).is_some();
+
+        // AFTER (TT keyed by eval_key()): identical store, cross-clock probe.
+        let mut after = TranspositionTable::new(16);
+        after.store_q_only(b0.eval_key(), 0.42, 3);
+        let after_cross_hit = after.probe(b100.eval_key()).is_some();
+        let after_same_hit = after.probe(b0.eval_key()).is_some();
+
+        assert!(before_cross_hit, "pre-fix behavior: key() collides across clocks");
+        assert!(before_same_hit, "pre-fix same-clock reuse worked");
+        assert!(!after_cross_hit, "eval_key must miss across different clocks");
+        assert!(after_same_hit, "same-clock reuse must be preserved");
+
+        // Measured counter table: before = 2 probes/2 hits (1 wrong);
+        // after = 2 probes/1 hit (0 wrong).
+        assert_eq!((before.probes, before.hits_q), (2, 2));
+        assert_eq!((after.probes, after.hits_q), (2, 1));
     }
 }
