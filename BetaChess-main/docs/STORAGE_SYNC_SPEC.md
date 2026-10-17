@@ -29,16 +29,28 @@ Implemented:
   (checkpoint identity and paths preserved), `tools/benchmark_search_quality`
   (suite open, forensic reference glob, training-shard glob, holdout dir), and
   `evaluation.metrics.load_holdout_rows` (frozen holdout).
+- Checkpoint reads and writes have **separate destinations**:
+  `tools/checkpoint_util.checkpoint_path(iter)` is the read/resume path (existing
+  local file, else an existing supplied weight under ASSET_ROOT, else the local
+  write location); `checkpoint_output_path(iter)` is the write path and is always
+  the mutable working directory. `pipeline.py` writes the candidate and
+  carry-forward checkpoint via `checkpoint_output_path`. As defence in depth,
+  `beta_chess.checkpoint.save_model_checkpoint` raises `PermissionError` for any
+  path inside a configured ASSET_ROOT, so a new run can never overwrite an
+  immutable backup/anchor asset at `F:\backup\workdir-required\BetaChess-main`.
 - Tested: `tests/test_storage_sync.py` (working-directory independence,
   missing root/asset, hash of the frozen suite, both checkpoints load, suite
   has 120 positions, default-vs-configured resolution) and
   `tests/test_storage_integration.py` (real entry points from a different
   working directory against tiny fixtures in a separate configured root;
-  missing assets fail without creating replacement directories).
+  missing assets fail without creating replacement directories; checkpoint
+  read/write separation; write refusal under ASSET_ROOT; explicit check against
+  the real `F:\backup\workdir-required\BetaChess-main` root when present).
 
 Not implemented yet:
-- Remaining engine callers (e.g. dataset paths in `config.py`, pipeline run
-  writers) are not yet rewired; wiring is a later, separately scoped change.
+- Remaining engine callers (e.g. dataset paths in `config.py`, other pipeline run
+  writers, `beta_chess/trainer.py` literal `model_data/...` outputs) are not yet
+  rewired; wiring is a later, separately scoped change.
 - `run_root`, `scratch_root`, and `research_root` are resolved but no run
   writer consumes them yet.
 

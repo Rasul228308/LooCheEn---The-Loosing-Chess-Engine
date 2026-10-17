@@ -16,9 +16,31 @@ def checkpoint_prefix():
 
 
 def checkpoint_path(iteration):
+    """Read/resume path for a checkpoint.
+
+    Resolution order: an existing local checkpoint, else an existing supplied
+    weight under ASSET_ROOT (read-only supply, e.g. F:), else the default local
+    write location. Never returns a not-yet-existing ASSET_ROOT path.
+    """
     name = f"{checkpoint_prefix()}_iter{iteration}.pth.tar"
+    local = os.path.join("./model_data/", name)
+    if os.path.exists(local):
+        return local
     if storage_config_active():
-        return asset_path(f"model_data/{name}")
+        supplied = asset_path(f"model_data/{name}")
+        if os.path.exists(supplied):
+            return supplied
+    return local
+
+
+def checkpoint_output_path(iteration):
+    """Write path for a new run checkpoint.
+
+    Always the mutable working directory — never the read-only ASSET_ROOT, so a
+    new run can never overwrite an immutable backup/anchor asset even when
+    ASSET_ROOT is configured.
+    """
+    name = f"{checkpoint_prefix()}_iter{iteration}.pth.tar"
     return os.path.join("./model_data/", name)
 
 

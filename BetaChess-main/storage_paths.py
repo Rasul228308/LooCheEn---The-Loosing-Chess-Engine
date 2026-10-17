@@ -111,6 +111,27 @@ def asset_path(path_rel: str | os.PathLike[str]) -> str:
     return str(Path(get_storage_roots().asset_root) / Path(path_rel))
 
 
+def is_within(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
+    """True when ``path`` is inside ``root`` (or equals it). Purely lexical."""
+    try:
+        child = Path(path).resolve()
+        parent = Path(root).resolve()
+    except OSError:
+        child = Path(os.path.abspath(str(path)))
+        parent = Path(os.path.abspath(str(root)))
+    return child == parent or parent in child.parents
+
+
+def asset_root_contains(path: str | os.PathLike[str]) -> bool:
+    """True when ``path`` is inside the configured ASSET_ROOT.
+
+    The asset root is a read-only supply of existing weights and immutable
+    backup/anchor assets; new run checkpoints must never be written there.
+    Always False when no explicit ASSET_ROOT is configured.
+    """
+    return storage_config_active() and is_within(path, get_storage_roots().asset_root)
+
+
 def resolve_run_path(path_rel: str | os.PathLike[str]) -> str:
     """Resolve a run-output path, honoring an explicit RUN_ROOT when configured."""
     if not _explicit("RUN_ROOT"):

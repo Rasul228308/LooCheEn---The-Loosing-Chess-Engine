@@ -34,6 +34,7 @@ from evaluation.metrics import run_iteration_metrics, update_anchors_on_promotio
 from evaluation.promotion import apply_promotion_gate
 from search import MCTS_self_play
 from tools.checkpoint_util import (
+    checkpoint_output_path,
     checkpoint_path,
     ensure_checkpoint,
     load_checkpoint,
@@ -764,7 +765,7 @@ def run_net_training(iteration, cfg=None):
         torch.cuda.empty_cache()
 
     net_to_train = checkpoint_path(iteration)
-    save_as = checkpoint_path(iteration + 1)
+    save_as = checkpoint_output_path(iteration + 1)
 
     data_path = f"./datasets/iter{iteration}/"
     if not os.path.exists(data_path):
@@ -1306,7 +1307,7 @@ Examples:
                                     f"(score {bench['score_rate']:.3f} < {_bench_cfg().carry_forward_floor}); "
                                     f"carrying forward iter{iteration} baseline"
                                 )
-                                shutil.copy2(checkpoint_path(iteration), checkpoint_path(iteration + 1))
+                                shutil.copy2(checkpoint_path(iteration), checkpoint_output_path(iteration + 1))
                                 bench["carried_forward"] = True
                         except Exception as exc:
                             print(f"[BENCH] failed: {exc}")

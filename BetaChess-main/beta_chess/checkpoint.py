@@ -38,6 +38,16 @@ def get_model_config():
 
 
 def save_model_checkpoint(net, path):
+    # The asset root is a read-only supply of existing weights and immutable
+    # backup/anchor assets (e.g. F:). New run checkpoints must be written to the
+    # mutable working directory, never into ASSET_ROOT.
+    from storage_paths import asset_root_contains
+
+    if asset_root_contains(path):
+        raise PermissionError(
+            f"Refusing to write checkpoint into the read-only asset root: {path}. "
+            "Write new checkpoints to the working model_data directory instead."
+        )
     os.makedirs(os.path.dirname(path), exist_ok=True)
     torch.save(
         {
