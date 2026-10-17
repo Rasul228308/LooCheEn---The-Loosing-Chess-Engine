@@ -17,13 +17,28 @@ Implemented:
   independently of the current working directory, and raises
   `FileNotFoundError` when the asset (or root) is absent. It never falls back
   to another root or checkpoint.
+- `resolve_asset_path(rel)` is the read-safe resolver: with no explicit
+  `ASSET_ROOT` it returns `rel` unchanged (prior behavior preserved); with an
+  explicit `ASSET_ROOT` it resolves under that root and fails loudly when the
+  asset is missing. `asset_path(rel)` is the write-safe variant: it resolves
+  under the root but does not require the file to exist and never creates a
+  directory (used for checkpoint targets that may be written).
+- `storage_config_active()` is true only when `ASSET_ROOT` is explicitly set;
+  without it every consumer keeps its historical cwd-relative behavior.
+- Consumers wired through the resolver: `tools/checkpoint_util.checkpoint_path`
+  (checkpoint identity and paths preserved), `tools/benchmark_search_quality`
+  (suite open, forensic reference glob, training-shard glob, holdout dir), and
+  `evaluation.metrics.load_holdout_rows` (frozen holdout).
 - Tested: `tests/test_storage_sync.py` (working-directory independence,
   missing root/asset, hash of the frozen suite, both checkpoints load, suite
-  has 120 positions).
+  has 120 positions, default-vs-configured resolution) and
+  `tests/test_storage_integration.py` (real entry points from a different
+  working directory against tiny fixtures in a separate configured root;
+  missing assets fail without creating replacement directories).
 
 Not implemented yet:
-- Callers across the engine have **not** been rewired to `require_asset`; the
-  module is additive. Wiring is a later, separately scoped change.
+- Remaining engine callers (e.g. dataset paths in `config.py`, pipeline run
+  writers) are not yet rewired; wiring is a later, separately scoped change.
 - `run_root`, `scratch_root`, and `research_root` are resolved but no run
   writer consumes them yet.
 
@@ -33,6 +48,10 @@ Implemented:
 - Explicit CLI only; **dry run by default**. `--apply` performs copies.
 - Explicit allowlist: each item is `ASSET_ID=SOURCE_PATH` (or a bare path,
   where the basename becomes the ID). Items not in the allowlist are skipped.
+- Deny-list enforcement: `.git`/`.hg`/`.svn`, `.venv`/`venv`, `__pycache__`,
+  `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, `.tox`, `node_modules`, any
+  `.tmp`/`.temp`/`.part`/`.incomplete`/`.crdownload` suffix, and junction
+  targets return `skip-excluded` and are never copied.
 - Completed-file copying: copy to `<dst>.tmp`, verify SHA-256 against source,
   then publish with `os.replace` (same-filesystem rename).
 - Hash verification before publish; a mismatch aborts and removes the temp.
@@ -42,16 +61,18 @@ Implemented:
 - No deletion propagation: files at the destination are never removed.
 - Disconnected/absent destination returns `destination-unavailable:...` rather
   than raising, and never deletes the source.
+- One bounded synchronization record per run (`--record`, default
+  `<assets>/sync_record.json`; overwritten in place, never appended) with
+  counts, per-entry status/size/SHA-256, and a `pending` list of assets not yet
+  present and identical at the destination. `--no-record` disables it.
 - Tested: `tests/test_storage_sync.py` (dry-run default, conflict, idempotence,
-  not-in-allowlist, missing destination, no-deletion).
+  not-in-allowlist, missing destination, no-deletion, deny-list exclusion,
+  record/pending, record overwrite).
 
 Not implemented yet:
-- Deny-list exclusion of `.git`, `.venv`, build caches, temp logs, incomplete
-  files, and junction targets is **documented intent but not enforced in code**.
-  The current guarantee comes from the explicit allowlist, not from filtering.
-- A bounded synchronization record and pending-asset reporting are not written.
 - Scheduled invocation and any monitoring platform are out of scope.
 - No automatic deletion or scheduled cleanup is enabled anywhere.
+- The record is a local bounded artifact; no remote/offsite push is performed.
 
 ## Recovery contract
 

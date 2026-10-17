@@ -5,6 +5,7 @@ import os
 import time
 
 from beta_chess import ChessNet, create_beta_net, get_device, load_model_checkpoint
+from storage_paths import asset_path, storage_config_active
 
 
 def checkpoint_prefix():
@@ -15,7 +16,10 @@ def checkpoint_prefix():
 
 
 def checkpoint_path(iteration):
-    return os.path.join("./model_data/", f"{checkpoint_prefix()}_iter{iteration}.pth.tar")
+    name = f"{checkpoint_prefix()}_iter{iteration}.pth.tar"
+    if storage_config_active():
+        return asset_path(f"model_data/{name}")
+    return os.path.join("./model_data/", name)
 
 
 def save_checkpoint(iteration, status="paused"):

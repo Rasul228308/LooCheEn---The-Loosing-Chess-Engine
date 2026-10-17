@@ -37,6 +37,7 @@ import argparse
 import hashlib
 import json
 import os
+from pathlib import Path
 
 import chess
 import chess.variant
@@ -49,8 +50,16 @@ from beta_chess import get_device, load_model_checkpoint
 from beta_chess.model import ChessNet
 from search.common import _mcts_params, select_action_by_temperature
 from search.mcts import UCT_search, get_policy
+from storage_paths import get_storage_roots, resolve_asset_path, storage_config_active
 
 SUITE_DEFAULT = "search_quality_suite.json"
+
+
+def _asset(path):
+    """Resolve an asset path, honoring an explicit ASSET_ROOT when configured."""
+    return resolve_asset_path(path)
+
+
 DASHBOARD_DEFAULT = "search_quality_dashboard.jsonl"
 COMPARISON_DEFAULT = "search_quality_comparison.jsonl"
 ENGINE_VERSION = "legacy_mcts_v1"
@@ -368,10 +377,16 @@ def _resolve_reference(suite):
 
     path = suite.get("reference_checkpoint")
     want = suite.get("reference_checkpoint_hash")
-    if path and os.path.exists(path) and sha1_of(path) == want:
-        return path
+    if path:
+        resolved = _asset(path) if storage_config_active() else path
+        if os.path.exists(resolved) and sha1_of(resolved) == want:
+            return resolved
     if want:
-        for candidate in glob.glob("model_data/forensic/*.pth.tar"):
+        if storage_config_active():
+            pattern = str(Path(get_storage_roots().asset_root) / "model_data" / "forensic" / "*.pth.tar")
+        else:
+            pattern = "model_data/forensic/*.pth.tar"
+        for candidate in glob.glob(pattern):
             if sha1_of(candidate) == want:
                 return candidate
     raise SystemExit(
@@ -389,7 +404,7 @@ def sha1_of(path):
 
 
 def score_candidate(candidate_ckpt, suite_file=SUITE_DEFAULT, reads=400, out=DASHBOARD_DEFAULT):
-    with open(suite_file, encoding="utf-8") as f:
+    with open(_asset(suite_file), encoding="utf-8") as f:
         suite = json.load(f)
     ref_path = _resolve_reference(suite)
     device = get_device()
@@ -491,7 +506,7 @@ def compare_candidates(
       - bootstrap CI of the mean (conditional on the suite)
     plus the 71-policy-distribution / 49-decision-critical stratum split.
     """
-    with open(suite_file, encoding="utf-8") as f:
+    with open(_asset(suite_file), encoding="utf-8") as f:
         suite = json.load(f)
     rows_by_hash = _load_dashboard_rows()
     for path in (candidate_a, candidate_b):
@@ -517,7 +532,7 @@ def compare_by_hash(hash_a, hash_b, suite_file=SUITE_DEFAULT, out=COMPARISON_DEF
     while their per-position metrics survive in the dashboard). Fails fast
     when either hash has no dashboard rows (never re-scores).
     """
-    with open(suite_file, encoding="utf-8") as f:
+    with open(_asset(suite_file), encoding="utf-8") as f:
         suite = json.load(f)
     rows_by_hash = _load_dashboard_rows()
     for h in (hash_a, hash_b):
@@ -671,10 +686,14 @@ def leakage_check(suite_file=SUITE_DEFAULT, iter_dirs=None):
 
     import encoding as _enc
 
-    with open(suite_file, encoding="utf-8") as f:
+    with open(_asset(suite_file), encoding="utf-8") as f:
         suite = json.load(f)
     if iter_dirs is None:
-        iter_dirs = sorted(d for d in _glob.glob("datasets/iter*") if os.path.isdir(d))
+        if storage_config_active():
+            pattern = str(Path(get_storage_roots().asset_root) / "datasets" / "iter*")
+        else:
+            pattern = "datasets/iter*"
+        iter_dirs = sorted(d for d in _glob.glob(pattern) if os.path.isdir(d))
     suite_states = {
         _enc.encode_board(chess.variant.AntichessBoard(p["fen"])).tobytes(): p["fen"] for p in suite["positions"]
     }

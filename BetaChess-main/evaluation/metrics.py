@@ -33,6 +33,7 @@ from beta_chess import (
 )
 from evaluation import benchmark
 from evaluation.arena import evaluate_candidate_checkpoints, evaluate_candidate_sprt_checkpoints
+from storage_paths import resolve_asset_path, storage_config_active
 
 ANCHORS_PATH = "model_data/anchors.json"
 
@@ -43,6 +44,8 @@ def load_holdout_rows(holdout_dir, source=None):
     The file prefix (``lichess_`` / ``selfplay_``) is authoritative for the
     source tag, so the value metrics can slice the lichess-outcome rows.
     """
+    if storage_config_active():
+        holdout_dir = resolve_asset_path(holdout_dir)
     shards = []
     for path in _iter_shard_files(holdout_dir):
         name = os.path.basename(path)
