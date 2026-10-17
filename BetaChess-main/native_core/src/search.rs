@@ -334,7 +334,28 @@ impl Search {
                 return false;
             }
         }
-        b.key() == self.nodes[self.root].board.key()
+        Self::position_compatible(&b, &self.nodes[self.root].board)
+    }
+
+    /// Subtree-reuse compatibility between a replayed query position and the
+    /// retained root board.
+    ///
+    /// The retained subtree carries priors/values evaluated with the encoder's
+    /// halfmove-clock plane (plane 14) and terminal flags derived from the
+    /// 50/75-move counters, and each retained board carries the key history of
+    /// the path that built it. Matching therefore requires BOTH:
+    ///
+    /// - clock-aware `eval_key()` — rejects a transposed position reached with
+    ///   a different halfmove clock (the TT defect class, mirrored here), and
+    /// - identical repetition history — rejects a different path to the same
+    ///   placement+clock, which would otherwise reuse evaluated state across
+    ///   paths (the graph-history interaction problem).
+    ///
+    /// Callers always pass the game-start FEN plus the full move list
+    /// (`NativeSearchHandle.search`), so a legitimate continuation satisfies
+    /// both conditions; anything stricter would only disable reuse.
+    fn position_compatible(query: &Board, retained: &Board) -> bool {
+        query.eval_key() == retained.eval_key() && query.key_history == retained.key_history
     }
 
     /// Subtree reuse: if `action` was explored, promote that child as the new
@@ -1017,4 +1038,54 @@ impl Search {
 #[inline]
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1";
+
+    fn replay(fen: &str, moves: &[&str]) -> Board {
+        let mut b = Board::from_fen(fen).unwrap();
+        for m in moves {
+            b.push_uci(m).unwrap();
+        }
+        b
+    }
+
+    #[test]
+    fn reuse_accepts_exact_continuation() {
+        let a = replay(START_FEN, &["e2e4", "e7e5"]);
+        let b = replay(START_FEN, &["e2e4", "e7e5"]);
+        assert!(Search::position_compatible(&a, &b));
+        let a0 = replay(START_FEN, &[]);
+        let b0 = replay(START_FEN, &[]);
+        assert!(Search::position_compatible(&a0, &b0));
+    }
+
+    #[test]
+    fn reuse_rejects_cross_clock_same_placement() {
+        let clock0 = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
+        let clock60 = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 60 1").unwrap();
+        // The pre-fix gate compared only the clock-free key and accepted this.
+        assert_eq!(clock0.key(), clock60.key());
+        assert!(!Search::position_compatible(&clock0, &clock60));
+        // Same clock still reuses.
+        let clock60b = Board::from_fen("4k3/8/8/8/8/8/4P3/4K3 w - - 60 1").unwrap();
+        assert!(Search::position_compatible(&clock60, &clock60b));
+    }
+
+    #[test]
+    fn reuse_rejects_transposed_path_same_clock() {
+        let via_kingside = replay(START_FEN, &["g1f3", "g8f6", "f3g1", "f6g8"]);
+        let via_queenside = replay(START_FEN, &["b1c3", "b8c6", "c3b1", "c6b8"]);
+        // Same placement, side to move, and halfmove clock: even the
+        // clock-aware eval_key matches — only the history check rejects,
+        // closing the graph-history interaction hole for subtree reuse.
+        assert_eq!(via_kingside.key(), via_queenside.key());
+        assert_eq!(via_kingside.eval_key(), via_queenside.eval_key());
+        assert_ne!(via_kingside.key_history, via_queenside.key_history);
+        assert!(!Search::position_compatible(&via_kingside, &via_queenside));
+    }
 }
