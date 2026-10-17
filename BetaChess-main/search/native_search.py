@@ -3,14 +3,16 @@
 NN batch callback.
 
 The Rust side owns the tree, movegen, TT and terminal detection; Python only
-runs the batched network inference. This is the primary backend once enabled;
-``MCTS_legacy.py`` remains the fallback.
+runs the batched network inference. The legacy pure-Python MCTS backend has
+been RETIRED — this is the only search backend.
 
-Backend selection (priority):
-  1. env ``BETACHESS_MCTS_BACKEND`` = "native" | "legacy"
-  2. ``settings.json`` ``mcts.backend`` (when present; config wiring is deferred
-     while the parallel POC run owns ``config.py``/``settings.json``)
-  3. default "legacy"
+Backend selection:
+  1. env ``BETACHESS_MCTS_BACKEND`` = "native" (default) | "legacy"
+  2. ``settings.json`` ``mcts.backend``
+  3. default "native"
+
+Requesting "legacy", or importing the native extension when it is not built,
+raises an actionable error — there is no silent Python fallback.
 """
 
 import json
@@ -21,13 +23,20 @@ import numpy as np
 import torch
 
 import encoding
-from search.mcts_legacy import network_value_to_q
+from search.common import _mcts_params, network_value_to_q
 
 MOVE_REPRESENTATION_SIZE = encoding.MOVE_REPRESENTATION_SIZE
 INPUT_CHANNELS = encoding.INPUT_CHANNELS
 
 _BACKEND = None
-_BACKEND_UNAVAILABLE_LOG = False
+
+_NATIVE_BUILD_HINT = (
+    "The native Rust search backend (betachess_native) is required but not "
+    "built. Build it from the repo root: `pip install maturin && maturin "
+    "develop --release -m native_core/Cargo.toml` (or install the prebuilt "
+    "wheel from native_core/target/wheels/). The legacy pure-Python MCTS "
+    "backend has been retired and is no longer a fallback."
+)
 
 
 def native_available():
@@ -43,25 +52,28 @@ def native_available():
     return bool(_BACKEND)
 
 
+def require_native_backend():
+    """Fail loudly when the native extension is unavailable (no fallback)."""
+    if not native_available():
+        raise RuntimeError(_NATIVE_BUILD_HINT)
+
+
 def resolve_backend(requested=None):
-    """Resolve the effective backend, falling back to legacy when native is
-    requested but not built (graceful degradation per AGENTS.md)."""
+    """Resolve the effective backend. "legacy" is rejected (retired); a
+    missing native extension raises an actionable RuntimeError."""
     if requested is None:
         requested = os.environ.get("BETACHESS_MCTS_BACKEND", None)
     if requested is None:
         requested = _settings_backend()
-    if requested == "native":
-        if native_available():
-            return "native"
-        global _BACKEND_UNAVAILABLE_LOG
-        if not _BACKEND_UNAVAILABLE_LOG:
-            print(
-                "[warn] MCTS backend requested 'native' but betachess_native is "
-                "not installed — falling back to legacy MCTS"
-            )
-            _BACKEND_UNAVAILABLE_LOG = True
-        return "legacy"
-    return "legacy"
+    if requested == "legacy":
+        raise ValueError(
+            "The legacy pure-Python MCTS backend has been retired; "
+            "BETACHESS_MCTS_BACKEND=legacy / settings mcts.backend=legacy is no "
+            "longer supported. Use the native backend (default)."
+        )
+    if not native_available():
+        raise RuntimeError(_NATIVE_BUILD_HINT)
+    return "native"
 
 
 def _settings_backend():
@@ -191,6 +203,8 @@ class NativeSearchHandle:
         self._root_actions = np.zeros(0, dtype=np.int32)
         self._root_priors = np.zeros(0, dtype=np.float32)
         self._root_visits_array = np.zeros(0, dtype=np.float32)
+        self._last_status = "searched"
+        self._last_simulations = -1
 
     # UCTNode-compatible surface (used by the shared self-play loop and the
     # legacy introspection tests).
@@ -228,6 +242,11 @@ class NativeSearchHandle:
             int(num_reads),
             bool(add_root_noise),
         )
+        # Non-numeric provenance keys ("status", "simulations") are extracted
+        # before the profiler loop — MCTSProfiler.add expects seconds floats.
+        self._last_status = str(timings.pop("status", "searched"))
+        self._last_simulations = int(timings.pop("simulations", -1))
+        self._last_timings = dict(timings)
         self.policy = np.asarray(policy, dtype=np.float32)
         self._root_q = float(q)
         self._root_visits = float(root_visits)
@@ -239,6 +258,29 @@ class NativeSearchHandle:
             for name, secs in timings.items():
                 profiler.add(name, secs)
         return int(best)
+
+    @property
+    def last_status(self):
+        """Result provenance of the most recent search: "searched" (normal
+        run), "search_skipped_forced_root" (forced-root fast path: the sole
+        legal move was selected without the normal simulation budget — 1
+        simulation / 1 NN eval of the forced child; q is a 1-simulation
+        estimate, not a solved value), or "terminal_root" (terminal root:
+        best=-1, no legal moves)."""
+        return self._last_status
+
+    @property
+    def last_simulations(self):
+        """Select-leaf simulations actually performed in the most recent
+        search (never fabricated; -1 before the first search)."""
+        return self._last_simulations
+
+    @property
+    def last_timings(self):
+        """Raw per-search timing/count dict of the most recent search
+        (seconds-accumulators plus ``inference_count``/``tt_hits``/
+        ``tt_policy_hits`` counts; -1 before the first search)."""
+        return self._last_timings
 
     def advance(self, action, reuse_prob):
         self._backend.advance(int(action), float(reuse_prob))
@@ -268,8 +310,6 @@ def uct_search(
 ):
     """Native UCT search. Returns (best_action, handle)."""
     if params is None:
-        from search.mcts_legacy import _mcts_params
-
         params = _mcts_params(None)
     handle = (
         NativeSearchHandle(net, params, infer_stats=infer_stats)

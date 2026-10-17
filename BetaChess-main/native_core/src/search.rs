@@ -35,6 +35,13 @@ pub struct SearchParams {
     #[allow(dead_code)]
     pub tt_capacity: usize,
     pub add_root_noise: bool,
+    /// Forced-root fast path (OQ-search-1): when true, a NONTERMINAL root with
+    /// exactly one legal move is structurally expanded and the simulation
+    /// budget is clamped to a single simulation (evaluate the sole child,
+    /// back it up, one-hot policy). Default false — callers that need a
+    /// deeply-searched root value keep the normal budget unless they opt in
+    /// via ``mcts.forced_root_fast_path``.
+    pub forced_root_fast_path: bool,
     #[allow(dead_code)]
     pub search_mode: String,
     #[allow(dead_code)]
@@ -89,6 +96,7 @@ impl SearchParams {
             enable_batching: get_bool("enable_batching", true)?,
             tt_capacity: get_usize("tt_capacity", 100_000)?,
             add_root_noise: get_bool("add_root_noise", true)?,
+            forced_root_fast_path: get_bool("forced_root_fast_path", false)?,
             search_mode: get_str("search_mode", "selfplay")?,
             subtree_reuse: get("subtree_reuse", 0.25)?,
             num_reads: get_usize("num_reads", 200)?,
@@ -229,6 +237,12 @@ pub struct SearchOutput {
     pub policy: Vec<f32>,
     pub q: f32,
     pub root_visits: f32,
+    /// Result provenance: "searched" (normal run), "search_skipped_forced_root"
+    /// (forced-root fast path: 1 simulation, no tree exploration), or
+    /// "terminal_root" (terminal root: no legal moves, best_action = -1).
+    pub status: String,
+    /// Select-leaf simulations actually performed this run (never fabricated).
+    pub simulations: u64,
     pub timings: Vec<(String, f64)>,
 }
 
@@ -353,6 +367,52 @@ impl Search {
 
     fn node(&self, i: usize) -> &SearchNode {
         &self.nodes[i]
+    }
+
+    /// Structural expansion of a forced root (exactly one legal move,
+    /// nonterminal — callers must have checked both). Attaches the sole child
+    /// so the clamped single simulation selects and evaluates it through the
+    /// normal select_leaf/evaluate_leaf_batch/backup machinery. No NN eval is
+    /// spent on the root itself and no Dirichlet noise is drawn: the resulting
+    /// policy is one-hot over the single action regardless, so noise is a
+    /// no-op there. Subtree reuse is preserved: the child stays attached, so a
+    /// subsequent ``advance(sole_action)`` promotes it exactly like after a
+    /// normal search.
+    fn expand_forced_root(&mut self, action: i32) {
+        let root = self.root;
+        let (board, add_root_noise) = {
+            let n = &self.nodes[root];
+            (n.board.clone(), n.add_root_noise)
+        };
+        let mv = movegen::decode_action(action, &board);
+        let mut child_board = board;
+        child_board.make_move(mv);
+        let child = SearchNode {
+            board: child_board,
+            move_: Some(action),
+            parent: Some(root),
+            parent_slot: 0,
+            is_expanded: false,
+            children: Vec::new(),
+            action_idxes: Vec::new(),
+            action_to_slot: HashMap::new(),
+            child_priors: Vec::new(),
+            child_total_value: Vec::new(),
+            child_number_visits: Vec::new(),
+            add_root_noise,
+            terminal_known: false,
+            terminal: None,
+        };
+        self.nodes.push(child);
+        let child_idx = self.nodes.len() - 1;
+        let n = self.node_mut(root);
+        n.is_expanded = true;
+        n.action_idxes = vec![action];
+        n.action_to_slot = HashMap::from([(action, 0usize)]);
+        n.child_priors = vec![1.0f32];
+        n.child_total_value = vec![0.0f32];
+        n.child_number_visits = vec![0.0f32];
+        n.children = vec![Some(child_idx)];
     }
 
     fn node_mut(&mut self, i: usize) -> &mut SearchNode {
@@ -524,13 +584,44 @@ impl Search {
             return;
         }
 
-        let mut legal_priors = Vec::with_capacity(action_idxs.len());
-        let mut prior_sum = 0.0f32;
-        for &a in &action_idxs {
-            let p = child_priors[a as usize].max(0.0);
-            legal_priors.push(p);
-            prior_sum += p;
+        // Gather + clamp the raw priors at the legal actions, then hand off to
+        // the shared normalization/noise core (same math as expand_sparse).
+        let raw: Vec<f32> = action_idxs
+            .iter()
+            .map(|&a| child_priors[a as usize].max(0.0))
+            .collect();
+        self.expand_core(i, action_idxs, raw);
+        self.t_expand_priors += ms(t1);
+    }
+
+    /// Sparse expansion straight from a TT entry (legal action indices +
+    /// clean raw priors, parallel slices). Replaces the previous TT-hit path
+    /// that scattered the priors into a dense MOVE_REPRESENTATION_SIZE vector
+    /// and immediately re-gathered the legal subset. The stored priors are
+    /// exactly the clamped values gathered at store time, so this produces
+    /// bit-identical priors to the old round trip (same clamp, same
+    /// normalization, same Dirichlet draw count/order — the dense
+    /// reconstruction never drew randomness).
+    fn expand_sparse(&mut self, i: usize, actions: &[i32], raw_priors: &[f32]) {
+        debug_assert_eq!(actions.len(), raw_priors.len(), "TT actions/priors misaligned");
+        let t1 = Instant::now();
+        if actions.is_empty() {
+            let n = self.node_mut(i);
+            n.is_expanded = false;
+            n.action_idxes.clear();
+            n.action_to_slot.clear();
+            return;
         }
+        let action_idxs = actions.to_vec();
+        let raw: Vec<f32> = raw_priors.iter().map(|&p| p.max(0.0)).collect();
+        self.expand_core(i, action_idxs, raw);
+        self.t_expand_priors += ms(t1);
+    }
+
+    /// Shared expansion core: normalize the raw legal priors, apply root
+    /// Dirichlet noise when applicable, and fill the node's slot arrays.
+    fn expand_core(&mut self, i: usize, action_idxs: Vec<i32>, mut legal_priors: Vec<f32>) {
+        let prior_sum: f32 = legal_priors.iter().sum();
         if prior_sum > 0.0 {
             for p in legal_priors.iter_mut() {
                 *p /= prior_sum;
@@ -562,7 +653,6 @@ impl Search {
         n.child_total_value = vec![0.0; n.action_idxes.len()];
         n.child_number_visits = vec![0.0; n.action_idxes.len()];
         n.children = vec![None; n.action_idxes.len()];
-        self.t_expand_priors += ms(t1);
     }
 
     fn select_leaf(&mut self) -> usize {
@@ -636,8 +726,13 @@ impl Search {
     fn best_visited_move(&self) -> i32 {
         let root = &self.nodes[self.root];
         if root.action_idxes.is_empty() {
-            let legal = movegen::legal_action_indices(&root.board);
-            return legal[0];
+            // Terminal root: no legal moves exist, so there is no move to
+            // report. The previous behavior panicked on the empty vec
+            // (`legal[0]`); callers never search terminal roots, and a panic
+            // across the pyo3 boundary aborts the process, so this returns a
+            // documented -1 sentinel instead. Paired with status
+            // "terminal_root" in SearchOutput.
+            return -1;
         }
         let visits = &root.child_number_visits;
         if visits.is_empty() {
@@ -699,12 +794,13 @@ impl Search {
             if let Some(entry) = self.tt.probe(key) {
                 q_cache.insert(l, entry.q);
                 if !entry.raw_priors.is_empty() {
-                    // Reconstruct the full 4672-vector and expand.
-                    let mut full = vec![0.0f32; MOVE_REPRESENTATION_SIZE];
-                    for (k, &a) in entry.actions.iter().enumerate() {
-                        full[a as usize] = entry.raw_priors[k];
-                    }
-                    self.expand(l, &full);
+                    // Sparse expansion directly from the TT entry — the old
+                    // path reconstructed a dense MOVE_REPRESENTATION_SIZE
+                    // vector just to re-gather the legal subset inside
+                    // expand() (avoidable O(4672) round trip per hit).
+                    let actions = entry.actions.clone();
+                    let raw = entry.raw_priors.clone();
+                    self.expand_sparse(l, &actions, &raw);
                 }
                 continue;
             }
@@ -787,21 +883,57 @@ impl Search {
         self.root_total = 0.0;
 
         let mut num_reads = num_reads;
+        let mut status = "searched".to_string();
+        let mut simulations: u64 = 0;
 
-        if !self.nodes[self.root].is_expanded {
-            let t0 = Instant::now();
-            let leaf = self.select_leaf();
-            self.t_terminal += ms(t0);
-            let value = self.nodes[leaf].terminal_value();
-            if value.is_some() {
-                let v = value.unwrap();
-                let key = self.nodes[leaf].board.key();
-                let depth = self.depth_of(leaf);
-                self.tt.store_q_only(key, v, depth);
-                self.backup(leaf, v);
+        // Terminal + forced-root pre-checks happen before any NN work. The
+        // root's terminal value is computed (and cached on the node) exactly
+        // once here; the previous flow computed it at the first select_leaf
+        // call site — same single computation, one step earlier, and it lets a
+        // terminal root exit cleanly instead of reaching best_visited_move
+        // with zero legal actions (which previously panicked).
+        let terminal = self.nodes[self.root].terminal_value();
+        if let Some(v) = terminal {
+            let key = self.nodes[self.root].board.key();
+            let depth = self.depth_of(self.root);
+            self.tt.store_q_only(key, v, depth);
+            self.backup(self.root, v);
+            self.root_visits = 1.0;
+            self.root_total = -v;
+            status = "terminal_root".to_string();
+            simulations = 1;
+            num_reads = 0;
+        } else {
+            let legal = if self.nodes[self.root].is_expanded {
+                self.nodes[self.root].action_idxes.clone()
             } else {
-                self.evaluate_leaf_batch(py, &[leaf])?;
-                num_reads = num_reads.saturating_sub(1);
+                movegen::legal_action_indices(&self.nodes[self.root].board)
+            };
+            if legal.len() == 1 && self.params.forced_root_fast_path {
+                // Forced-root fast path: attach the sole child structurally and
+                // clamp the budget to ONE simulation (select + evaluate +
+                // backup the forced child). All reported counters stay real:
+                // simulations=1, NN evals=1, policy one-hot, q = the backed-up
+                // single-child estimate (NOT a solved or deeply-searched value).
+                self.expand_forced_root(legal[0]);
+                num_reads = 1;
+                status = "search_skipped_forced_root".to_string();
+            } else if !self.nodes[self.root].is_expanded {
+                let t0 = Instant::now();
+                let leaf = self.select_leaf();
+                simulations += 1;
+                self.t_terminal += ms(t0);
+                let value = self.nodes[leaf].terminal_value();
+                if value.is_some() {
+                    let v = value.unwrap();
+                    let key = self.nodes[leaf].board.key();
+                    let depth = self.depth_of(leaf);
+                    self.tt.store_q_only(key, v, depth);
+                    self.backup(leaf, v);
+                } else {
+                    self.evaluate_leaf_batch(py, &[leaf])?;
+                    num_reads = num_reads.saturating_sub(1);
+                }
             }
         }
 
@@ -809,6 +941,7 @@ impl Search {
         for i in 0..num_reads {
             let t0 = Instant::now();
             let leaf = self.select_leaf();
+            simulations += 1;
             self.t_terminal += ms(t0);
             let value = self.nodes[leaf].terminal_value();
             if let Some(v) = value {
@@ -863,6 +996,10 @@ impl Search {
             ("terminal_check".to_string(), self.t_terminal),
             ("best_move".to_string(), self.t_best_move),
             ("inference_count".to_string(), self.inference_count as f64),
+            // Per-run transposition-table hit counts (`reset` zeroes the counters
+            // at the start of every `run`); these are counts, not seconds.
+            ("tt_hits".to_string(), self.tt.hits_q as f64),
+            ("tt_policy_hits".to_string(), self.tt.hits_policy as f64),
         ];
 
         Ok(SearchOutput {
@@ -870,6 +1007,8 @@ impl Search {
             policy,
             q,
             root_visits: self.root_visits,
+            status,
+            simulations,
             timings,
         })
     }

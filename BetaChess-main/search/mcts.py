@@ -1,11 +1,11 @@
 #!/usr/bin/env python
-"""MCTS public API — dispatches to the native Rust backend
-(``betachess_native`` via ``search/native_search``) or the legacy pure-Python
-implementation (``search/mcts_legacy``).
+"""MCTS public API — the native Rust backend (``betachess_native`` via
+``search.native_search``) is the ONLY search implementation. The legacy
+pure-Python MCTS (``search/mcts_legacy``) was retired; native import/build
+failures raise an actionable error instead of silently falling back.
 
-The legacy implementation lives in ``search/mcts_legacy`` and is re-exported
-here, so existing callers and tests keep working unchanged. Backend selection:
-env ``BETACHESS_MCTS_BACKEND`` -> ``settings.json`` ``mcts.backend`` -> legacy.
+Backend selection: env ``BETACHESS_MCTS_BACKEND`` = "native" | "legacy";
+"legacy" is rejected (retired backend). Default: native.
 """
 
 import hashlib
@@ -22,17 +22,14 @@ from config import load_config
 from data_generation import book_starts, quality_gate
 from search import native_search
 
-# Re-export the legacy public API (tests + callers reference these on MCTS).
-from search.mcts_legacy import *  # noqa: F401,F403
-from search.mcts_legacy import (  # noqa: F401
+# Shared, backend-agnostic helpers (moved out of the retired mcts_legacy).
+from search.common import *  # noqa: F401,F403
+from search.common import (  # noqa: F401
     UNKNOWN_TERMINAL_VALUE,
-    DummyNode,
     MCTSProfiler,
-    UCTNode,
-    _best_visited_move,
-    _evaluate_leaf_batch,
     _mcts_params,
     network_value_to_q,
+    profile_section,
     save_as_npz,
     select_action_by_temperature,
     should_add_root_noise,
@@ -103,8 +100,16 @@ def _keep_within_game(dataset: list, max_positions: int) -> list:
 
 
 def build_sampling_ledger_row(
-    iteration, cpu, game_idx, model_hash, game_length, keep_idx,
-    selected_plies, termination_reason, unique_position_count, max_ppg,
+    iteration,
+    cpu,
+    game_idx,
+    model_hash,
+    game_length,
+    keep_idx,
+    selected_plies,
+    termination_reason,
+    unique_position_count,
+    max_ppg,
 ):
     """Compact observed per-game sampling evidence (P3C). Pure/testable."""
     total = int(game_length) if game_length else 0
@@ -126,9 +131,7 @@ def build_sampling_ledger_row(
         "game_length": total,
         "stored_positions": len(keep_idx),
         "selected_positions": len(selected_plies),
-        "selected_index_hash": hashlib.sha1(
-            ",".join(str(i) for i in keep_idx).encode("utf-8")
-        ).hexdigest()[:16],
+        "selected_index_hash": hashlib.sha1(",".join(str(i) for i in keep_idx).encode("utf-8")).hexdigest()[:16],
         "first_selected_ply": (selected_plies[0] if selected_plies else None),
         "last_selected_ply": (selected_plies[-1] if selected_plies else None),
         "early_selected": early,
@@ -154,22 +157,8 @@ def UCT_search(
     params=None,
     infer_stats=None,
 ):
-    """Dispatch to the native or legacy search backend."""
-    if _backend() == "native":
-        return native_search.uct_search(
-            game_state,
-            num_reads,
-            net,
-            root=root,
-            add_root_noise=add_root_noise,
-            search_mode=search_mode,
-            profiler=profiler,
-            params=params,
-            infer_stats=infer_stats,
-        )
-    import search.mcts_legacy as _legacy
-
-    return _legacy.UCT_search(
+    """Dispatch to the native search backend (the only backend)."""
+    return native_search.uct_search(
         game_state,
         num_reads,
         net,
@@ -177,26 +166,26 @@ def UCT_search(
         add_root_noise=add_root_noise,
         search_mode=search_mode,
         profiler=profiler,
-        tt=tt,
-        cfg=cfg,
         params=params,
+        infer_stats=infer_stats,
     )
 
 
 def get_policy(root):
     if isinstance(root, native_search.NativeSearchHandle):
         return root.policy
-    import search.mcts_legacy as _legacy
-
-    return _legacy.get_policy(root)
+    raise TypeError(
+        "get_policy requires a native NativeSearchHandle root; the legacy pure-Python MCTS backend has been retired"
+    )
 
 
 def update_root_node(root, selected_move, next_game_state, params=None):
     if isinstance(root, native_search.NativeSearchHandle):
         return native_search.update_root_node(root, selected_move, next_game_state, params)
-    import search.mcts_legacy as _legacy
-
-    return _legacy.update_root_node(root, selected_move, next_game_state, params)
+    raise TypeError(
+        "update_root_node requires a native NativeSearchHandle root; the legacy "
+        "pure-Python MCTS backend has been retired"
+    )
 
 
 def _gate_run_id():
@@ -372,9 +361,7 @@ def MCTS_self_play(chessnet, cpu, iteration, output_dir=None, num_games=None, re
         # Position-sampling A/B: drop correlated in-game rows AFTER the game
         # ends (see _keep_within_game) so z/moves_left stay exact; kept rows are
         # counted for the perf ledger so the candidate arm's ~40/game is auditable.
-        max_ppg = check_sampling_config(
-            params.get("max_positions_per_game"), params.get("position_sampling_mode")
-        )
+        max_ppg = check_sampling_config(params.get("max_positions_per_game"), params.get("position_sampling_mode"))
         stored_count = len(dataset)
         if max_ppg > 0:
             keep_idx = _evenly_spaced_keep(stored_count, max_ppg)

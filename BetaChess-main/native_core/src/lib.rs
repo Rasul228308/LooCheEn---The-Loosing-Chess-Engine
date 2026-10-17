@@ -145,13 +145,19 @@ impl UctSearch {
         let policy = out.policy.clone().into_pyarray(py);
         let timings = PyDict::new(py);
         for (name, secs) in &out.timings {
-            if name == "inference_count" {
+            if name == "inference_count" || name == "tt_hits" || name == "tt_policy_hits" {
                 // Count, not a millisecond accumulator.
                 timings.set_item(name, *secs)?;
             } else {
                 timings.set_item(name, secs / 1000.0)?;
             }
         }
+        // Non-timing provenance keys in the same dict: the result status
+        // ("searched" | "search_skipped_forced_root" | "terminal_root") and the
+        // actual number of select-leaf simulations performed. Consumers that
+        // only read numeric timings must skip these keys (native_search does).
+        timings.set_item("status", out.status.clone())?;
+        timings.set_item("simulations", out.simulations as f64)?;
         let best = out.best_action;
         let q = out.q;
         let rv = out.root_visits;

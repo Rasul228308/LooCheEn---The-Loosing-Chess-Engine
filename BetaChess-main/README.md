@@ -39,7 +39,7 @@ Three layers:
 
 ```
 PIPELINE     →  pipeline.py — CLI, iteration loop, dispatch, checkpoints, evaluation gate
-MODEL/MCTS   →  search/ (mcts dispatcher + native/legacy backends) + beta_chess/ (trainer, model, loss, data_loader, curriculum)
+MODEL/MCTS   → search/ (native Rust search + shared helpers) + beta_chess/ (trainer, model, loss, data_loader, curriculum)
 CONFIG       →  config.py (typed dataclasses) + settings.json (values) — single source of truth
 ```
 
@@ -61,11 +61,10 @@ settings.json → load_config()
 | Module | Role |
 |--------|------|
 | `pipeline.py` | Orchestrator: CLI, iteration loop, phase config, promotion gate, POC auto-stop |
-| `search/mcts.py` | Dispatcher — routes search to the native Rust core or the legacy fallback; self-play game orchestration, NPZ saving |
-| `search/native_search.py` | Native backend facade: persistent `UctSearch` handle, batched NN callback, backend resolution |
+| `search/mcts.py` | Native-only search entry point; self-play game orchestration, NPZ saving |
+| `search/common.py` | Shared backend-agnostic helpers: MCTS params, profiler, terminal values, temperature sampling |
+| `search/native_search.py` | Native backend facade: persistent `UctSearch` handle, batched NN callback, backend resolution (native-only; retired-legacy requests fail with an actionable error) |
 | `native_core/` | Rust/PyO3 crate (`betachess_native`) — board/movegen, 8×8×73 action encoding, 16-plane encode, terminal detection, UCT search, Zobrist TT |
-| `search/mcts_legacy.py` | Pure-Python MCTS (legacy fallback backend) — UCTNode, batched evaluation, transposition |
-| `search/transposition.py` | Per-search transposition table + eval cache |
 | `evaluation/arena.py` | Candidate vs baseline match, SPRT option |
 | `evaluation/benchmark.py` | Arena benchmarks between checkpoints and search baselines |
 | `evaluation/promotion.py` | Promotion gate — endgame co-filter + arena/SPRT gate |
@@ -105,7 +104,7 @@ Standalone tools (run as `python -m tools.<name>` or via root shims `play.py` / 
 
 ```
 ├── pipeline.py, encoding.py                          ← engine core (slim orchestrator + encoding)
-├── search/                                           ← mcts dispatcher, native/legacy backends, transposition
+├── search/                                             ← native Rust search facade, shared self-play helpers
 ├── evaluation/                                       ← arena, benchmark, promotion gate, endgame, metrics
 ├── data_generation/                                  ← book_starts, legacy bootstrap
 ├── tools/                                            ← play, benchmark CLI shims, diagnostics suite
@@ -225,7 +224,7 @@ All configuration lives in `settings.json` — the current values:
 | `general.skip_mcts_until_iter` | 0 | Self-play starts from this iteration |
 | `mcts.num_games` | 300 | Self-play games per iteration |
 | `mcts.num_reads` | 200 → 350 | Search visits per move (scheduler: starts 200, ramps +15/iter to max 350) |
-| `mcts.backend` | native | Rust search (betachess_native) is primary; legacy fallback |
+| `mcts.backend` | native | Rust search (betachess_native) is the only backend; "legacy" requests fail loudly (retired) |
 | `mcts.inference_batch_size` | 128 | Leaves per NN batch |
 | `mcts.c_puct` | 1.5 | Exploration/exploitation balance |
 | `mcts.fpu_reduction` | 0.2 | First-play-urgency reduction |
@@ -355,3 +354,4 @@ Practical findings, in order of importance:
 - LC0 architecture: https://lczero.org/dev/lc0/architecture/
 - LC0 search: https://lczero.org/dev/lc0/search/alphazero/
 - Lichess database: https://database.lichess.org/
+

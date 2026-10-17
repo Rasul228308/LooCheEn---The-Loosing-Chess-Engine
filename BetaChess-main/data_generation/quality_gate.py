@@ -80,10 +80,7 @@ def resolve_mode(gate):
             )
         return requested, "tag_only", DEGRADED_REASON_UNIMPLEMENTED
     if gate.strict_unimplemented_mode:
-        raise ValueError(
-                    f"selfplay_quality_gate.mode={requested!r} is not a known mode "
-                    f"(known: {sorted(KNOWN_MODES)})"
-                )
+        raise ValueError(f"selfplay_quality_gate.mode={requested!r} is not a known mode (known: {sorted(KNOWN_MODES)})")
     return requested, "tag_only", DEGRADED_REASON_UNKNOWN
 
 
@@ -144,7 +141,7 @@ def classify_termination(board, game_move_limit: int) -> str:
         return outcome.termination.name.lower()
 
     # outcome() returned None but the variant can still be terminal (the same
-    # fallback chain as search.mcts_legacy.terminal_value).
+    # fallback chain as search.common.terminal_value).
     if board.is_variant_win():
         return "variant_win_white" if board.turn is chess.WHITE else "variant_win_black"
     if board.is_variant_loss():
@@ -360,9 +357,7 @@ def model_state_hash(net) -> str:
 
 def search_config_hash(params: dict[str, Any]) -> str:
     """Hash of the effective serializable search parameters (as actually used)."""
-    serializable = {
-        k: v for k, v in params.items() if isinstance(v, (int, float, bool, str, type(None)))
-    }
+    serializable = {k: v for k, v in params.items() if isinstance(v, (int, float, bool, str, type(None)))}
     return hashlib.sha256(json.dumps(serializable, sort_keys=True, default=str).encode()).hexdigest()
 
 

@@ -42,13 +42,13 @@ import chess
 import chess.variant
 import numpy as np
 
-os.environ.setdefault("BETACHESS_MCTS_BACKEND", "legacy")
+os.environ.setdefault("BETACHESS_MCTS_BACKEND", "native")
 
 import encoding
 from beta_chess import get_device, load_model_checkpoint
 from beta_chess.model import ChessNet
+from search.common import _mcts_params, select_action_by_temperature
 from search.mcts import UCT_search, get_policy
-from search.mcts_legacy import _mcts_params, select_action_by_temperature
 
 SUITE_DEFAULT = "search_quality_suite.json"
 DASHBOARD_DEFAULT = "search_quality_dashboard.jsonl"
@@ -328,9 +328,15 @@ def build_suite(
         "reference_seed": seed,
         "reference_engine_version": ENGINE_VERSION,
         "reference_TT_config": "eval-cache on; TT capacity from resources plan",
-        "filters": {"h_min": h_min, "delta_max": delta_max, "eps": eps,
-                    "nonterminal": True, "min_legal_moves": 2,
-                    "no_self_repetition": True, "reachable": True},
+        "filters": {
+            "h_min": h_min,
+            "delta_max": delta_max,
+            "eps": eps,
+            "nonterminal": True,
+            "min_legal_moves": 2,
+            "no_self_repetition": True,
+            "reachable": True,
+        },
         "positions": rows,
     }
     suite["suite_hash"] = hashlib.sha1(
@@ -443,8 +449,15 @@ def score_candidate(candidate_ckpt, suite_file=SUITE_DEFAULT, reads=400, out=DAS
     for sub, rs in agg.items():
         means = {
             k: round(sum(x[k] for x in rs) / len(rs), 4)
-            for k in ("policy_ce", "policy_kl", "top1_overlap", "top5_overlap",
-                      "action_regret", "value_error", "legal_policy_mass")
+            for k in (
+                "policy_ce",
+                "policy_kl",
+                "top1_overlap",
+                "top5_overlap",
+                "action_regret",
+                "value_error",
+                "legal_policy_mass",
+            )
             if all(x[k] == x[k] for x in rs)  # skip NaN columns
         }
         print(f"  {sub:22s} n={len(rs):3d} {means}")
@@ -466,8 +479,9 @@ def _load_dashboard_rows(path=DASHBOARD_DEFAULT):
     return out
 
 
-def compare_candidates(candidate_a, candidate_b, suite_file=SUITE_DEFAULT, out=COMPARISON_DEFAULT,
-                       n_resamples=10000, seed=7):
+def compare_candidates(
+    candidate_a, candidate_b, suite_file=SUITE_DEFAULT, out=COMPARISON_DEFAULT, n_resamples=10000, seed=7
+):
     """Paired per-position comparison between two candidates on the frozen suite.
 
     Scores any candidate missing from the dashboard (same protocol: reads
@@ -490,13 +504,12 @@ def compare_candidates(candidate_a, candidate_b, suite_file=SUITE_DEFAULT, out=C
     hash_a, hash_b = sha1_of(candidate_a), sha1_of(candidate_b)
     by_fen_a = {r["fen"]: r for r in rows_by_hash[hash_a]}
     by_fen_b = {r["fen"]: r for r in rows_by_hash[hash_b]}
-    return _compare_rows(hash_a, hash_b, by_fen_a, by_fen_b, suite,
-                         n_resamples, seed, out,
-                         label_a=candidate_a, label_b=candidate_b)
+    return _compare_rows(
+        hash_a, hash_b, by_fen_a, by_fen_b, suite, n_resamples, seed, out, label_a=candidate_a, label_b=candidate_b
+    )
 
 
-def compare_by_hash(hash_a, hash_b, suite_file=SUITE_DEFAULT, out=COMPARISON_DEFAULT,
-                    n_resamples=10000, seed=7):
+def compare_by_hash(hash_a, hash_b, suite_file=SUITE_DEFAULT, out=COMPARISON_DEFAULT, n_resamples=10000, seed=7):
     """Paired comparison from stored dashboard rows ONLY — no files needed.
 
     For anchors whose checkpoint files were deleted by the old keep_last=3
@@ -510,17 +523,14 @@ def compare_by_hash(hash_a, hash_b, suite_file=SUITE_DEFAULT, out=COMPARISON_DEF
     for h in (hash_a, hash_b):
         if h not in rows_by_hash or not rows_by_hash[h]:
             raise SystemExit(
-                f"[compare-by-hash] no dashboard rows for {h[:8]} (full hash {h}); "
-                f"cannot compare without files"
+                f"[compare-by-hash] no dashboard rows for {h[:8]} (full hash {h}); cannot compare without files"
             )
     by_fen_a = {r["fen"]: r for r in rows_by_hash[hash_a]}
     by_fen_b = {r["fen"]: r for r in rows_by_hash[hash_b]}
-    return _compare_rows(hash_a, hash_b, by_fen_a, by_fen_b, suite,
-                         n_resamples, seed, out)
+    return _compare_rows(hash_a, hash_b, by_fen_a, by_fen_b, suite, n_resamples, seed, out)
 
 
-def _compare_rows(hash_a, hash_b, by_fen_a, by_fen_b, suite, n_resamples, seed, out,
-                  label_a=None, label_b=None):
+def _compare_rows(hash_a, hash_b, by_fen_a, by_fen_b, suite, n_resamples, seed, out, label_a=None, label_b=None):
 
     def position_metrics(fen):
         return {m: (by_fen_a[fen][m], by_fen_b[fen][m]) for m in COMPARISON_METRICS}
@@ -558,8 +568,11 @@ def _compare_rows(hash_a, hash_b, by_fen_a, by_fen_b, suite, n_resamples, seed, 
         ci = bootstrap_ci(deltas[metric], n_resamples=n_resamples, seed=seed)
         result["metrics"][metric] = {
             "direction": COMPARISON_METRICS[metric],
-            "improve": improve, "tie": tie, "worsen": worsen,
-            "distribution": dist, "bootstrap_ci": ci,
+            "improve": improve,
+            "tie": tie,
+            "worsen": worsen,
+            "distribution": dist,
+            "bootstrap_ci": ci,
             "baseline_median": round(float(base), 5),
         }
         print(
@@ -574,15 +587,18 @@ def _compare_rows(hash_a, hash_b, by_fen_a, by_fen_b, suite, n_resamples, seed, 
         print(f"  stratum {stratum}: n={len(fens)}")
         for metric in COMPARISON_METRICS:
             sub = {f: deltas[metric][f] for f in fens}
-            improve, tie, worsen = classify_deltas(sub, metric, float(
-                np.median([by_fen_a[f][metric] for f in fens])
-            ))
+            improve, tie, worsen = classify_deltas(sub, metric, float(np.median([by_fen_a[f][metric] for f in fens])))
             ci = bootstrap_ci(sub, n_resamples=n_resamples, seed=seed)
             result["strata"][stratum][metric] = {
-                "improve": improve, "tie": tie, "worsen": worsen, "bootstrap_ci": ci,
+                "improve": improve,
+                "tie": tie,
+                "worsen": worsen,
+                "bootstrap_ci": ci,
             }
-            print(f"    {metric:16s} impr={improve:3d} tie={tie:3d} wors={worsen:3d} "
-                  f"bootCI=[{ci['lo']:.4f},{ci['hi']:.4f}]")
+            print(
+                f"    {metric:16s} impr={improve:3d} tie={tie:3d} wors={worsen:3d} "
+                f"bootCI=[{ci['lo']:.4f},{ci['hi']:.4f}]"
+            )
     with open(out, "a", encoding="utf-8") as f:
         f.write(json.dumps(result, sort_keys=True) + "\n")
     print(f"Comparison appended to {out}")
@@ -660,8 +676,7 @@ def leakage_check(suite_file=SUITE_DEFAULT, iter_dirs=None):
     if iter_dirs is None:
         iter_dirs = sorted(d for d in _glob.glob("datasets/iter*") if os.path.isdir(d))
     suite_states = {
-        _enc.encode_board(chess.variant.AntichessBoard(p["fen"])).tobytes(): p["fen"]
-        for p in suite["positions"]
+        _enc.encode_board(chess.variant.AntichessBoard(p["fen"])).tobytes(): p["fen"] for p in suite["positions"]
     }
     overlaps = []
     checked = 0
@@ -675,8 +690,7 @@ def leakage_check(suite_file=SUITE_DEFAULT, iter_dirs=None):
             for state in cd.states:
                 checked += 1
                 if state.tobytes() in suite_states:
-                    overlaps.append({"dir": d, "shard": os.path.basename(shard),
-                                     "fen": suite_states[state.tobytes()]})
+                    overlaps.append({"dir": d, "shard": os.path.basename(shard), "fen": suite_states[state.tobytes()]})
     result = {
         "suite_hash": suite.get("suite_hash"),
         "suite_positions": len(suite_states),
@@ -684,8 +698,10 @@ def leakage_check(suite_file=SUITE_DEFAULT, iter_dirs=None):
         "exact_overlaps": overlaps,
         "overlap_count": len(overlaps),
     }
-    print(f"[leakage] suite={result['suite_hash']} positions={result['suite_positions']} "
-          f"training_states_checked={checked} exact_overlaps={len(overlaps)}")
+    print(
+        f"[leakage] suite={result['suite_hash']} positions={result['suite_positions']} "
+        f"training_states_checked={checked} exact_overlaps={len(overlaps)}"
+    )
     for o in overlaps:
         print(f"  OVERLAP: {o}")
     with open("leakage_check.jsonl", "a", encoding="utf-8") as f:
@@ -704,34 +720,47 @@ def main():
     parser.add_argument("--games", type=int, default=20)
     parser.add_argument("--max-positions", type=int, default=150)
     parser.add_argument("--out", default=DASHBOARD_DEFAULT)
-    parser.add_argument("--compare", nargs=2, metavar=("CAND_A", "CAND_B"),
-                        help="paired per-position comparison of two candidates")
-    parser.add_argument("--compare-hashes", nargs=2, metavar=("HASH_A", "HASH_B"),
-                        help="paired comparison from stored dashboard rows only "
-                        "(for anchors whose files were deleted)")
+    parser.add_argument(
+        "--compare", nargs=2, metavar=("CAND_A", "CAND_B"), help="paired per-position comparison of two candidates"
+    )
+    parser.add_argument(
+        "--compare-hashes",
+        nargs=2,
+        metavar=("HASH_A", "HASH_B"),
+        help="paired comparison from stored dashboard rows only (for anchors whose files were deleted)",
+    )
     parser.add_argument("--compare-resamples", type=int, default=10000)
     parser.add_argument("--compare-seed", type=int, default=7)
     parser.add_argument("--holdout", default=None, help="frozen-holdout diagnostics for a candidate")
-    parser.add_argument("--leakage-check", action="store_true",
-                        help="exact-state overlap between the suite and the training shards")
+    parser.add_argument(
+        "--leakage-check", action="store_true", help="exact-state overlap between the suite and the training shards"
+    )
     args = parser.parse_args()
     if args.build_suite:
         build_suite(
-            args.ref_ckpt, out=args.suite,
-            reference_reads=args.reference_reads, games=args.games,
+            args.ref_ckpt,
+            out=args.suite,
+            reference_reads=args.reference_reads,
+            games=args.games,
             max_positions=args.max_positions,
         )
     if args.score_candidate:
         score_candidate(args.score_candidate, suite_file=args.suite, reads=args.reads, out=args.out)
     if args.compare:
         compare_candidates(
-            args.compare[0], args.compare[1], suite_file=args.suite,
-            n_resamples=args.compare_resamples, seed=args.compare_seed,
+            args.compare[0],
+            args.compare[1],
+            suite_file=args.suite,
+            n_resamples=args.compare_resamples,
+            seed=args.compare_seed,
         )
     if args.compare_hashes:
         compare_by_hash(
-            args.compare_hashes[0], args.compare_hashes[1], suite_file=args.suite,
-            n_resamples=args.compare_resamples, seed=args.compare_seed,
+            args.compare_hashes[0],
+            args.compare_hashes[1],
+            suite_file=args.suite,
+            n_resamples=args.compare_resamples,
+            seed=args.compare_seed,
         )
     if args.holdout:
         holdout_diagnostic(args.holdout)

@@ -66,6 +66,13 @@ class MCTSSettings:
     selfplay_value_weight_ramp_per_iter: float = 0.02
     selfplay_value_weight_max: float = 1.0
     add_root_noise: bool = True
+    # Forced-root fast path (native backend only): a nonterminal root with
+    # exactly one legal move is resolved with a single simulation (evaluate
+    # the forced child once; policy one-hot; q is a 1-simulation estimate).
+    # Default False preserves the normal read budget everywhere — callers that
+    # need a deeply-searched root value (self-play q labels) must opt in
+    # explicitly because the q label semantics change.
+    forced_root_fast_path: bool = False
     self_play_temperature: float = 1.0
     temperature_moves: int = 12
     virtual_loss: float = 1.0
@@ -530,6 +537,4 @@ def _load_confirmation_contract(experiments_raw: dict) -> ConfirmationContractSe
     raw = experiments_raw.get("position_sampling_confirmation")
     if not isinstance(raw, dict) or len(raw) == 0:
         return None
-    return ConfirmationContractSettings(
-        **_filter_for_dataclass(ConfirmationContractSettings, raw)
-    )
+    return ConfirmationContractSettings(**_filter_for_dataclass(ConfirmationContractSettings, raw))

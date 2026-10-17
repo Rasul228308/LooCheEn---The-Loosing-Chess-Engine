@@ -55,9 +55,7 @@ class TestEvenlySpacedKeepTests:
         assert len(kept) == 40
         assert kept[0] == "ply0" and kept[-1] == "ply72"
 
-    @pytest.mark.parametrize(
-        "n", [0, 1, 2, 39, 40, 41, 42, 69, 70, 71, 100, 101, 1000]
-    )
+    @pytest.mark.parametrize("n", [0, 1, 2, 39, 40, 41, 42, 69, 70, 71, 100, 101, 1000])
     def test_full_invariant_matrix(self, n):
         """Reviewer matrix: lengths below/equal/above the 40 cap."""
         k = 40
@@ -75,7 +73,7 @@ class TestEvenlySpacedKeepTests:
         """Row selection must never misalign the sparse CSR policy triple."""
         import numpy as np
 
-        from search.mcts_legacy import save_as_npz
+        from search.common import save_as_npz
 
         n = 73
         rows = []
@@ -121,7 +119,7 @@ class TestEvenlySpacedKeepTests:
             assert np.allclose(sel["policy_probs"][s0:s1], full["policy_probs"][f0:f1])
         # Sampled policy mass sums to 1 per row (targets, not softmax outputs).
         for j in range(40):
-            assert abs(float(np.sum(sel["policy_probs"][row_ptr[j]:row_ptr[j + 1]])) - 1.0) < 1e-6
+            assert abs(float(np.sum(sel["policy_probs"][row_ptr[j] : row_ptr[j + 1]])) - 1.0) < 1e-6
 
 
 # ---------------------------------------------------------------------------
@@ -198,10 +196,7 @@ def test_verify_checkpoint_sha256_fails_closed(anchor_tmp):
 def _fake_arm_manifest(exp, arm_id, verified_depths):
     path = os.path.join(exp, arm_id, "arm_manifest.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    depths = [
-        {"depth": d, "global_iteration": 235 + d, "verified": True}
-        for d in verified_depths
-    ]
+    depths = [{"depth": d, "global_iteration": 235 + d, "verified": True} for d in verified_depths]
     with open(path, "w", encoding="utf-8") as f:
         json.dump({"arm_id": arm_id, "depths": depths}, f)
 
@@ -228,7 +223,7 @@ def test_pending_resumes_from_partial_evidence(tmp_path):
 
     exp = str(tmp_path)
     _fake_arm_manifest(exp, ARM_ORDER[0], [1])  # control depth 1 done
-    _fake_arm_manifest(exp, ARM_ORDER[1], [])   # candidate untouched
+    _fake_arm_manifest(exp, ARM_ORDER[1], [])  # candidate untouched
     pending = _plan_pending(exp, depths=5)
     assert pending[0] == (ARM_ORDER[1], 1)  # interleave picks the missing arm first
     assert (ARM_ORDER[0], 2) in pending
@@ -238,7 +233,7 @@ def test_recipe_fields_config_and_env_override():
     import os
 
     from config import MCTSSettings, load_config
-    from search.mcts_legacy import _mcts_params
+    from search.common import _mcts_params
 
     cfg = load_config()
     assert cfg.mcts.max_positions_per_game == 0
@@ -373,9 +368,7 @@ def test_build_arm_root_mirrors_and_seeds(monkeypatch, tmp_path):
         assert os.path.isdir(os.path.join(arm, "datasets", "watkins"))
         assert os.path.isdir(os.path.join(arm, "datasets", "iter235"))
         human = os.path.join(arm, "datasets", "human_antichess_strict")
-        assert all(
-            os.path.exists(os.path.join(human, f"human_shard_{i:06d}.npz")) for i in range(3)
-        )
+        assert all(os.path.exists(os.path.join(human, f"human_shard_{i:06d}.npz")) for i in range(3))
         # mirrored bytes match the frozen lichess pool source
         src_shard = os.path.join(str(prod), "datasets", "human_antichess_strict", "human_shard_000000.npz")
         dst_shard = os.path.join(human, "human_shard_000000.npz")
@@ -614,8 +607,12 @@ def test_command_extend_refuses_when_source_depths_missing(monkeypatch, tmp_path
 
     monkeypatch.setattr(ab, "EXP_BASE", str(tmp_path / "experiments"))
     args = argparse.Namespace(
-        from_exp=str(src), run_id="audited_c20", from_depth=10, depths=20,
-        expect_sample40_c10_sha=None, expect_control_c10_sha=None,
+        from_exp=str(src),
+        run_id="audited_c20",
+        from_depth=10,
+        depths=20,
+        expect_sample40_c10_sha=None,
+        expect_control_c10_sha=None,
     )
     with pytest.raises(SystemExit):
         ab._command_extend(args)

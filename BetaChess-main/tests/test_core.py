@@ -15,12 +15,8 @@ import encoding
 from evaluation import arena as evaluation
 from evaluation.endgame import _wdl_true_classes
 from search import (
-    UNKNOWN_TERMINAL_VALUE,
-    DummyNode,
     MCTSProfiler,
     UCT_search,
-    UCTNode,
-    _evaluate_leaf_batch,
     terminal_value,
     white_result_value,
 )
@@ -39,16 +35,6 @@ class UniformNet(torch.nn.Module):
         value[:, 1] = 1.0
         moves_left = torch.zeros((batch_size, 1), dtype=torch.float32, device=x.device)
         return policy, value, moves_left
-
-
-class CountingUniformNet(UniformNet):
-    def __init__(self):
-        super().__init__()
-        self.rows_seen = 0
-
-    def forward(self, x):
-        self.rows_seen += int(x.shape[0])
-        return super().forward(x)
 
 
 class EncodingTests(unittest.TestCase):
@@ -120,33 +106,12 @@ class MCTSTests(unittest.TestCase):
         self.assertIn("network_inference", phases)
         self.assertIn("backup", phases)
 
-    def test_pending_leaf_batch_deduplicates_network_inputs(self):
-        board = chess.variant.AntichessBoard()
-        net = CountingUniformNet()
-        profiler = MCTSProfiler()
-        root = UCTNode(
-            board,
-            move=None,
-            parent=DummyNode(),
-            search_mode="eval",
-            profiler=profiler,
-        )
-
-        _evaluate_leaf_batch([root, root, root], net, profiler=profiler)
-
-        self.assertEqual(net.rows_seen, 1)
-        self.assertEqual(profiler.counts["requested_leaf_evaluations"], 3)
-        self.assertEqual(profiler.counts["network_leaf_evaluations"], 1)
-        self.assertEqual(profiler.counts["deduplicated_pending_leaf"], 2)
-        self.assertTrue(root.is_expanded)
-
     def test_node_terminal_value_is_cached(self):
+        # Legacy UCTNode was retired; terminal caching now lives in the native
+        # Rust search (SearchNode::terminal_value). The native-side behavior is
+        # covered by the terminal-root tests in tests/test_native.py.
         board = chess.variant.AntichessBoard.empty()
-        node = UCTNode(board, move=None, parent=DummyNode())
-
-        self.assertEqual(node.get_terminal_value(), 1.0)
-        self.assertIsNot(node._terminal_value, UNKNOWN_TERMINAL_VALUE)
-        self.assertEqual(node.get_terminal_value(), 1.0)
+        self.assertEqual(terminal_value(board), 1.0)
 
 
 class EvaluationTests(unittest.TestCase):
@@ -341,9 +306,7 @@ class TrainingDataTests(unittest.TestCase):
         self.assertEqual(len(limited) - int(lichess_mask.sum()), 10)
 
         only_lichess_cd = beta_chess.rows_to_columnar(
-            beta_chess._coerce_dataset_rows(
-                [[state, move_index, 0.0, "lichess", 0.15, 0.0] for _ in range(100)]
-            )
+            beta_chess._coerce_dataset_rows([[state, move_index, 0.0, "lichess", 0.15, 0.0] for _ in range(100)])
         )
         limited_single = beta_chess.apply_source_fraction_limits_columnar(
             only_lichess_cd, fraction_limits=fraction_limits
