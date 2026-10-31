@@ -96,8 +96,11 @@ task's diff (isolated tree has zero `eval_key` references). Owning session to re
 
 **Correction (2026-10-31):** this benchmark never called `.cuda()`; `ChessNet()`
 stayed on CPU and `_make_infer` selected `params[0].device` (CPU). The "CUDA"
-wording below is therefore inaccurate. A matched WSL diagnostic measured CPU vs
-CUDA on the same host; see `REPORTS/tt_clock_fix/WSL_PERF_DIAGNOSTIC.md`.
+wording below is therefore inaccurate, and these Windows rows are CPU rows. A
+corrected four-arm benchmark (Windows CPU, WSL CPU, Windows CUDA, WSL CUDA) with
+the same checkpoint and matched search work supersedes the old environment
+claims; see `REPORTS/tt_clock_fix/WSL_PERF_DIAGNOSTIC.md` and
+`REPORTS/tt_clock_fix/benchmark_corrected.json`.
 
 Method: `tools/benchmark_search_fast_path.py`, untrained ChessNet (random weights —
 wall time and counters characterize the search loop, not policy quality), batch 16.

@@ -3,7 +3,8 @@
 Separates, for one deterministic mock evaluator (halfmove-clock plane, so every
 search does real work):
 
-1. handle construction  - one-time fingerprint + signature + native UctSearch build,
+1. handle construction  - first (includes one-time native init) and steady handles,
+   plus the fingerprint and signature sub-steps at the same boundaries,
 2. unchanged-model checks - steady-state fast-signature guard per search,
 3. identical-reload rehashing - content re-hash after an accepted identical
    ``load_state_dict`` (suspicious fast mismatch -> equal bytes -> accept),
@@ -15,6 +16,8 @@ Usage (from BetaChess-main/):
     python REPORTS/tt_clock_fix/fingerprint_overhead.py
 """
 
+import contextlib
+import io
 import json
 import platform
 import sys
@@ -22,13 +25,21 @@ import time
 
 sys.path.insert(0, ".")
 
-import chess  # noqa: E402
-import chess.variant  # noqa: E402
-import numpy as np  # noqa: E402
-import torch  # noqa: E402
+# Import-time hardware detection prints to stdout; keep the artifact pure JSON.
+_import_stdout = io.StringIO()
+with contextlib.redirect_stdout(_import_stdout):
+    import chess  # noqa: E402
+    import chess.variant  # noqa: E402
+    import numpy as np  # noqa: E402
+    import torch  # noqa: E402
 
-from search.native_search import NativeSearchHandle  # noqa: E402
-from tests.test_evaluator_generation import ClockQNet, _params  # noqa: E402
+    from search.native_search import (  # noqa: E402
+        NativeSearchHandle,
+        _fast_signature,
+        _registered_tensors,
+        _state_fingerprint,
+    )
+    from tests.test_evaluator_generation import ClockQNet, _params  # noqa: E402
 
 
 def _ms(fn):
@@ -52,11 +63,38 @@ def run_all():
         # runs forward under torch.inference_mode on CPU tensors).
     }
 
-    # 1. Construction: one-time fingerprint + signature + native UctSearch build.
+    # Resolve params outside the construction boundary. The first _params()
+    # call loads config and the resource plan; that one-time cost was
+    # previously charged to handle construction.
+    t0 = time.perf_counter()
+    with contextlib.redirect_stdout(_import_stdout):
+        params = _params()
+    out["sections"]["params_resolution_first_ms"] = float((time.perf_counter() - t0) * 1000.0)
+
+    # 1. Construction: first and steady handles, plus the fingerprint and
+    # signature sub-steps, so no one-time setup is attributed to the guard.
     net = ClockQNet()
     t0 = time.perf_counter()
-    handle = NativeSearchHandle(net, _params())
-    out["sections"]["construction_ms"] = float((time.perf_counter() - t0) * 1000.0)
+    handle = NativeSearchHandle(net, params)
+    out["sections"]["construction_first_ms"] = float((time.perf_counter() - t0) * 1000.0)
+
+    tensors = _registered_tensors(net)
+    fingerprint = []
+    signature = []
+    steady = []
+    for _ in range(3):
+        elapsed, _ = _ms(lambda: _state_fingerprint(net))
+        fingerprint.append(elapsed)
+        elapsed, _ = _ms(lambda: _fast_signature(net, tensors))
+        signature.append(elapsed)
+        elapsed, _ = _ms(lambda: NativeSearchHandle(net, params))
+        steady.append(elapsed)
+    out["sections"]["construction_steady_ms"] = steady
+    out["sections"]["fingerprint_ms"] = fingerprint
+    out["sections"]["signature_ms"] = signature
+    out["sections"]["construction_first_minus_steady_ms"] = out["sections"]["construction_first_ms"] - sum(
+        steady
+    ) / len(steady)
 
     # 2. Unchanged-model checks: steady-state fast-signature guard per search.
     board = chess.variant.AntichessBoard()
@@ -84,6 +122,34 @@ def run_all():
         elapsed, _ = _ms(lambda: handle_iv.search(board, 8, False, "eval"))
         fallback.append(elapsed)
     out["sections"]["versionless_fallback_per_search_ms"] = fallback
+
+    # 5. Real 166-tensor ChessNet: the mock above isolates the guard, but the
+    # production model's fingerprint cost is what cold handles pay.
+    from beta_chess.model import ChessNet  # noqa: E402
+
+    real = {}
+    for device in ("cpu", "cuda"):
+        if device == "cuda" and not torch.cuda.is_available():
+            real[device] = {"available": False}
+            continue
+        torch.manual_seed(0)
+        real_net = ChessNet().eval().to(device)
+        real_tensors = _registered_tensors(real_net)
+        fp = []
+        handles = []
+        for _ in range(3):
+            elapsed, _ = _ms(lambda net=real_net: _state_fingerprint(net))
+            fp.append(elapsed)
+            elapsed, _ = _ms(lambda net=real_net: NativeSearchHandle(net, params))
+            handles.append(elapsed)
+        real[device] = {
+            "available": True,
+            "n_tensors": len(real_tensors),
+            "n_params": int(sum(t.numel() for t in real_tensors.values())),
+            "fingerprint_ms": fp,
+            "handle_ms": handles,
+        }
+    out["sections"]["real_net"] = real
 
     return out
 

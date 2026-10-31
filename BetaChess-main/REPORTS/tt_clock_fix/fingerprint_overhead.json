@@ -1,18 +1,66 @@
 {
-  "task": "contract-a-python-hardening-fingerprint-overhead",
   "sections": {
-    "construction_ms": 630.3050989999974,
-    "unchanged_model_checks_per_search_ms": [
-      2.042900000105874,
-      3.8895000002412417,
-      3.4536000002844958
+    "params_resolution_first_ms": 652.0953960007319,
+    "construction_first_ms": 0.25579999964975286,
+    "construction_steady_ms": [
+      0.09800000043469481,
+      0.09060000047611538,
+      0.08819999857223593
     ],
-    "identical_reload_rehash_ms": 1.7008999998324725,
-    "versionless_construction_ms": 0.3904000000147789,
+    "fingerprint_ms": [
+      0.08309999975608662,
+      0.0686999992467463,
+      0.11690000064845663
+    ],
+    "signature_ms": [
+      0.011099999028374441,
+      0.0075000007200287655,
+      0.009900000804918818
+    ],
+    "construction_first_minus_steady_ms": 0.16353333315540414,
+    "unchanged_model_checks_per_search_ms": [
+      1.7597000005480368,
+      0.8749000007810537,
+      0.4078999991179444
+    ],
+    "identical_reload_rehash_ms": 0.45420000060403254,
+    "versionless_construction_ms": 0.3250999998272164,
     "versionless_fallback_per_search_ms": [
-      0.8026999998946849,
-      0.6149999999252032
-    ]
+      0.720599999112892,
+      0.6114999996498227
+    ],
+    "real_net": {
+      "cpu": {
+        "available": true,
+        "n_tensors": 166,
+        "n_params": 2748385,
+        "fingerprint_ms": [
+          28.007099999740603,
+          27.029900000343332,
+          26.054298999952152
+        ],
+        "handle_ms": [
+          27.387000000089756,
+          28.26660000027914,
+          28.13349999996717
+        ]
+      },
+      "cuda": {
+        "available": true,
+        "n_tensors": 166,
+        "n_params": 2748385,
+        "fingerprint_ms": [
+          59.067899999718065,
+          50.74430000058783,
+          47.21019899989187
+        ],
+        "handle_ms": [
+          57.51609899925825,
+          50.188699999125674,
+          51.468199999362696
+        ]
+      }
+    }
   },
   "environment": {
     "python": "3.14.4",
