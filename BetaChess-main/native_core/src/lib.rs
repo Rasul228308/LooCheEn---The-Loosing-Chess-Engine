@@ -172,6 +172,13 @@ impl UctSearch {
         }
     }
 
+    /// Accepted subtree-reuse promotions since this UctSearch was created.
+    /// Read-only diagnostic counter; increments only when ``advance`` promotes
+    /// an explored child to the new root.
+    fn reuse_count(&self) -> u64 {
+        self.search.as_ref().map(|s| s.reuse_count()).unwrap_or(0)
+    }
+
     /// Root node slot arrays (action_idxes, priors, visits) as numpy arrays,
     /// for a UCTNode-compatible read surface.
     fn root_stats<'py>(

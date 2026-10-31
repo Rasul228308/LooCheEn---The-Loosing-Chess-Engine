@@ -230,6 +230,8 @@ pub struct Search {
     t_terminal: f64,
     t_best_move: f64,
     inference_count: u64,
+    /// Accepted subtree-reuse promotions (read-only diagnostic accessor).
+    reuse_count: u64,
 }
 
 pub struct SearchOutput {
@@ -269,6 +271,7 @@ impl Search {
             t_terminal: 0.0,
             t_best_move: 0.0,
             inference_count: 0,
+            reuse_count: 0,
         }
     }
 
@@ -375,6 +378,7 @@ impl Search {
                     self.root_visits = child_visits_sum.max(1.0);
                     self.root_total = child_total;
                     self.root = child;
+                    self.reuse_count += 1;
                     return;
                 }
             }
@@ -881,6 +885,11 @@ impl Search {
             }
         }
         Ok(())
+    }
+
+    /// Accepted subtree-reuse promotions (diagnostic, no behavioural effect).
+    pub fn reuse_count(&self) -> u64 {
+        self.reuse_count
     }
 
     /// Current root node's slot arrays (action_idxes, priors, visits). Used to
