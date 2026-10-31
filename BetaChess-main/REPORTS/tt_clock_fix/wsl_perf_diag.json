@@ -1,0 +1,155 @@
+{
+ "task": "wsl-vs-windows-native-performance-diagnostic",
+ "date": "2026-10-31",
+ "head": "e46604d",
+ "environment": {
+  "cpu": "Intel Core i5-7500 4c/4t (host reports 3401/3401 MHz)",
+  "wsl": "WSL2 6.18.54.1, 4 vCPU, 16GB (host 32GB)",
+  "gpu": "NVIDIA GeForce RTX 2070 8GB, driver 560.94, CUDA 12.6, PCIe gen3 x4 (max x16 reported)",
+  "python": "3.14.4",
+  "torch": "2.14.1+cu126",
+  "cudnn": "91002"
+ },
+ "finding": "The benchmark never used CUDA: ChessNet() stays on CPU in tools/benchmark_search_fast_path.py (also at baseline b4ef8a6). The earlier WSL-vs-Windows table compares CPU vs CPU.",
+ "benchmark_medians_ms": {
+  "few/200/0/cold": {
+   "win_cpu_ms": 437.8,
+   "wsl_cpu_ms": 880.9,
+   "wsl_cuda_ms": 91.02
+  },
+  "few/200/0/warm": {
+   "win_cpu_ms": 260.75,
+   "wsl_cpu_ms": 392.38,
+   "wsl_cuda_ms": 81.33
+  },
+  "few/64/0/cold": {
+   "win_cpu_ms": 183.46,
+   "wsl_cpu_ms": 347.48,
+   "wsl_cuda_ms": 34.64
+  },
+  "few/64/0/warm": {
+   "win_cpu_ms": 88.38,
+   "wsl_cpu_ms": 237.68,
+   "wsl_cuda_ms": 27.12
+  },
+  "forced/200/0/cold": {
+   "win_cpu_ms": 381.42,
+   "wsl_cpu_ms": 755.53,
+   "wsl_cuda_ms": 84.85
+  },
+  "forced/200/0/warm": {
+   "win_cpu_ms": 54.88,
+   "wsl_cpu_ms": 250.26,
+   "wsl_cuda_ms": 34.02
+  },
+  "forced/200/1/cold": {
+   "win_cpu_ms": 10.59,
+   "wsl_cpu_ms": 5.57,
+   "wsl_cuda_ms": 7.37
+  },
+  "forced/200/1/warm": {
+   "win_cpu_ms": 0.02,
+   "wsl_cpu_ms": 0.61,
+   "wsl_cuda_ms": 0.6
+  },
+  "forced/64/0/cold": {
+   "win_cpu_ms": 114.98,
+   "wsl_cpu_ms": 284.63,
+   "wsl_cuda_ms": 33.34
+  },
+  "forced/64/0/warm": {
+   "win_cpu_ms": 44.11,
+   "wsl_cpu_ms": 61.99,
+   "wsl_cuda_ms": 21.59
+  },
+  "forced/64/1/cold": {
+   "win_cpu_ms": 12.73,
+   "wsl_cpu_ms": 5.52,
+   "wsl_cuda_ms": 7.74
+  },
+  "forced/64/1/warm": {
+   "win_cpu_ms": 0.02,
+   "wsl_cpu_ms": 0.58,
+   "wsl_cuda_ms": 0.66
+  },
+  "many/200/0/cold": {
+   "win_cpu_ms": 1389.64,
+   "wsl_cpu_ms": 1080.02,
+   "wsl_cuda_ms": 101.53
+  },
+  "many/200/0/warm": {
+   "win_cpu_ms": 732.24,
+   "wsl_cpu_ms": 1066.39,
+   "wsl_cuda_ms": 96.61
+  },
+  "many/64/0/cold": {
+   "win_cpu_ms": 210.6,
+   "wsl_cpu_ms": 338.49,
+   "wsl_cuda_ms": 34.72
+  },
+  "many/64/0/warm": {
+   "win_cpu_ms": 197.63,
+   "wsl_cpu_ms": 386.62,
+   "wsl_cuda_ms": 29.31
+  }
+ },
+ "cuda_vs_wsl_cpu": {
+  "few/200/0/cold": 9.68,
+  "few/200/0/warm": 4.82,
+  "few/64/0/cold": 10.03,
+  "few/64/0/warm": 8.76,
+  "forced/200/0/cold": 8.9,
+  "forced/200/0/warm": 7.36,
+  "forced/200/1/cold": 0.76,
+  "forced/200/1/warm": 1.02,
+  "forced/64/0/cold": 8.54,
+  "forced/64/0/warm": 2.87,
+  "forced/64/1/cold": 0.71,
+  "forced/64/1/warm": 0.88,
+  "many/200/0/cold": 10.64,
+  "many/200/0/warm": 11.04,
+  "many/64/0/cold": 9.75,
+  "many/64/0/warm": 13.19
+ },
+ "cold_handle_init_ms": {
+  "win_cpu": 0.15,
+  "wsl_cpu": 32.18,
+  "wsl_cuda": 50.09
+ },
+ "cpu_forward_b16_ms": {
+  "threads1": 73.3,
+  "threads2": 39.3,
+  "threads4_median": 56.8,
+  "threads4_min": 28.4
+ },
+ "gpu_forward": {
+  "batch1": {
+   "wall_ms": 5.623,
+   "event_ms": 4.733
+  },
+  "batch4": {
+   "wall_ms": 5.938,
+   "event_ms": 4.889
+  },
+  "batch16": {
+   "wall_ms": 5.912,
+   "event_ms": 4.885
+  },
+  "batch64": {
+   "wall_ms": 9.513,
+   "event_ms": 8.075
+  },
+  "cpu_batch16_ms": 62.195,
+  "launch_sync_us": 63.4,
+  "launch_async_us": 9.4
+ },
+ "gpu_state_under_load": {
+  "sm_mhz": 1410,
+  "mem_mhz": 6801,
+  "power_w": 47.2,
+  "power_limit_w": 175,
+  "util_pct": "9-29",
+  "throttle": "none observed"
+ },
+ "variance_note": "forced/64 cold CPU rows in one run ranged 101-600 ms for identical work; host contention dominates. Medians only."
+}
