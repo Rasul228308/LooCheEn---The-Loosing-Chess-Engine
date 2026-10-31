@@ -1,0 +1,208 @@
+{
+ "task": "raw-ep eval_key fix - behaviour/speed comparison (2 repetitions per build)",
+ "date": "2026-10-31",
+ "commits": {
+  "base": "3ad68fc",
+  "python_contract_a_hardening": "eeaae98",
+  "native_raw_ep": "fdd5dcf"
+ },
+ "environment": {
+  "python": "3.14.4",
+  "numpy": "2.5.4",
+  "reads": 64,
+  "seed": 0
+ },
+ "clock_benchmark": {
+  "old_b4ef8a6": {
+   "commit": "b4ef8a6",
+   "so_sha256": "ca69c0e96b8524dfd23e2491ce86a3d9eb9e21726b1abc43625a0048bcaf14f0",
+   "s1_total_wall_ms_median": 3.658,
+   "s1_inference_counts": {
+    "startpos_c0": 21,
+    "startpos_c60": 21,
+    "startpos_c98": 1,
+    "quiet_kp_c0": 7,
+    "continuation": 30
+   },
+   "s2_cross_clock_step2": {
+    "inference_count": [
+     64,
+     64
+    ],
+    "q": [
+     0.0,
+     0.0
+    ],
+    "matches_fresh": [
+     false,
+     false
+    ]
+   },
+   "s3_same_clock_repeat_inference": [
+    [
+     21,
+     64
+    ],
+    [
+     21,
+     64
+    ]
+   ],
+   "s4_continuation_repeat_inference": [
+    [
+     30,
+     56
+    ],
+    [
+     30,
+     56
+    ]
+   ]
+  },
+  "clock_378cbed": {
+   "commit": "378cbed",
+   "so_sha256": "a46b829a9f7de11bc97e2fcfc61b834af94e899a48f48712fb6f63c1002ebe45",
+   "s1_total_wall_ms_median": 3.699,
+   "s1_inference_counts": {
+    "startpos_c0": 21,
+    "startpos_c60": 21,
+    "startpos_c98": 1,
+    "quiet_kp_c0": 7,
+    "continuation": 30
+   },
+   "s2_cross_clock_step2": {
+    "inference_count": [
+     21,
+     21
+    ],
+    "q": [
+     0.286094,
+     0.286094
+    ],
+    "matches_fresh": [
+     true,
+     true
+    ]
+   },
+   "s3_same_clock_repeat_inference": [
+    [
+     21,
+     64
+    ],
+    [
+     21,
+     64
+    ]
+   ],
+   "s4_continuation_repeat_inference": [
+    [
+     30,
+     56
+    ],
+    [
+     30,
+     56
+    ]
+   ]
+  },
+  "ep_fdd5dcf": {
+   "commit": "fdd5dcf",
+   "so_sha256": "ef08a13733b59932dbe4c423b9d04ddf8467324fa5fa18b637e293f75470166d",
+   "s1_total_wall_ms_median": 3.697,
+   "s1_inference_counts": {
+    "startpos_c0": 21,
+    "startpos_c60": 21,
+    "startpos_c98": 1,
+    "quiet_kp_c0": 7,
+    "continuation": 30
+   },
+   "s2_cross_clock_step2": {
+    "inference_count": [
+     21,
+     21
+    ],
+    "q": [
+     0.286094,
+     0.286094
+    ],
+    "matches_fresh": [
+     true,
+     true
+    ]
+   },
+   "s3_same_clock_repeat_inference": [
+    [
+     21,
+     64
+    ],
+    [
+     21,
+     64
+    ]
+   ],
+   "s4_continuation_repeat_inference": [
+    [
+     30,
+     56
+    ],
+    [
+     30,
+     56
+    ]
+   ]
+  }
+ },
+ "raw_ep_cross_state_probe": {
+  "old_b4ef8a6": {
+   "so_sha256": "ca69c0e96b8524dfd23e2491ce86a3d9eb9e21726b1abc43625a0048bcaf14f0",
+   "cross_state_warm_inference": [
+    30,
+    30
+   ],
+   "cross_state_fresh_inference": [
+    6,
+    6
+   ],
+   "cross_state_warm_wall_ms": [
+    0.766,
+    1.009
+   ],
+   "cross_state_same_policy_as_fresh": [
+    false,
+    false
+   ],
+   "raw_state_q": [
+    -0.015625,
+    -0.015625
+   ]
+  },
+  "ep_fdd5dcf": {
+   "so_sha256": "ef08a13733b59932dbe4c423b9d04ddf8467324fa5fa18b637e293f75470166d",
+   "cross_state_warm_inference": [
+    6,
+    6
+   ],
+   "cross_state_fresh_inference": [
+    6,
+    6
+   ],
+   "cross_state_warm_wall_ms": [
+    0.202,
+    0.212
+   ],
+   "cross_state_same_policy_as_fresh": [
+    true,
+    true
+   ],
+   "raw_state_q": [
+    -0.015625,
+    -0.015625
+   ]
+  }
+ },
+ "reading": {
+  "clock": "old reuses the clock-0 tree for clock-60 (inf=64, q=0, != fresh); both fixed builds rebuild (inf=21, q=0.2861, == fresh).",
+  "raw_ep": "old warm raw-ep->no-ep request reuses the retained tree (policy != fresh, inf=30 vs fresh 6); fixed build rebuilds and matches fresh (policy == fresh, inf=6). The fix removes wrong reuse and, in this transition, performs 5x fewer NN evals than the wrong-reuse path.",
+  "latency": "S1 total wall time is equal within noise (3.7 ms across all builds); the added eval_key XOR is not measurable."
+ }
+}
