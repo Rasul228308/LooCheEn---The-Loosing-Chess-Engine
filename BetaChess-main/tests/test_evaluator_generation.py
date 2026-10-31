@@ -33,7 +33,13 @@ except ImportError:  # pragma: no cover - native wheel not built
 
 import encoding
 from search import UCT_search, _mcts_params
-from search.native_search import NativeSearchHandle
+from search.native_search import (
+    NativeSearchHandle,
+    _registered_tensors,
+    _state_fingerprint,
+    _tensor_hash_bytes,
+    _version_tracking_available,
+)
 
 NUM_READS = 32
 
@@ -50,6 +56,27 @@ class ClockQNet(torch.nn.Module):
         super().__init__()
         self.gain = torch.nn.Parameter(torch.tensor([float(gain)], dtype=torch.float32))
         self.register_buffer("offset", torch.tensor([float(offset)], dtype=torch.float32))
+        idx = np.arange(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
+        self.register_buffer(
+            "prior_row",
+            torch.as_tensor(1.0e-3 / (idx + 1.0), dtype=torch.float32),
+        )
+        self.eval()
+
+    def forward(self, x):
+        n = x.shape[0]
+        q = (x[:, 14].mean(dim=(1, 2)) * self.gain + self.offset).view(n, 1)
+        priors = self.prior_row.unsqueeze(0).expand(n, -1).contiguous()
+        return priors, q, None
+
+
+class _BF16ClockQNet(torch.nn.Module):
+    """Clock-plane evaluator with BF16 parameters/buffers (dtype-safe hashing)."""
+
+    def __init__(self):
+        super().__init__()
+        self.gain = torch.nn.Parameter(torch.tensor([1.0], dtype=torch.bfloat16))
+        self.register_buffer("offset", torch.tensor([0.0], dtype=torch.bfloat16))
         idx = np.arange(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
         self.register_buffer(
             "prior_row",
@@ -221,6 +248,69 @@ class EvaluatorGenerationTests(unittest.TestCase):
         self.assertNotEqual(handle_a.evaluator_fingerprint, handle_b.evaluator_fingerprint)
         _, fresh_b = _search(ClockQNet(gain=0.5))
         self.assertTrue(_same_results(_result(handle_b), _result(fresh_b)))
+
+    def test_buffer_replacement_rejected(self):
+        net = ClockQNet()
+        _, handle = _search(net)
+        net.register_buffer("offset", torch.tensor([0.25], dtype=torch.float32))
+        with self.assertRaises(RuntimeError):
+            _search(net, root=handle)
+
+    def test_assign_true_changed_values_rejected(self):
+        net = ClockQNet()
+        _, handle = _search(net)
+        state = {name: value.detach().clone() for name, value in net.state_dict().items()}
+        state["gain"] = torch.tensor([9.0], dtype=torch.float32)
+        net.load_state_dict(state, assign=True)
+        with self.assertRaises(RuntimeError):
+            _search(net, root=handle)
+
+    def test_tracked_to_versionless_transition_then_mutation_rejected(self):
+        net = ClockQNet()
+        _, handle = _search(net)
+        state = {name: value.detach().clone() for name, value in net.state_dict().items()}
+        net.load_state_dict(state)
+        _, again = _search(net, root=handle)
+        self.assertIs(again, handle)
+        # Tracked -> versionless transition: the replacement tensor is created
+        # under inference mode, so version counters are unavailable from here on.
+        with torch.inference_mode():
+            net.gain = torch.nn.Parameter(torch.tensor([2.0], dtype=torch.float32))
+        self.assertFalse(_version_tracking_available(_registered_tensors(net)))
+        with self.assertRaises(RuntimeError):
+            _search(net, root=handle)
+
+    def test_child_mode_flip_rejected(self):
+        net = torch.nn.Sequential(torch.nn.Conv2d(16, 4, 1), torch.nn.BatchNorm2d(4))
+        net.eval()
+        handle = NativeSearchHandle(net, _params())
+        net[1].train()
+        with self.assertRaises(RuntimeError) as ctx:
+            _search(net, root=handle)
+        self.assertIn("mode", str(ctx.exception).lower())
+
+    def test_bf16_fingerprint_dtype_safe_and_mutation_detected(self):
+        net = _BF16ClockQNet()
+        handle = NativeSearchHandle(net, _params())
+        self.assertIsInstance(handle.evaluator_fingerprint, str)
+        self.assertEqual(len(handle.evaluator_fingerprint), 64)
+        self.assertTrue(handle.evaluator_version_tracking)
+        with torch.no_grad():
+            net.gain.copy_(torch.tensor([2.0], dtype=torch.bfloat16))
+        with self.assertRaises(RuntimeError):
+            _search(net, root=handle)
+
+    def test_state_fingerprint_handles_scalar_noncontiguous_empty_and_bf16(self):
+        net = ClockQNet()
+        self.assertEqual(len(_state_fingerprint(net)), 64)
+        net.register_buffer("scalar_buf", torch.tensor(0.5))
+        net.register_buffer("empty_buf", torch.zeros(0))
+        net.register_buffer("strided_buf", torch.zeros(4, 4)[::2, ::2])
+        self.assertEqual(len(_state_fingerprint(net)), 64)
+        # dtype-safe byte hashing: no float32 cast, original bytes preserved
+        self.assertEqual(_tensor_hash_bytes(torch.tensor([1.0], dtype=torch.bfloat16)), b"\x80\x3f")
+        self.assertEqual(_tensor_hash_bytes(torch.tensor(2.0)), b"\x00\x00\x00\x40")
+        self.assertEqual(_tensor_hash_bytes(torch.zeros(0)), b"")
 
 
 if __name__ == "__main__":

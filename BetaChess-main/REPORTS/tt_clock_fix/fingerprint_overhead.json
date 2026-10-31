@@ -1,0 +1,25 @@
+{
+  "task": "contract-a-python-hardening-fingerprint-overhead",
+  "sections": {
+    "construction_ms": 630.3050989999974,
+    "unchanged_model_checks_per_search_ms": [
+      2.042900000105874,
+      3.8895000002412417,
+      3.4536000002844958
+    ],
+    "identical_reload_rehash_ms": 1.7008999998324725,
+    "versionless_construction_ms": 0.3904000000147789,
+    "versionless_fallback_per_search_ms": [
+      0.8026999998946849,
+      0.6149999999252032
+    ]
+  },
+  "environment": {
+    "python": "3.14.4",
+    "torch": "2.14.1+cu126",
+    "numpy": "2.5.4",
+    "platform": "Linux-6.18.54.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+    "cpu": "x86_64",
+    "cuda_available": true
+  }
+}

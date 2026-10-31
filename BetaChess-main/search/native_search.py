@@ -185,27 +185,32 @@ _TIMING_NOTE = "host-side approximate (async CUDA kernels; no cuda.synchronize f
 
 # --- Evaluator-lifetime contract (Contract A) -------------------------------
 # A NativeSearchHandle is permanently bound to (a) its original model object,
-# (b) the evaluator configuration captured at creation (training/eval mode,
-# dtype/device/shape of every registered tensor) and (c) one weight generation.
-# Cached TT/tree state is never re-labelled onto changed weights: a genuine
-# generation change raises and requires a fresh handle (``root=None``).
+# (b) the evaluator configuration captured at creation (mode-sensitive module
+# state, dtype/device/shape of every registered tensor) and (c) one weight
+# generation. Cached TT/tree state is never re-labelled onto changed weights: a
+# genuine generation change raises and requires a fresh handle (``root=None``).
 #
 # Detection layers:
 #   fast  - identity + metadata + version counters of the *registered*
 #           Parameter/buffer objects (microseconds). Covers supported routes:
 #           in-place tensor ops, ``load_state_dict`` (incl. ``assign=True``
 #           replacement), parameter/buffer object replacement, device/dtype
-#           migration and mode flips (mode is checked separately).
+#           migration and mode flips (mode is checked separately, per module).
 #   heavy - sha256 over the evaluated parameter/buffer bytes (once per handle,
 #           plus once per suspicious fast-signature mismatch). Benchmarks the
-#           by-value check, not identity.
+#           by-value check, not identity. Dtype-safe: hashes detached,
+#           contiguous CPU byte views that preserve the original dtype (BF16 is
+#           never cast to float32) plus name/shape/dtype metadata.
 #
 # Supported mutation route: ``load_state_dict`` / in-place ops on registered
 # tensors between handles (never while a handle is alive). UNSUPPORTED and
 # undetected: autograd-bypassing writes through ``tensor.data`` (verified to
 # leave ``_version`` unchanged), direct storage manipulation, and unregistered
 # attributes. Version counters are absent on inference tensors; that case
-# falls back to a full content hash on every search (slower, explicit).
+# triggers the documented content-hash fallback on every search (never a silent
+# accept). Version-tracking availability is recomputed from the currently
+# registered tensors on every verification (including after an accepted
+# identical replacement swapped in versionless tensors).
 # Inference runs synchronously (Rust ``infer`` is a blocking call), so there
 # are no queued async results; concurrent weight mutation from another thread
 # is prohibited and not protected beyond this guard.
@@ -241,15 +246,41 @@ def _registered_tensors(net):
 def _tensor_version(tensor):
     """Version counter of a registered tensor, or None if untracked
     (e.g. inference tensors: ``Inference tensors do not track version
-    counter``)."""
+    counter`` -> ``RuntimeError``; defensive for tensors without the slot)."""
     try:
         return int(tensor._version)
-    except RuntimeError:
+    except (RuntimeError, AttributeError):
+        # Inference tensors disable version-counter tracking; availability is
+        # recomputed from the live registered tensors during verification.
         return None
+
+
+def _version_tracking_available(tensors):
+    """True when every relevant registered tensor exposes a version counter.
+
+    Recomputed from the *current* registered tensor objects rather than from a
+    construction-time assumption: an accepted identical replacement may swap
+    in versionless tensors, after which the content-hash fallback must engage.
+    """
+    return all(_tensor_version(tensor) is not None for tensor in tensors.values())
 
 
 def _has_mode_sensitive_layers(net):
     return any(isinstance(module, _MODE_SENSITIVE_TYPES) for module in net.modules())
+
+
+def _mode_sensitive_state(net):
+    """Stable (module name, training flag) snapshot of mode-sensitive modules.
+
+    Covers every mode-sensitive submodule in the evaluator tree, not only the
+    top-level ``net.training`` flag, so a child-only BatchNorm/Dropout mode flip
+    is visible to the guard.
+    """
+    return tuple(
+        (name, bool(module.training))
+        for name, module in net.named_modules()
+        if isinstance(module, _MODE_SENSITIVE_TYPES)
+    )
 
 
 def _fast_signature(net, tensors):
@@ -258,6 +289,10 @@ def _fast_signature(net, tensors):
     ``tensors`` must be the dictionary returned by ``_registered_tensors``;
     the handle keeps those exact objects referenced so their ``id()`` values
     can never be recycled while the handle lives.
+
+    The mode component is the full mode-sensitive module state (module name +
+    training flag), not just ``net.training``, so a child-only BatchNorm/Dropout
+    flip is detected by the guard.
     """
     parts = []
     for name, tensor in tensors.items():
@@ -271,20 +306,39 @@ def _fast_signature(net, tensors):
                 str(tensor.device),
             )
         )
-    return (bool(net.training), tuple(parts))
+    return (_mode_sensitive_state(net), tuple(parts))
+
+
+def _tensor_hash_bytes(tensor):
+    """Detached, contiguous CPU byte view of a tensor, dtype-preserved.
+
+    Byte-level hashing (never value-level casting): keeps the original dtype
+    (including BF16/float16, which numpy cannot represent directly) without
+    casting to float32, and handles scalars, non-contiguous tensors and empty
+    tensors via ``contiguous()`` + numpy ``.tobytes()``.
+    """
+    flat = tensor.detach().cpu().contiguous()
+    if flat.dtype in (torch.bfloat16, torch.float16):
+        flat = flat.view(torch.int16)
+    return flat.numpy().tobytes()
 
 
 def _state_fingerprint(net):
     """sha256 over registered tensor names/shapes/dtypes/bytes.
 
     By-value: equal bytes on two different model objects produce the same
-    digest, but object identity is still enforced separately (Contract A)."""
+    digest, but object identity is still enforced separately (Contract A).
+
+    Dtype-safe: hashes the original dtype's byte representation (no float32
+    cast, so BF16 keeps its own bytes) alongside the existing name/shape/dtype
+    metadata.
+    """
     digest = hashlib.sha256()
     for name, tensor in _registered_tensors(net).items():
         digest.update(name.encode("utf-8"))
         digest.update(str(tuple(tensor.shape)).encode("utf-8"))
         digest.update(str(tensor.dtype).encode("utf-8"))
-        digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+        digest.update(_tensor_hash_bytes(tensor))
     return digest.hexdigest()
 
 
@@ -297,12 +351,15 @@ class NativeSearchHandle:
     ``number_visits``.
 
     Evaluator-lifetime contract (Contract A): the handle is bound to the
-    ``net`` object, its mode and its weight generation at creation. Weight
-    updates through supported routes (``load_state_dict``, in-place ops,
-    parameter replacement) are detected and rejected with a fresh-handle
-    requirement; an identical-state reload is accepted only after a content
-    re-hash. Models with mode-sensitive layers (BatchNorm/Dropout) must be in
-    ``eval()`` mode; for stateless models the creation-time mode is frozen.
+    ``net`` object, its mode-sensitive module state and its weight generation
+    at creation. Weight updates through supported routes (``load_state_dict``,
+    in-place ops, parameter replacement) are detected and rejected with a
+    fresh-handle requirement; an identical-state reload is accepted only after a
+    content re-hash. Models with mode-sensitive layers (BatchNorm/Dropout) must
+    be in ``eval()`` mode; for stateless models the creation-time mode is frozen.
+    Contract limits: same-object forward/architecture changes are not universally
+    detected; concurrent mid-search weight mutation is prohibited, not prevented;
+    retained-property reads are snapshots, not revalidated searches.
     """
 
     def __init__(self, net, params, infer_stats=None):
@@ -320,7 +377,8 @@ class NativeSearchHandle:
         self._fingerprint = _state_fingerprint(net)
         self._generation = self._fingerprint[:16]
         self._signature = _fast_signature(net, self._tensors)
-        self._version_tracking = all(_tensor_version(tensor) is not None for tensor in self._tensors.values())
+        self._mode_state = _mode_sensitive_state(net)
+        self._version_tracking = _version_tracking_available(self._tensors)
         self._backend = native.UctSearch(self._params, _make_infer(net, infer_stats), seed=0)
         self._game_start_fen = None
         self.policy = np.zeros(MOVE_REPRESENTATION_SIZE, dtype=np.float32)
@@ -339,6 +397,11 @@ class NativeSearchHandle:
         the handle never refreshes retained state onto new weights. Identical
         bytes re-loaded through a supported route keep the same generation and
         only refresh the fast signature after a content re-hash.
+
+        Version-tracking availability is recomputed from the currently
+        registered tensors on every verification (including after an accepted
+        identical replacement), and mode-sensitive modules are compared
+        module-by-module (not only via the top-level training flag).
         """
         net = self._net
         if bool(net.training) != self._eval_mode:
@@ -347,7 +410,21 @@ class NativeSearchHandle:
                 f"(handle generation {self._generation}, eval_mode={self._eval_mode}). "
                 f"{_EVALUATOR_CONTRACT_HINT}"
             )
-        if not self._version_tracking:
+        mode_state = _mode_sensitive_state(net)
+        if mode_state != self._mode_state:
+            raise RuntimeError(
+                f"Evaluator mode-sensitive modules changed during a handle's lifetime "
+                f"(handle generation {self._generation}): {mode_state} != {self._mode_state}. "
+                f"{_EVALUATOR_CONTRACT_HINT}"
+            )
+        tensors = _registered_tensors(net)
+        version_tracking = _version_tracking_available(tensors)
+        if not version_tracking:
+            # Documented fallback: version counters unavailable -> full content
+            # hash on every search; never silently accept. Availability is
+            # recomputed here from the currently registered tensors (also after
+            # an accepted identical replacement that swapped in versionless
+            # tensors).
             if _state_fingerprint(net) != self._fingerprint:
                 raise RuntimeError(
                     f"Evaluator weight generation changed during a handle's lifetime "
@@ -355,7 +432,7 @@ class NativeSearchHandle:
                     f"{self._generation}). {_EVALUATOR_CONTRACT_HINT}"
                 )
             return
-        signature = _fast_signature(net, _registered_tensors(net))
+        signature = _fast_signature(net, tensors)
         if signature == self._signature:
             return
         if _state_fingerprint(net) != self._fingerprint:
@@ -365,8 +442,9 @@ class NativeSearchHandle:
             )
         # Identical bytes reached through a supported route (e.g. re-loading the
         # same state dict, or a same-weights device migration): same generation.
-        self._tensors = _registered_tensors(net)
+        self._tensors = tensors
         self._signature = signature
+        self._version_tracking = version_tracking
 
     @property
     def evaluator_fingerprint(self):
@@ -376,7 +454,8 @@ class NativeSearchHandle:
     @property
     def evaluator_version_tracking(self):
         """False when the bound tensors expose no version counters (the guard
-        then falls back to a full content hash on every search)."""
+        then falls back to a full content hash on every search). Availability is
+        recomputed from the currently registered tensors during verification."""
         return self._version_tracking
 
     # UCTNode-compatible surface (used by the shared self-play loop and the
