@@ -77,6 +77,8 @@ from beta_chess.trainer import (  # noqa: F401
     create_beta_net,
     get_best_available_device,
     get_device,
+    resolve_device,
     set_device,
     train,
+    verify_model_device,
 )

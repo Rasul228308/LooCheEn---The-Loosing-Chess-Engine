@@ -24,9 +24,11 @@ from beta_chess import (
     compile_model,
     get_device,
     load_model_checkpoint,
+    resolve_device,
     save_model_checkpoint,
     set_device,
     train,
+    verify_model_device,
 )
 from data_generation.legacy import run_legacy_generation
 from evaluation import benchmark
@@ -661,6 +663,8 @@ def run_MCTS(iteration, override_games=None):
     net.to(DEVICE)
     if not load_model_checkpoint(net, current_net_filename, strict=True):
         raise RuntimeError(f"Could not load {current_net_filename}")
+    placed = verify_model_device(net, DEVICE)
+    print(f"[MCTS] Device placement verified: model tensors on {placed}")
     net.share_memory()
     net.eval()
     if _compile_model:
@@ -970,7 +974,9 @@ Examples:
   python pipeline.py --no-symmetry          Disable symmetry augmentation
   python pipeline.py --no-mcts --no-eval    Train only, skip MCTS and evaluation
   python pipeline.py --resume               Resume from last checkpoint
-  python pipeline.py --device cpu           Force CPU training
+  python pipeline.py --device auto          Use CUDA when available, else CPU
+  python pipeline.py --device cpu           Force CPU
+  python pipeline.py --device cuda          Require CUDA; fail if unavailable
         """,
     )
     parser.add_argument(
@@ -1001,7 +1007,12 @@ Examples:
     parser.add_argument("--no-train", action="store_true", help="Skip training entirely")
     parser.add_argument("--no-eval", action="store_true", help="Skip evaluation/promotion gate")
     parser.add_argument("--resume", action="store_true", help="Resume from last training checkpoint")
-    parser.add_argument("--device", type=str, default=None, help="Force device (cpu, cuda, cuda:0)")
+    parser.add_argument(
+        "--device",
+        type=str,
+        default=None,
+        help="Device policy: auto (CUDA when available, else CPU), cpu, or cuda[:N] (required; fails if unavailable)",
+    )
     parser.add_argument(
         "--compile-model",
         action="store_true",
@@ -1127,15 +1138,19 @@ Examples:
         print("[CLI] Evaluation/promotion gate disabled")
 
     if args.device:
-        import torch as _torch
-
-        os.environ["FORCE_DEVICE"] = args.device
-        rt.device = args.device
-        set_device(_torch.device(args.device))
-        print(f"[CLI] Override: device={args.device}")
+        try:
+            resolved = resolve_device(args.device)
+        except (RuntimeError, ValueError) as exc:
+            parser.error(str(exc))
+        os.environ["FORCE_DEVICE"] = str(resolved)
+        rt.device = str(resolved)
+        set_device(resolved)
+        print(f"[CLI] Device requested={args.device!r} resolved={resolved}")
 
     # Refresh cached device reference — may have changed via settings or CLI
     DEVICE = get_device()
+    if not args.device:
+        print(f"[CLI] Device requested=config:{cfg.general.device!r} resolved={DEVICE}")
 
     ensure_checkpoint(0)
 

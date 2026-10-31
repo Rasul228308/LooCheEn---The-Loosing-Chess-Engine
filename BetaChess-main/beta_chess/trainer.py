@@ -83,6 +83,52 @@ def get_best_available_device(device_setting="auto"):
     return torch.device("cpu")
 
 
+def resolve_device(device_setting="auto"):
+    """Resolve an explicit device policy once, without runtime fallback.
+
+    ``auto`` selects CUDA when it is available, otherwise CPU. ``cpu`` forces
+    CPU. ``cuda``/``cuda:N`` requires that device to exist and raises a clear
+    error otherwise. CUDA availability is only a selection condition; runtime
+    CUDA/OOM failures are never converted into a CPU run.
+    """
+    text = str(device_setting or "auto").strip().lower()
+    if text in ("", "auto"):
+        if torch.cuda.is_available():
+            return torch.device("cuda:0")
+        return torch.device("cpu")
+    requested = torch.device(text)
+    if requested.type == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                f"CUDA device requested ({device_setting!r}) but CUDA is not available. "
+                "Use --device cpu or --device auto."
+            )
+        index = 0 if requested.index is None else requested.index
+        count = torch.cuda.device_count()
+        if index < 0 or index >= count:
+            raise RuntimeError(
+                f"CUDA device requested ({device_setting!r}) but only {count} CUDA device(s) are available."
+            )
+        return torch.device(f"cuda:{index}")
+    if requested.type != "cpu":
+        raise ValueError(f"Unsupported device policy {device_setting!r}; expected auto, cpu, or cuda[:N].")
+    return torch.device("cpu")
+
+
+def verify_model_device(net, device):
+    """Fail if any model parameter or buffer is not on the resolved device."""
+    expected = torch.device(device)
+    if expected.type == "cuda" and expected.index is None:
+        expected = torch.device("cuda:0")
+    for name, tensor in net.named_parameters():
+        if tensor.device != expected:
+            raise RuntimeError(f"Model parameter {name!r} is on {tensor.device}, expected {expected}.")
+    for name, tensor in net.named_buffers():
+        if tensor.device != expected:
+            raise RuntimeError(f"Model buffer {name!r} is on {tensor.device}, expected {expected}.")
+    return expected
+
+
 _DEVICE = None
 
 
