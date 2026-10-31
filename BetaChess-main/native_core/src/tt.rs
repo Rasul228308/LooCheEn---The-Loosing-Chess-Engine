@@ -211,4 +211,29 @@ mod tests {
         assert_eq!(t.probes, 0);
         assert_eq!(t.stores, 0);
     }
+
+    #[test]
+    fn tt_raw_en_passant_cross_state_miss_and_same_state_hit() {
+        use crate::board::Board;
+        // Same repetition key and halfmove, different raw en-passant state
+        // (encoded plane 15): double push with no legal capture (raw ep) vs
+        // ep None. Use one table per direction so each probe measures a true
+        // cross-state lookup instead of a previously stored same-state entry.
+        let q = Board::from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - d6 0 2").unwrap();
+        let p = Board::from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 3").unwrap();
+        assert_eq!(q.key(), p.key(), "repetition identity must ignore raw ep");
+        assert_ne!(q.eval_key(), p.eval_key(), "raw ep must distinguish eval keys");
+
+        let mut a_to_b = TranspositionTable::new(16);
+        a_to_b.store_q_only(q.eval_key(), 0.42, 3);
+        assert!(a_to_b.probe(p.eval_key()).is_none(), "raw-ep cross-state probe (A->B) must miss");
+        assert!(a_to_b.probe(q.eval_key()).is_some(), "identical-state probe must hit");
+        assert_eq!((a_to_b.probes, a_to_b.hits_q), (2, 1));
+
+        let mut b_to_a = TranspositionTable::new(16);
+        b_to_a.store_q_only(p.eval_key(), 0.17, 2);
+        assert!(b_to_a.probe(q.eval_key()).is_none(), "raw-ep cross-state probe (B->A) must miss");
+        assert!(b_to_a.probe(p.eval_key()).is_some(), "identical-state probe must hit");
+        assert_eq!((b_to_a.probes, b_to_a.hits_q), (2, 1));
+    }
 }

@@ -271,12 +271,16 @@ impl Board {
     }
 
     /// Evaluation/TT key: repetition key XOR a deterministic hash of the
-    /// halfmove clock. The encoder consumes halfmove (plane 14) and terminal
-    /// detection depends on it (50-move, 75-move rules), so positions with
-    /// different halfmove values must not share a TT entry.
+    /// halfmove clock, XOR the raw en-passant square contribution. The encoder
+    /// consumes halfmove (plane 14) and terminal detection depends on it (50-move,
+    /// 75-move rules), and consumes the *raw* en-passant state (plane 15), so
+    /// positions must not share a TT entry unless both the clock and the raw ep
+    /// state match. ``key()`` keeps repetition identity (legal-en-passant-only);
+    /// the raw field is a distinct contribution and cannot cancel the legal-ep
+    /// term folded into ``key()``.
     #[inline]
     pub fn eval_key(&self) -> u64 {
-        self.key() ^ zobrist_halfmove(self.halfmove)
+        self.key() ^ zobrist_halfmove(self.halfmove) ^ zobrist_ep_raw(self.ep)
     }
 
     /// Apply a move, pushing the new position onto the key history.
@@ -386,6 +390,27 @@ fn zobrist_halfmove(halfmove: u32) -> u64 {
     x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^= x >> 31;
     x
+}
+
+/// Deterministic raw en-passant contribution to the eval/TT key (0 when there
+/// is no raw en-passant target). Uses the same splitmix64 finalizer style as
+/// `zobrist_halfmove`, seeded from the square, so the raw state has an explicit,
+/// collision-resistant field contribution that cannot cancel the legal-en-passant
+/// Zobrist term folded into `key()`.
+#[inline]
+fn zobrist_ep_raw(ep: Option<u8>) -> u64 {
+    match ep {
+        None => 0,
+        Some(ep) => {
+            let mut x = ep as u64 + 0x9e37_79b9_7f4a_7c15;
+            x ^= x >> 30;
+            x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            x ^= x >> 27;
+            x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+            x ^= x >> 31;
+            x
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -622,5 +647,50 @@ mod tests {
         // after = 2 probes/1 hit (0 wrong).
         assert_eq!((before.probes, before.hits_q), (2, 2));
         assert_eq!((after.probes, after.hits_q), (2, 1));
+    }
+
+    #[test]
+    fn eval_key_distinguishes_raw_en_passant_state() {
+        // Same placement / turn / halfmove clock -> equal repetition key, but a
+        // different raw en-passant state (double push with no legal capture ->
+        // raw ep d6 vs single push -> ep None). The encoder's plane 15 differs,
+        // so eval keys must differ; repetition identity stays unchanged.
+        let q = Board::from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - d6 0 2").unwrap();
+        let p = Board::from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 3").unwrap();
+
+        assert_eq!(q.key(), p.key(), "repetition identity must ignore raw ep");
+        assert_eq!(q.turn, p.turn);
+        assert_eq!(q.halfmove, p.halfmove);
+        assert_ne!(q.eval_key(), p.eval_key(), "raw ep must distinguish eval keys");
+    }
+
+    #[test]
+    fn raw_en_passant_pair_reached_by_legal_native_moves() {
+        // 1. e4 d5 leaves the raw ep target on d6 even though no legal en
+        // passant capture exists (the white pawn is on e4, not e5). The same
+        // placement/turn/clock written without the raw ep field must keep the
+        // repetition key and change the eval key (encoder plane 15 differs).
+        let mut board =
+            Board::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1").unwrap();
+        board.push_uci("e2e4").unwrap();
+        board.push_uci("d7d5").unwrap();
+        assert_eq!(board.ep, Some(43), "d7d5 must record the raw ep target d6");
+        assert!(!board.has_legal_ep(), "e4 cannot capture en passant on d6");
+
+        let twin =
+            Board::from_fen("rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w - - 0 2").unwrap();
+        assert_eq!(board.key(), twin.key(), "repetition identity must ignore raw ep");
+        assert_eq!(board.halfmove, twin.halfmove);
+        assert_ne!(board.eval_key(), twin.eval_key(), "raw ep must change the eval key");
+    }
+
+    #[test]
+    fn eval_key_identical_state_still_matches() {
+        // Identical state -> equal repetition key and equal eval key (same-state
+        // TT hit preserved).
+        let a = Board::from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - d6 0 2").unwrap();
+        let b = Board::from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - d6 0 2").unwrap();
+        assert_eq!(a.key(), b.key());
+        assert_eq!(a.eval_key(), b.eval_key());
     }
 }
