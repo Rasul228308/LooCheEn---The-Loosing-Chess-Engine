@@ -121,9 +121,15 @@ enforced because the tracked codebase is not black-formatted; run it manually
 on new files. Setup/fallback:
 
 ```
-python -m pre_commit install --install-hooks   # one-time
-python -m pre_commit run --all-files            # full lint
+python -m pre_commit install --overwrite --install-hooks   # one-time
+python -m pre_commit run --all-files                       # full lint
 ```
+
+If a hook was generated on Windows, it can carry CRLF line endings and a
+Windows Python path; Git then fails with `cannot exec '.git/hooks/pre-commit'`.
+Reinstall with `--overwrite` from the Linux/WSL virtualenv, confirm the hook is
+an LF script (`file .git/hooks/pre-commit`), and run one validation commit
+without `--no-verify`.
 
 Offline fallback (hook envs cannot be built): run `python -m ruff check` on
 changed files. Do not commit with `PRE_COMMIT_ALLOW_NO_CONFIG=1`.
