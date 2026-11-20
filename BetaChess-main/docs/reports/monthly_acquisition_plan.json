@@ -1,0 +1,177 @@
+{
+  "admission_rate": 0.7659535848567354,
+  "dedupe_factor": 0.03,
+  "holdout_salt": "heldout-account-v2-20261120",
+  "holdout_mod": 20,
+  "game_split": 0.85,
+  "months": [
+    {
+      "month": "2025-11",
+      "compressed_mb": 72.1,
+      "games": 334904,
+      "expected_admitted": 256521,
+      "expected_after_dedupe": 248825
+    },
+    {
+      "month": "2025-12",
+      "compressed_mb": 79.4,
+      "games": 373810,
+      "expected_admitted": 286321,
+      "expected_after_dedupe": 277731
+    },
+    {
+      "month": "2026-01",
+      "compressed_mb": 82.1,
+      "games": 387344,
+      "expected_admitted": 296688,
+      "expected_after_dedupe": 287787
+    },
+    {
+      "month": "2026-02",
+      "compressed_mb": 74.6,
+      "games": 346130,
+      "expected_admitted": 265120,
+      "expected_after_dedupe": 257166
+    },
+    {
+      "month": "2026-03",
+      "compressed_mb": 83.6,
+      "games": 389538,
+      "expected_admitted": 298368,
+      "expected_after_dedupe": 289417
+    },
+    {
+      "month": "2026-04",
+      "compressed_mb": 84.9,
+      "games": 394603,
+      "expected_admitted": 302248,
+      "expected_after_dedupe": 293180
+    },
+    {
+      "month": "2026-05",
+      "compressed_mb": 94.8,
+      "games": 436744,
+      "expected_admitted": 334526,
+      "expected_after_dedupe": 324490
+    },
+    {
+      "month": "2026-06",
+      "compressed_mb": 89.0,
+      "games": 411039,
+      "expected_admitted": 314837,
+      "expected_after_dedupe": 305392
+    },
+    {
+      "month": "2026-07",
+      "compressed_mb": 89.5,
+      "games": 413105,
+      "expected_admitted": 316419,
+      "expected_after_dedupe": 306927
+    },
+    {
+      "month": "2026-08",
+      "compressed_mb": 92.8,
+      "games": 428752,
+      "expected_admitted": 328404,
+      "expected_after_dedupe": 318552
+    },
+    {
+      "month": "2026-09",
+      "compressed_mb": 86.9,
+      "games": 401740,
+      "expected_admitted": 307714,
+      "expected_after_dedupe": 298483
+    },
+    {
+      "month": "2026-10",
+      "compressed_mb": 90.5,
+      "games": 419316,
+      "expected_admitted": 321177,
+      "expected_after_dedupe": 311541
+    }
+  ],
+  "tiers": {
+    "P1": {
+      "months": [
+        "2026-10"
+      ],
+      "compressed_mb": 90.5,
+      "raw_games": 419316,
+      "expected_admitted": 321177,
+      "max_games": 100000,
+      "max_positions": 6000000,
+      "max_compressed_mib": 128
+    },
+    "P2": {
+      "months": [
+        "2026-08",
+        "2026-09",
+        "2026-10"
+      ],
+      "compressed_mb": 270.2,
+      "raw_games": 1249808,
+      "expected_admitted": 957295,
+      "max_games": 250000,
+      "max_positions": 15000000,
+      "max_compressed_mib": 384
+    },
+    "P3": {
+      "months": [
+        "2025-11",
+        "2025-12",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-05",
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10"
+      ],
+      "compressed_mb": 1020.2,
+      "raw_games": 4737025,
+      "expected_admitted": 3628341,
+      "max_games": 600000,
+      "max_positions": 36000000,
+      "max_compressed_mib": 1280
+    }
+  },
+  "v2_holdout_check": {
+    "mod": 20,
+    "accounts": 104,
+    "account_pct": 0.04954740352548833,
+    "games": {
+      "neither": 20951,
+      "one": 1856,
+      "both": 39
+    },
+    "rows": {
+      "neither": 1059366,
+      "one": 92928,
+      "both": 1960
+    },
+    "eval_games": 1895,
+    "eval_pct": 0.08294668650967346
+  },
+  "sample_holdout_check": {
+    "accounts": 3502,
+    "heldout_accounts": 146,
+    "games": {
+      "neither": 26587,
+      "one": 2897,
+      "both": 55
+    },
+    "bands": {
+      "1500-1999": 18537,
+      "2000-2199": 7851,
+      "2200+": 3151
+    },
+    "accounts_by_band": {
+      "1500-1999": 3353,
+      "2000-2199": 804,
+      "2200+": 272
+    }
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "salt": "heldout-account-v2-20261120",
+  "distinct_mover_accounts": 9103,
+  "distinct_accounts_including_opponents": 9116,
+  "heldout_mover_accounts": 453,
+  "rows_by_heldout_count": {
+    "train": {
+      "0": 3866847
+    },
+    "validation": {
+      "0": 680951
+    },
+    "account_validation": {
+      "1": 410311
+    },
+    "both_heldout": {
+      "2": 6121
+    }
+  },
+  "games_by_heldout_count": {
+    "train": {
+      "0": 77676
+    },
+    "validation": {
+      "0": 13549
+    },
+    "account_validation": {
+      "1": 8540
+    },
+    "both_heldout": {
+      "2": 122
+    }
+  },
+  "games_by_file": {
+    "train": 77676,
+    "validation": 13549,
+    "account_validation": 8540,
+    "both_heldout": 122
+  },
+  "rows_by_file": {
+    "train": 3866847,
+    "validation": 680951,
+    "account_validation": 410311,
+    "both_heldout": 6121
+  },
+  "sample_checked": 2458,
+  "sample_bad": {},
+  "class_check": {
+    "train_games_with_heldout_player": 0,
+    "v1_games_with_exactly_one_heldout": 8540,
+    "v2_games_with_two_heldout": 122
+  },
+  "note": "Rows are assigned by union rule: either held-out player sends the game to account-validation; both held-out goes to both_heldout. Account-validation and both_heldout are evaluation-only."
+}

@@ -1,0 +1,103 @@
+{
+  "month": "2026-10",
+  "total_games": 419316,
+  "admission": "Antichess; bullet/blitz; ratings present; average>=1500; termination!=Abandoned; not bot-vs-bot; result in 1-0/0-1/1/2",
+  "waterfall": {
+    "accepted": 314739,
+    "abandoned": 4696,
+    "speed_excluded": 32811,
+    "rating_below_1500": 65551,
+    "bot_vs_bot": 1518,
+    "unusable_result": 1
+  },
+  "waterfall_pct": {
+    "accepted": 0.7506009787368,
+    "abandoned": 0.011199191063541577,
+    "speed_excluded": 0.07824886243310535,
+    "rating_below_1500": 0.15632840149195357,
+    "bot_vs_bot": 0.0036201814383424436,
+    "unusable_result": 2.3848362571425846e-06
+  },
+  "speed_counts_all": {
+    "bullet": 224781,
+    "blitz": 161724,
+    "rapid": 30634,
+    "classical": 2177
+  },
+  "speed_excluded_split": {
+    "ultrabullet": 0,
+    "rapid": 30634,
+    "classical": 2177
+  },
+  "accepted": 314739,
+  "accepted_human_vs_bot": 2967,
+  "results": {
+    "0-1": 150468,
+    "1-0": 157973,
+    "1/2-1/2": 6298
+  },
+  "result_band": {
+    "1500-1999": {
+      "0-1": 98684,
+      "1-0": 101872,
+      "1/2-1/2": 3581
+    },
+    "2000-2199": {
+      "1-0": 41339,
+      "0-1": 38672,
+      "1/2-1/2": 1997
+    },
+    "2200+": {
+      "1-0": 14762,
+      "0-1": 13112,
+      "1/2-1/2": 720
+    }
+  },
+  "termination_band": {
+    "1500-1999": {
+      "Normal": 165622,
+      "Time forfeit": 38480,
+      "Insufficient material": 29,
+      "Rules infraction": 6
+    },
+    "2000-2199": {
+      "Normal": 62679,
+      "Time forfeit": 19328,
+      "Insufficient material": 1
+    },
+    "2200+": {
+      "Normal": 22154,
+      "Time forfeit": 6440
+    }
+  },
+  "api_excluded": 21511,
+  "eligible": 293228,
+  "eligible_band": {
+    "1500-1999": 203232,
+    "2000-2199": 76320,
+    "2200+": 13676
+  },
+  "selected": 99969,
+  "selected_band": {
+    "1500-1999": 50000,
+    "2000-2199": 36293,
+    "2200+": 13676
+  },
+  "selected_speed": {
+    "bullet": 67565,
+    "blitz": 32404
+  },
+  "selected_human_vs_bot": 771,
+  "classes": {
+    "T_train": 91300,
+    "V1_one": 8547,
+    "V2_both": 122
+  },
+  "split_counts": {
+    "T_train:validation": 13561,
+    "T_train:train": 77739,
+    "V1_one:eval": 8547,
+    "V2_both:eval": 122
+  },
+  "distinct_accounts": 9131
+}

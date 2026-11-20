@@ -1,0 +1,175 @@
+{
+  "version": "monthly-p1-2026-10-optionB-v1",
+  "postfilter": {
+    "frozen_train_rows_dropped": 24627,
+    "frozen_train_games_affected": 24054,
+    "train_rows_kept": 3866847
+  },
+  "rows_by_file": {
+    "train": 3866847,
+    "validation": 680951,
+    "account_validation": 410311,
+    "both_heldout": 6121
+  },
+  "games_by_file": {
+    "train": 77676,
+    "validation": 13549,
+    "account_validation": 8540,
+    "both_heldout": 122
+  },
+  "total_rows": 4964230,
+  "total_games": 99887,
+  "rows_by_band": {
+    "account_validation:1500-1999": 236585,
+    "account_validation:2000-2199": 97901,
+    "account_validation:2200+": 75825,
+    "both_heldout:1500-1999": 4429,
+    "both_heldout:2000-2199": 1144,
+    "both_heldout:2200+": 548,
+    "train:1500-1999": 1883238,
+    "train:2000-2199": 1326933,
+    "train:2200+": 656676,
+    "validation:1500-1999": 326056,
+    "validation:2000-2199": 238701,
+    "validation:2200+": 116194
+  },
+  "games_by_band": {
+    "train:1500-1999": 38254,
+    "train:2000-2199": 29028,
+    "train:2200+": 10394,
+    "validation:1500-1999": 6585,
+    "validation:2000-2199": 5087,
+    "validation:2200+": 1877,
+    "account_validation:1500-1999": 4995,
+    "account_validation:2000-2199": 2149,
+    "account_validation:2200+": 1396,
+    "both_heldout:1500-1999": 90,
+    "both_heldout:2000-2199": 25,
+    "both_heldout:2200+": 7
+  },
+  "rows_by_speed": {
+    "account_validation:blitz": 160569,
+    "account_validation:bullet": 249742,
+    "both_heldout:blitz": 2994,
+    "both_heldout:bullet": 3127,
+    "train:blitz": 1251366,
+    "train:bullet": 2615481,
+    "validation:blitz": 220031,
+    "validation:bullet": 460920
+  },
+  "games_by_speed": {
+    "account_validation:blitz": 3367,
+    "account_validation:bullet": 5173,
+    "both_heldout:blitz": 56,
+    "both_heldout:bullet": 66,
+    "train:blitz": 24630,
+    "train:bullet": 53046,
+    "validation:blitz": 4311,
+    "validation:bullet": 9238
+  },
+  "terminations": {
+    "train": {
+      "Normal": 3016755,
+      "Time forfeit": 849432,
+      "Insufficient material": 646,
+      "Rules infraction": 14
+    },
+    "validation": {
+      "Normal": 533799,
+      "Time forfeit": 147098,
+      "Insufficient material": 54
+    },
+    "account_validation": {
+      "Normal": 328880,
+      "Time forfeit": 81431
+    },
+    "both_heldout": {
+      "Normal": 4556,
+      "Time forfeit": 1565
+    }
+  },
+  "distinct_accounts_all_splits": 9116,
+  "distinct_movers_by_file": {
+    "train": 7906,
+    "validation": 3568,
+    "account_validation": 2305,
+    "both_heldout": 83
+  },
+  "frozen_eval": {
+    "keys": 160,
+    "hits_by_file": {
+      "validation": 6,
+      "account_validation": 5,
+      "both_heldout": 1
+    }
+  },
+  "cross_split_games": {
+    "count": 0,
+    "sample": {}
+  },
+  "bad": {},
+  "files": {
+    "train": {
+      "path": "prepared/monthly_p1_2026-10_optionB/train.jsonl.gz",
+      "bytes": 400255638,
+      "sha256": "1936376385e5d85a9244587ae4ce23053a2e5191a699ba363d56bc71999439db"
+    },
+    "validation": {
+      "path": "prepared/monthly_p1_2026-10_optionB/validation.jsonl.gz",
+      "bytes": 70738655,
+      "sha256": "f4590b0e885d9b6279ef0d7a9639255ee5bf42bee454fc649e9a5dbd63b26007"
+    },
+    "account_validation": {
+      "path": "prepared/monthly_p1_2026-10_optionB/account_validation.jsonl.gz",
+      "bytes": 42631282,
+      "sha256": "42eacca6ec358ad361ee8a153ec5802b15a4cc5f3211d61d473e2de29d255248"
+    },
+    "both_heldout": {
+      "path": "prepared/monthly_p1_2026-10_optionB/both_heldout.jsonl.gz",
+      "bytes": 635270,
+      "sha256": "8da194bb4a78d022818b4541dfee8dca56a0b091200c7bebd01d7b4b871c8e2c"
+    }
+  },
+  "games_by_game_average_band": {
+    "train:1500-1999": 38254,
+    "train:2000-2199": 29028,
+    "train:2200+": 10394,
+    "validation:1500-1999": 6585,
+    "validation:2000-2199": 5087,
+    "validation:2200+": 1877,
+    "account_validation:1500-1999": 4995,
+    "account_validation:2000-2199": 2149,
+    "account_validation:2200+": 1396,
+    "both_heldout:1500-1999": 90,
+    "both_heldout:2000-2199": 25,
+    "both_heldout:2200+": 7
+  },
+  "games_by_mover_band": {
+    "account_validation:1500-1999": 5065,
+    "account_validation:2000-2199": 1936,
+    "account_validation:2200+": 1539,
+    "both_heldout:1500-1999": 86,
+    "both_heldout:2000-2199": 27,
+    "both_heldout:2200+": 9,
+    "train:1500-1999": 39186,
+    "train:2000-2199": 26051,
+    "train:2200+": 12439,
+    "validation:1500-1999": 6721,
+    "validation:2000-2199": 4633,
+    "validation:2200+": 2195
+  },
+  "rows_by_mover_band": {
+    "account_validation:1500-1999": 236585,
+    "account_validation:2000-2199": 97901,
+    "account_validation:2200+": 75825,
+    "both_heldout:1500-1999": 4429,
+    "both_heldout:2000-2199": 1144,
+    "both_heldout:2200+": 548,
+    "train:1500-1999": 1883238,
+    "train:2000-2199": 1326933,
+    "train:2200+": 656676,
+    "validation:1500-1999": 326056,
+    "validation:2000-2199": 238701,
+    "validation:2200+": 116194
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "manifest_version": "monthly-p1-2026-10-optionB-v1",
+  "status": "P1_ROW_FILES_BUILT_NOT_TRAINED",
+  "source_month": "2026-10",
+  "selection_sha256": "fe45ee97c346cc4d31738729b106e0dc3a840c91b0c39ca21a297bfd34573008",
+  "files": {
+    "train": {
+      "path": "prepared/monthly_p1_2026-10_optionB/train.jsonl.gz",
+      "bytes": 400255638,
+      "sha256": "1936376385e5d85a9244587ae4ce23053a2e5191a699ba363d56bc71999439db"
+    },
+    "validation": {
+      "path": "prepared/monthly_p1_2026-10_optionB/validation.jsonl.gz",
+      "bytes": 70738655,
+      "sha256": "f4590b0e885d9b6279ef0d7a9639255ee5bf42bee454fc649e9a5dbd63b26007"
+    },
+    "account_validation": {
+      "path": "prepared/monthly_p1_2026-10_optionB/account_validation.jsonl.gz",
+      "bytes": 42631282,
+      "sha256": "42eacca6ec358ad361ee8a153ec5802b15a4cc5f3211d61d473e2de29d255248"
+    },
+    "both_heldout": {
+      "path": "prepared/monthly_p1_2026-10_optionB/both_heldout.jsonl.gz",
+      "bytes": 635270,
+      "sha256": "8da194bb4a78d022818b4541dfee8dca56a0b091200c7bebd01d7b4b871c8e2c"
+    }
+  },
+  "counts": {
+    "games": 99887,
+    "rows": 4964230
+  },
+  "splits": {
+    "train": "T_train + game_split=train",
+    "validation": "T_train + game_split=validation",
+    "account_validation": "V1_one held-out accounts",
+    "both_heldout": "V2_both held-out accounts"
+  },
+  "row_id_format": "sha256(game_id|ply|input_key|move_uci)",
+  "training": false
+}

@@ -1,0 +1,62 @@
+{
+  "source": "https://database.lichess.org/antichess/lichess_db_antichess_rated_2026-10.pgn.zst",
+  "method": "HTTP range bytes 0-8388607; stream-decompress prefix; drop truncated final game",
+  "range_bytes": 8388608,
+  "compressed_month_bytes": 94896128,
+  "decompressed_chars": 69335358,
+  "games": 38565,
+  "unique_game_ids": 38565,
+  "admitted": 29539,
+  "admission_rate": 0.7659535848567354,
+  "headers": {
+    "white_elo": 38565,
+    "black_elo": 38565,
+    "time_control": 38565,
+    "termination": 38565,
+    "variant_antichess": 38565,
+    "site_game_id": 38565,
+    "white_title": 208,
+    "black_title": 209,
+    "clock_games": 38271,
+    "eval_games": 4451,
+    "bot_games": 164,
+    "bot_vs_bot": 136,
+    "abandoned": 481
+  },
+  "speeds_all": {
+    "bullet": 21141,
+    "blitz": 14442,
+    "rapid": 2832,
+    "classical": 150
+  },
+  "speeds_admitted": {
+    "bullet": 19071,
+    "blitz": 10468
+  },
+  "bands_all": {
+    "1500-1999": 19649,
+    "2000-2199": 7881,
+    "2200+": 3288,
+    "<1500": 7747
+  },
+  "bands_admitted": {
+    "1500-1999": 18537,
+    "2000-2199": 7851,
+    "2200+": 3151
+  },
+  "mover_accounts_admitted": 3502,
+  "heldout_accounts_mod20": 146,
+  "game_holdout_split": {
+    "neither": 26587,
+    "one": 2897,
+    "both": 55
+  },
+  "api_account_games": 1388,
+  "existing_id_hits": 859,
+  "existing_id_hit_rate": 0.029080199058871322,
+  "accounts_by_band_overlapping": {
+    "1500-1999": 3353,
+    "2000-2199": 804,
+    "2200+": 272
+  }
+}

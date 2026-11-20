@@ -14,8 +14,15 @@ GPU-accelerated when available, gracefully falls back to CPU. Designed to conver
 | `_project_support/docs/DEVELOPMENT_PLAN.md` | Known bugs, implementation phases, prioritized next steps |
 | `_project_support/docs/CONTRIBUTING.md` | Dev environment, tools, testing, CI/CD |
 | `_project_support/AGENTS.md` | Agent working rules, verification gates, methodology |
+| `docs/NUMERICAL_DECISIONS.md` | Canonical numerical-decision register; unsupported values marked |
+| `tools/human_preflight/READINESS_V3.md` | Human Antichess acquisition, manifests, pool, encoding fix, and preflight verdicts |
+| `tools/oracle_audit/AUDIT.md` | Watkins/proof audit and oracle value-only contract |
+| `docs/RELOCATION_INVENTORY.md` | Preflight relocation, ownership, and cleanup approval list |
+| `docs/LICHESS_MONTHLY_ACQUISITION_PLAN.md` | Proposed monthly-dump acquisition: sample evidence, caps, dedupe, account holdout |
+| `docs/LICHESS_MONTHLY_ANALYSIS_2026-10.md` | Executed 2026-10 full-month analysis, P1 build result, and rejection waterfall |
+| `docs/reports/monthly_p1_2026-10/` | Committed P1 selection/build/verification/manifest snapshots |
 
-> These files are local-only (gitignored) — see `_project_support/`. The README below is self-contained.
+> Bulk datasets and checkpoints are local-only (gitignored). The documentation, tools, and small report snapshots linked above are tracked.
 
 ---
 

@@ -1,0 +1,360 @@
+{
+  "api_dedupe": {
+    "api_ids": 22846,
+    "api_ids_in_month": 15187,
+    "admitted_before": 316437,
+    "api_games_excluded": 21598,
+    "eligible_after_api": 294839
+  },
+  "eligible_pool": {
+    "games": 294839,
+    "by_game_band": {
+      "1500-1999": 204134,
+      "2000-2199": 76998,
+      "2200+": 13707
+    },
+    "accounts": 16582,
+    "classes": {
+      "T_train": 269744,
+      "V1_one": 24618,
+      "V2_both": 477
+    }
+  },
+  "natural": {
+    "name": "natural_100k",
+    "games": 100000,
+    "rows": 4842096,
+    "policy_weight": 1841698.4975,
+    "game_band": {
+      "1500-1999": {
+        "games": 69187,
+        "rows": 3261118
+      },
+      "2000-2199": {
+        "games": 26062,
+        "rows": 1325770
+      },
+      "2200+": {
+        "games": 4751,
+        "rows": 255208
+      }
+    },
+    "mover_band": {
+      "<1500": {
+        "rows": 213252,
+        "row_share": 0.04404125816588519,
+        "weight": 30296.185000000332,
+        "weight_share": 0.016450132875237538
+      },
+      "1500-1999": {
+        "rows": 2909199,
+        "row_share": 0.6008139863398,
+        "weight": 966117.1700000131,
+        "weight_share": 0.5245794419181324
+      },
+      "2000-2199": {
+        "rows": 1301311,
+        "row_share": 0.2687495249990913,
+        "weight": 593664.3525000345,
+        "weight_share": 0.3223461132785305
+      },
+      "2200+": {
+        "rows": 418334,
+        "row_share": 0.08639523049522356,
+        "weight": 251620.7900000195,
+        "weight_share": 0.13662431192813607
+      }
+    },
+    "rows_below_1500": 213252,
+    "rows_below_1500_share": 0.04404125816588519,
+    "accounts": 10548,
+    "accounts_any_below_1500": 3302,
+    "account_below_share": 0.3130451270383011,
+    "classes": {
+      "T_train": 91549,
+      "V1_one": 8297,
+      "V2_both": 154
+    }
+  },
+  "stratified": {
+    "name": "stratified_100k",
+    "games": 100000,
+    "rows": 4942666,
+    "policy_weight": 2050178.2275,
+    "game_band": {
+      "1500-1999": {
+        "games": 50000,
+        "rows": 2358293
+      },
+      "2000-2199": {
+        "games": 36293,
+        "rows": 1848165
+      },
+      "2200+": {
+        "games": 13707,
+        "rows": 736208
+      }
+    },
+    "mover_band": {
+      "<1500": {
+        "rows": 153790,
+        "row_share": 0.031114787040030623,
+        "weight": 21868.307500000148,
+        "weight_share": 0.010666539721605812
+      },
+      "1500-1999": {
+        "rows": 2279506,
+        "row_share": 0.4611895685445871,
+        "weight": 752765.0049999801,
+        "weight_share": 0.3671705195688798
+      },
+      "2000-2199": {
+        "rows": 1660688,
+        "row_share": 0.3359903339614694,
+        "weight": 760303.9350000245,
+        "weight_share": 0.37084772670088484
+      },
+      "2200+": {
+        "rows": 848682,
+        "row_share": 0.17170531045391293,
+        "weight": 515240.97999994433,
+        "weight_share": 0.2513152140086047
+      }
+    },
+    "rows_below_1500": 153790,
+    "rows_below_1500_share": 0.031114787040030623,
+    "accounts": 9209,
+    "accounts_any_below_1500": 2735,
+    "account_below_share": 0.2969920729720925,
+    "classes": {
+      "T_train": 91880,
+      "V1_one": 7998,
+      "V2_both": 122
+    }
+  },
+  "targets": {
+    "1500-1999": 50000,
+    "2000-2199": 36293,
+    "2200+": 13707
+  },
+  "sample_unusual_7": [
+    {
+      "gid": "biXZiBXn",
+      "term": "Insufficient material",
+      "white": "MICHAELCHAVULA",
+      "black": "John_Champion",
+      "we": 1285,
+      "be": 1187,
+      "sp": "blitz",
+      "tc": "300+0",
+      "utc": "2026.10.01T08:30:10"
+    },
+    {
+      "gid": "PQF6salI",
+      "term": "Insufficient material",
+      "white": "niekepiek",
+      "black": "BlitzShark1",
+      "we": 1630,
+      "be": 1709,
+      "sp": "bullet",
+      "tc": "15+2",
+      "utc": "2026.10.01T15:20:28"
+    },
+    {
+      "gid": "QUraUw0w",
+      "term": "Insufficient material",
+      "white": "sarahfreeman91",
+      "black": "xatec",
+      "we": 1398,
+      "be": 1429,
+      "sp": "rapid",
+      "tc": "600+0",
+      "utc": "2026.10.01T23:07:06"
+    },
+    {
+      "gid": "RzW20d6D",
+      "term": "Insufficient material",
+      "white": "Seasonvis",
+      "black": "Charitz_Ben",
+      "we": 1028,
+      "be": 1016,
+      "sp": "rapid",
+      "tc": "600+0",
+      "utc": "2026.10.02T12:43:09"
+    },
+    {
+      "gid": "btJ05GfS",
+      "term": "Rules infraction",
+      "white": "yASH_madHAV",
+      "black": "DrMatyt",
+      "we": 1819,
+      "be": 1670,
+      "sp": "blitz",
+      "tc": "420+0",
+      "utc": "2026.10.02T17:27:33"
+    },
+    {
+      "gid": "GIOi4ajp",
+      "term": "Insufficient material",
+      "white": "Kudasalto_PMan",
+      "black": "motiveshaan",
+      "we": 1885,
+      "be": 1775,
+      "sp": "bullet",
+      "tc": "120+0",
+      "utc": "2026.10.03T10:23:59"
+    },
+    {
+      "gid": "knagUXNW",
+      "term": "Insufficient material",
+      "white": "AbhinavChamp2014",
+      "black": "nikekills",
+      "we": 1422,
+      "be": 1698,
+      "sp": "rapid",
+      "tc": "600+0",
+      "utc": "2026.10.03T15:39:12"
+    }
+  ],
+  "natural_train_only": {
+    "name": "natural_train_only",
+    "games": 91549,
+    "rows": 4431773,
+    "policy_weight": 1688073.5250000001,
+    "game_band": {
+      "1500-1999": {
+        "games": 62802,
+        "rows": 2956122
+      },
+      "2000-2199": {
+        "games": 24494,
+        "rows": 1245396
+      },
+      "2200+": {
+        "games": 4253,
+        "rows": 230255
+      }
+    },
+    "mover_band": {
+      "<1500": {
+        "rows": 192923,
+        "row_share": 0.04353178739073504,
+        "weight": 27257.320000000258,
+        "weight_share": 0.016146998099505327
+      },
+      "1500-1999": {
+        "rows": 2636560,
+        "row_share": 0.5949221677193304,
+        "weight": 874953.0349999922,
+        "weight_share": 0.5183145295759509
+      },
+      "2000-2199": {
+        "rows": 1219193,
+        "row_share": 0.2751027636117644,
+        "weight": 553844.6700000331,
+        "weight_share": 0.3280927411026324
+      },
+      "2200+": {
+        "rows": 383097,
+        "row_share": 0.08644328127817016,
+        "weight": 232018.50000001641,
+        "weight_share": 0.1374457312219362
+      }
+    },
+    "rows_below_1500": 192923,
+    "rows_below_1500_share": 0.04353178739073504,
+    "accounts": 9811,
+    "accounts_any_below_1500": 3045,
+    "account_below_share": 0.31036591580878603,
+    "classes": {
+      "T_train": 91549
+    }
+  },
+  "stratified_train_only": {
+    "name": "stratified_train_only",
+    "games": 91880,
+    "rows": 4545363,
+    "policy_weight": 1889952.25,
+    "game_band": {
+      "1500-1999": {
+        "games": 45445,
+        "rows": 2140632
+      },
+      "2000-2199": {
+        "games": 34115,
+        "rows": 1736641
+      },
+      "2200+": {
+        "games": 12320,
+        "rows": 668090
+      }
+    },
+    "mover_band": {
+      "<1500": {
+        "rows": 139077,
+        "row_share": 0.03059755623478257,
+        "weight": 19671.01250000009,
+        "weight_share": 0.01040820608033885
+      },
+      "1500-1999": {
+        "rows": 2070912,
+        "row_share": 0.45560981598169387,
+        "weight": 683235.8249999655,
+        "weight_share": 0.36150956988461774
+      },
+      "2000-2199": {
+        "rows": 1562273,
+        "row_share": 0.3437069822586227,
+        "weight": 712797.8025000236,
+        "weight_share": 0.37715122300048776
+      },
+      "2200+": {
+        "rows": 773101,
+        "row_share": 0.17008564552490088,
+        "weight": 474247.6099999583,
+        "weight_share": 0.25093100103452787
+      }
+    },
+    "rows_below_1500": 139077,
+    "rows_below_1500_share": 0.03059755623478257,
+    "accounts": 8568,
+    "accounts_any_below_1500": 2513,
+    "account_below_share": 0.29330065359477125,
+    "classes": {
+      "T_train": 91880
+    }
+  },
+  "meta_bytes": 90148813,
+  "compressed_bytes": 90524336,
+  "both_heldout_rule": {
+    "precedence": [
+      "X_api",
+      "V2_both",
+      "V1_one",
+      "T_train"
+    ],
+    "V2_both_role": "strict both-unseen eval slice; never training; reported separately from V1_one",
+    "counts": {
+      "T_train": 269744,
+      "V1_one": 24618,
+      "V2_both": 477
+    }
+  },
+  "disk_bound_proposed": {
+    "raw_zst_bytes": 134217728,
+    "extracted_pgn_bytes": 1073741824,
+    "prepared_jsonl_gz_bytes": 1610612736,
+    "reports_bytes": 67108864,
+    "total_bytes": 2952790016
+  },
+  "api_training_recommendation": {
+    "join_api_games": false,
+    "reason": "keep external account-held-out check independent; exclude 15,187 overlapping IDs and 12,024 API-account games"
+  },
+  "selection": {
+    "hash": "sha256(\"dump-select-v1-20261120:\"+gid), first 8 bytes big-endian",
+    "order": "ascending rank over whole month",
+    "not_first_n": true,
+    "seed_note": "selection seed string fixed; candidate for register"
+  }
+}
