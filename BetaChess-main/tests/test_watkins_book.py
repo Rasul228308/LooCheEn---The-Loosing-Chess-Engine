@@ -26,6 +26,14 @@ class MoveNotationTests(unittest.TestCase):
         self.assertEqual(move_to_notation(0x0AA1), "c6b5")
         self.assertEqual(move_to_notation(0x0259), "b2b4")
 
+    def test_promotion_codes(self):
+        # C Notate: 2=N, 3=B, 4=R, 5=Q, 6=K.
+        self.assertEqual(move_to_notation(0x2201), "a2b1n")
+        self.assertEqual(move_to_notation(0x3201), "a2b1b")
+        self.assertEqual(move_to_notation(0x4201), "a2b1r")
+        self.assertEqual(move_to_notation(0x5201), "a2b1q")
+        self.assertEqual(move_to_notation(0x6201), "a2b1k")
+
     def test_null_markers(self):
         self.assertEqual(move_to_notation(0xFEDC), "NULL")
         self.assertEqual(move_to_notation(0x0EDC), "NULL")

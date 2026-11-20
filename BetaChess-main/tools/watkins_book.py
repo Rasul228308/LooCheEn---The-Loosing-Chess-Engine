@@ -39,7 +39,7 @@ _WIN_CHILD = 1
 _WIN_TRANS = 2
 _WIN_TRANS_SIB = 3
 
-_PROMO_MAP = {1: "n", 2: "b", 3: "r", 4: "q", 5: "k"}
+_PROMO_MAP = {2: "n", 3: "b", 4: "r", 5: "q", 6: "k"}
 
 
 def move_to_notation(raw_move: int) -> str:
