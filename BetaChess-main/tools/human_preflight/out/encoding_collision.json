@@ -1,0 +1,43 @@
+{
+  "status": "BLOCK",
+  "rows": 419053,
+  "played_king_promotions": 1901,
+  "rows_with_any_legal_king_promotion": 9296,
+  "rows_with_duplicate_encoded_legal_moves": 9296,
+  "max_duplicate_count": 4,
+  "examples": [
+    {
+      "game_id": "QTSwSwcK",
+      "ply": 44,
+      "fen": "1r6/1p1pp3/8/p7/2p4P/P1P5/3PP2p/RN4Q1 b - - 1 22",
+      "played": "h2g1k"
+    },
+    {
+      "game_id": "V8k1hjBU",
+      "ply": 59,
+      "fen": "3k4/r4P2/8/3p4/8/5p2/8/8 w - - 0 30",
+      "played": "f7f8n"
+    },
+    {
+      "game_id": "V8k1hjBU",
+      "ply": 64,
+      "fen": "3k1N2/8/8/3p4/8/8/5p2/8 b - - 1 32",
+      "played": "d8d7"
+    },
+    {
+      "game_id": "V8k1hjBU",
+      "ply": 66,
+      "fen": "8/3N4/8/3p4/8/8/5p2/8 b - - 0 33",
+      "played": "d5d4"
+    },
+    {
+      "game_id": "V8k1hjBU",
+      "ply": 68,
+      "fen": "8/8/5N2/8/3p4/8/5p2/8 b - - 1 34",
+      "played": "d4d3"
+    }
+  ],
+  "cause": "encoding.encode_action maps pawn promotion to KING onto the QUEEN move plane; decode_action cannot distinguish g2g1k from g2g1q",
+  "consequence": "policy target and legal-move mask are ambiguous for these positions; 1901 played king promotions cannot be learned correctly",
+  "mitigation_proposed": "Do not train on rows whose played move is a king promotion; for rows with any legal king promotion, either exclude or add a policy plane / target mapping. Requires architecture/encoding coordination before training."
+}

@@ -1,0 +1,58 @@
+{
+  "checkpoint": "/home/youpiter/work/betachess/BetaChess-main/model_data/current_net_b8c128_iter235.pth.tar",
+  "checkpoint_sha256": "b20d78c14799cdb31a1bf33831d4823603985d7f9ef64abae65d8c4738a49d88",
+  "checkpoint_bytes": 11054055,
+  "checkpoint_keys": [
+    "model_config",
+    "model_state_dict"
+  ],
+  "model_config": {
+    "input_channels": 16,
+    "move_representation_size": 4672,
+    "num_residual_blocks": 8,
+    "conv_channels": 128,
+    "se_channels": 16,
+    "policy_channels": 32,
+    "value_fc_size": 64,
+    "moves_left_fc_size": 64,
+    "value_head": "wdl",
+    "policy_head": "conv_8x8x73"
+  },
+  "architecture_from_metadata": true,
+  "strict_load": true,
+  "parameter_count": 2743821,
+  "state_tensor_count": 166,
+  "optimizer_state_present": false,
+  "scheduler_state_present": false,
+  "device": "cuda",
+  "cuda_available": true,
+  "model_placement_check": "NOT_RUN_NO_FORWARD",
+  "checkpoint_roundtrip_ok": true,
+  "checkpoint_roundtrip_max_abs_diff": 0.0,
+  "current_scheduler": {
+    "name": "cosine",
+    "warmup_epochs": 5,
+    "base_lr": 0.002,
+    "first_epoch_lr": 2e-06,
+    "after_one_epoch_lr": 0.00040159999999999995,
+    "first_epoch_fraction_of_base": 0.001
+  },
+  "proposed_one_epoch_scheduler": {
+    "name": "constant_or_step_gamma_1",
+    "first_epoch_lr": 0.0003,
+    "last_epoch_lr": 0.0003,
+    "proposed_adaptation_lr": 0.0003,
+    "smoke_only_sweep": [
+      0.0001,
+      0.0003,
+      0.001
+    ],
+    "rationale": "conservative 15% of base for 469 updates; 0.002 is not assumed safe",
+    "optimizer": "AdamW",
+    "weight_decay": 0.01,
+    "grad_clip": 1.0,
+    "reset_optimizer": true,
+    "reset_scheduler": true
+  },
+  "update_budget_formula": "ceil(N_train_positions / 256), grad_accum=1, one epoch"
+}

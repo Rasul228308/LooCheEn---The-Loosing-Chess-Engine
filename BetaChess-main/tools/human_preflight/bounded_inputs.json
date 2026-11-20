@@ -1,0 +1,24 @@
+{
+  "namespace": "antichess_supervised_preflight_20261101",
+  "created_utc": "2026-11-01",
+  "training_approval": false,
+  "human_input": {
+    "status": "UNAVAILABLE",
+    "approved_paths": [],
+    "requested": "Provide an approved Antichess human PGN/export path under /home/youpiter/work, with provenance and permission to read it.",
+    "max_games": 50000,
+    "max_positions": 5000000,
+    "max_bytes": 2147483648,
+    "allowed_outputs": ["/home/youpiter/work/betachess/BetaChess-main/tools/human_preflight/manifests", "/home/youpiter/work/betachess/BetaChess-main/tools/human_preflight/out"]
+  },
+  "oracle_inputs": {
+    "allowed_sources": ["/home/youpiter/work/betachess/BetaChess-main/datasets/opening_book/e3c6.done", "/home/youpiter/work/betachess/BetaChess-main/datasets/opening_book/e3Nc6.done", "/home/youpiter/work/watkins/LOSINGv1/BOOKS/split_full/g2g3_h7h5.book"],
+    "full_corpus_extraction": false,
+    "fixture_only": true
+  },
+  "checkpoint": "/home/youpiter/work/betachess/BetaChess-main/model_data/current_net_b8c128_iter235.pth.tar",
+  "checkpoint_sha256": "b20d78c14799cdb31a1bf33831d4823603985d7f9ef64abae65d8c4738a49d88",
+  "no_download": true,
+  "no_production_changes": true,
+  "no_training": true
+}

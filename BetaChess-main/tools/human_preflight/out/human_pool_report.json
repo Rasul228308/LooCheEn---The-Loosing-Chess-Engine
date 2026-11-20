@@ -1,0 +1,92 @@
+{
+  "status": "SYNTHETIC_ONLY",
+  "capacity": {
+    "max_games": 50000,
+    "max_positions": 5000000,
+    "max_bytes": 2147483648
+  },
+  "fresh_fraction": 0.8,
+  "replay_fraction": 0.2,
+  "bootstrap": "fresh first, replay only after exposure",
+  "retention": "FIFO by game id; validation never admitted",
+  "per_game_cap": 120,
+  "sample_1": {
+    "iteration": 1,
+    "mode": "fresh_bootstrap",
+    "fresh_games": [
+      "g2",
+      "g7"
+    ],
+    "replay_games": [],
+    "games": [
+      "g2",
+      "g7"
+    ],
+    "rows": 8,
+    "fresh_rows": 8,
+    "replay_rows": 0,
+    "fresh_row_fraction": 1.0,
+    "replay_row_fraction": 0.0,
+    "row_ids": [
+      "g7:3",
+      "g7:0",
+      "g7:1",
+      "g7:2",
+      "g2:2",
+      "g2:3",
+      "g2:0",
+      "g2:1"
+    ],
+    "manifest_hash": "bcbfc57e524b47273d03d68fd9ea07e0efda6f29819d1e4136d0217d223ec0ee",
+    "one_epoch_batches": 1,
+    "batch_size": 256,
+    "grad_accum": 1,
+    "optimizer_updates": 1
+  },
+  "sample_2": {
+    "iteration": 2,
+    "mode": "fresh_replay",
+    "fresh_games": [
+      "g0",
+      "g5"
+    ],
+    "replay_games": [
+      "g2"
+    ],
+    "games": [
+      "g0",
+      "g2",
+      "g5"
+    ],
+    "rows": 8,
+    "fresh_rows": 6,
+    "replay_rows": 2,
+    "fresh_row_fraction": 0.75,
+    "replay_row_fraction": 0.25,
+    "row_ids": [
+      "g5:2",
+      "g5:3",
+      "g5:0",
+      "g5:1",
+      "g0:1",
+      "g0:2",
+      "g2:2",
+      "g2:0"
+    ],
+    "manifest_hash": "696b1ca86555b2f26f2f3eb7fc0e99926f82ec9478b2c25f3bfa69b6230cb533",
+    "one_epoch_batches": 1,
+    "batch_size": 256,
+    "grad_accum": 1,
+    "optimizer_updates": 1
+  },
+  "checks": {
+    "human_only": "PASS",
+    "validation_excluded": "PASS",
+    "duplicate_ignored": "PASS",
+    "bootstrap": "PASS",
+    "fresh_replay": "PASS",
+    "immutable_manifest_hash": "PASS",
+    "capacity_and_cap": "PASS",
+    "row_level": "PASS"
+  }
+}

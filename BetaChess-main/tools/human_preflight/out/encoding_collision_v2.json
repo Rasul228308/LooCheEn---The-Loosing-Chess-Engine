@@ -1,0 +1,12 @@
+{
+  "status": "PASS",
+  "rows": 977527,
+  "played_king_promotions": 4518,
+  "rows_with_any_legal_king_promotion": 21588,
+  "rows_with_duplicate_encoded_legal_moves": 0,
+  "max_duplicate_count": 0,
+  "examples": [],
+  "cause": "fixed: king promotion now uses pawn-irrelevant knight planes 56..58; no action-space expansion",
+  "consequence": "K and Q promotions are distinct; all played king promotions round-trip; 0 duplicate encoded legal moves",
+  "mitigation_proposed": "none; mapping fixed at source with focused tests"
+}

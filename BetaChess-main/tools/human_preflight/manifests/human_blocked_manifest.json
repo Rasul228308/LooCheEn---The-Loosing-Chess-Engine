@@ -1,0 +1,22 @@
+{
+  "status": "BLOCKED_NO_APPROVED_HUMAN_INPUT",
+  "manifest_version": "antichess-human-v1",
+  "input_paths": [],
+  "input_hashes": [],
+  "max_games": 50000,
+  "max_positions": 5000000,
+  "max_bytes": 2147483648,
+  "rows": 0,
+  "train_games": 0,
+  "validation_games": 0,
+  "filters": {
+    "variant": "antichess",
+    "min_average_rating": 1500,
+    "exclude_initial_seconds_below": 30,
+    "bot_mover_rows": "excluded",
+    "bot_vs_bot": "rejected",
+    "game_split_before_extraction": true
+  },
+  "rejection_counts": {},
+  "request": "Provide approved Antichess human PGN/export path and permission; no download performed."
+}

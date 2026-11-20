@@ -1,0 +1,11 @@
+{
+  "status": "PASS",
+  "rows": 977527,
+  "wdl_counts": {
+    "-1": 471942,
+    "0": 35701,
+    "1": 469884
+  },
+  "examples": [],
+  "mapping": "side_to_move perspective: white + result 1-0 => +1; black + 0-1 => +1; no draws"
+}

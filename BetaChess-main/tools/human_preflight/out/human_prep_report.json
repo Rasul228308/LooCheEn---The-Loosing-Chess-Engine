@@ -1,0 +1,40 @@
+{
+  "status": "SYNTHETIC_ONLY_NO_APPROVED_HUMAN_INPUT",
+  "counters": {
+    "games_seen": 6,
+    "games_accepted": 2,
+    "games_rejected": 4,
+    "games_duplicate": 1,
+    "bot_vs_bot": 1,
+    "human_vs_bot": 1,
+    "positions_seen": 8,
+    "bytes_seen": 1425,
+    "bot_mover_positions_rejected": 2,
+    "positions_accepted": 6,
+    "positions_capped": 0,
+    "reasons": {
+      "BOT_VS_BOT": 1,
+      "AVERAGE_RATING_BELOW_1500": 1,
+      "HYPERBULLET_OR_ULTRABULLET": 1,
+      "DUPLICATE_GAME_ID": 1
+    }
+  },
+  "manifest": {
+    "row_count": 6,
+    "train_games": 1,
+    "validation_games": 1,
+    "split_before_extraction": true,
+    "mover_bot_rows_excluded": 2,
+    "human_vs_bot_rows_flagged": 2
+  },
+  "checks": {
+    "average_rating": "PASS",
+    "hyperbullet_rejected": "PASS",
+    "bot_mover_rows_excluded": "PASS",
+    "bot_vs_bot_rejected": "PASS",
+    "human_vs_bot_flagged": "PASS",
+    "duplicate_game_id_rejected": "PASS",
+    "game_split_disjoint": "PASS",
+    "per_game_cap": "PASS"
+  }
+}

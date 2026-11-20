@@ -1,0 +1,79 @@
+{
+  "wdl_order": [
+    "win",
+    "draw",
+    "loss"
+  ],
+  "wdl_sign_tests": {
+    "white_to_move_white_win": 1,
+    "black_to_move_white_win": -1
+  },
+  "legal_mask": "PASS: illegal target rejected; legal-only CE used",
+  "policy_independent_of_lambda_h": true,
+  "human_value_gradient_monotone": true,
+  "oracle_policy_zero": true,
+  "denominators": {
+    "policy_active_rows": 2,
+    "human_value_active_rows": 2,
+    "oracle_value_active_rows": 2
+  },
+  "gradients": {
+    "0.0": {
+      "policy_grad_norm": 1.02766752243042,
+      "value_grad_norm": 0.035264089703559875,
+      "parts": {
+        "policy": 1.8562266826629639,
+        "human_value": 0.0,
+        "oracle_value": 0.07710506021976471,
+        "denominators": {
+          "policy": 2,
+          "human_value": 2,
+          "oracle_value": 2
+        }
+      }
+    },
+    "0.02": {
+      "policy_grad_norm": 1.02766752243042,
+      "value_grad_norm": 0.035656049847602844,
+      "parts": {
+        "policy": 1.8562266826629639,
+        "human_value": 0.008913547731935978,
+        "oracle_value": 0.07710506021976471,
+        "denominators": {
+          "policy": 2,
+          "human_value": 2,
+          "oracle_value": 2
+        }
+      }
+    },
+    "0.035": {
+      "policy_grad_norm": 1.02766752243042,
+      "value_grad_norm": 0.03645116463303566,
+      "parts": {
+        "policy": 1.8562266826629639,
+        "human_value": 0.015598708763718605,
+        "oracle_value": 0.07710506021976471,
+        "denominators": {
+          "policy": 2,
+          "human_value": 2,
+          "oracle_value": 2
+        }
+      }
+    },
+    "0.05": {
+      "policy_grad_norm": 1.02766752243042,
+      "value_grad_norm": 0.03764696419239044,
+      "parts": {
+        "policy": 1.8562266826629639,
+        "human_value": 0.022283870726823807,
+        "oracle_value": 0.07710506021976471,
+        "denominators": {
+          "policy": 2,
+          "human_value": 2,
+          "oracle_value": 2
+        }
+      }
+    }
+  },
+  "note": "Current ChessNet returns policy probabilities, not legal-masked logits; the masked-CE interface is required before training."
+}

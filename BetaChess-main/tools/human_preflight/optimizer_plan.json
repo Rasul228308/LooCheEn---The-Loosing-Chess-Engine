@@ -1,0 +1,53 @@
+{
+  "checkpoint": {
+    "path": "model_data/current_net_b8c128_iter235.pth.tar",
+    "sha256": "b20d78c14799cdb31a1bf33831d4823603985d7f9ef64abae65d8c4738a49d88",
+    "optimizer_state_present": false,
+    "scheduler_state_present": false
+  },
+  "choice": {
+    "optimizer": "AdamW",
+    "state": "RESET, not restored",
+    "reason": "checkpoint carries only model_state_dict and model_config; no optimizer/scheduler state exists",
+    "weight_decay": 0.01,
+    "amsgrad": false,
+    "grad_clip": 1.0,
+    "parameter_groups": "preserve existing single group; biases and BatchNorm are decayed; document deviation"
+  },
+  "schedule": {
+    "mode": "constant",
+    "scheduler": "step with step_size=1, gamma=1.0, or equivalent constant branch",
+    "warmup": 0,
+    "first_lr": 0.0003,
+    "last_lr": 0.0003,
+    "base_lr_context": 0.002,
+    "reason": "one epoch with 469 updates; current cosine+5-warmup path starts at 0.001*base=2e-06 and is not a usable adaptation path. 3e-4 is a conservative 15% of base, proposed for a bounded smoke first; 0.002 is not assumed safe.",
+    "candidate_smoke_only_sweep": [0.0001, 0.0003, 0.001],
+    "not_a_training_authorization": true
+  },
+  "budget": {
+    "batch_size": 256,
+    "grad_accum": 1,
+    "updates_per_iteration": 469,
+    "pilot_iterations": 3,
+    "pilot_updates": 1407,
+    "pilot_rows": 360000,
+    "smoke_batches": 8,
+    "smoke_steps": 8,
+    "smoke_rows": 2048,
+    "smoke_max_seconds": 120
+  },
+  "device": {
+    "requested": "cuda:0",
+    "cuda_available": true,
+    "executed": false
+  },
+  "state_mutation": {
+    "model_copy": true,
+    "optimizer_copy": true,
+    "reset_optimizer": true,
+    "save_checkpoint": false,
+    "production_pointer_change": false,
+    "isolated_output": true
+  }
+}

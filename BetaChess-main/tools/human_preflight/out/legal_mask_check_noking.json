@@ -1,0 +1,14 @@
+{
+  "status": "PASS",
+  "sampled_rows": 2000,
+  "legal_moves_min_max_mean": [
+    1,
+    50,
+    9.526
+  ],
+  "forced_move_rows": 626,
+  "target_legal_all": true,
+  "mask_width": 4672,
+  "input_key_includes_halfmove": true,
+  "note": "Mask is computed by replaying the row FEN and encoding every legal action. No training rows were encoded or written."
+}

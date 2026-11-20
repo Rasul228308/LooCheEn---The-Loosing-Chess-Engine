@@ -1,0 +1,84 @@
+{
+  "status": "PASS",
+  "policy_loss": "probability-conditioned legal-masked CE; renormalizes legal mass",
+  "wdl_order": [
+    "win",
+    "draw",
+    "loss"
+  ],
+  "wdl_stm_mapping": {
+    "white_to_move_win": 0,
+    "draw": 1,
+    "black_to_move_loss": 2
+  },
+  "forced_move_ce_zero": true,
+  "illegal_target_rejected": true,
+  "zero_legal_mass_rejected": true,
+  "policy_independent_of_lambda_h": true,
+  "human_value_gradient_monotone": true,
+  "oracle_policy_zero_by_mask": true,
+  "denominators": {
+    "policy_active_rows": 2,
+    "human_value_active_rows": 2,
+    "oracle_value_active_rows": 2
+  },
+  "gradients": {
+    "0.0": {
+      "policy_grad": 1.02766752243042,
+      "value_grad": 0.035264089703559875,
+      "parts": {
+        "policy": 1.8562266826629639,
+        "human_value": 0.0,
+        "oracle_value": 0.07710506021976471,
+        "denominators": {
+          "policy": 2,
+          "human_value": 2,
+          "oracle_value": 2
+        }
+      }
+    },
+    "0.02": {
+      "policy_grad": 1.02766752243042,
+      "value_grad": 0.035656049847602844,
+      "parts": {
+        "policy": 1.8562266826629639,
+        "human_value": 0.008913547731935978,
+        "oracle_value": 0.07710506021976471,
+        "denominators": {
+          "policy": 2,
+          "human_value": 2,
+          "oracle_value": 2
+        }
+      }
+    },
+    "0.035": {
+      "policy_grad": 1.02766752243042,
+      "value_grad": 0.03645116463303566,
+      "parts": {
+        "policy": 1.8562266826629639,
+        "human_value": 0.015598708763718605,
+        "oracle_value": 0.07710506021976471,
+        "denominators": {
+          "policy": 2,
+          "human_value": 2,
+          "oracle_value": 2
+        }
+      }
+    },
+    "0.05": {
+      "policy_grad": 1.02766752243042,
+      "value_grad": 0.03764696419239044,
+      "parts": {
+        "policy": 1.8562266826629639,
+        "human_value": 0.022283870726823807,
+        "oracle_value": 0.07710506021976471,
+        "denominators": {
+          "policy": 2,
+          "human_value": 2,
+          "oracle_value": 2
+        }
+      }
+    }
+  },
+  "integration_note": "Current ChessNet returns softmax probabilities. This wrapper is compatible without changing search/checkpoint output; a logits-returning forward would be numerically stronger but requires a coordinated architecture/search change."
+}

@@ -1,0 +1,31 @@
+{
+  "status": "PASS",
+  "rows": 977527,
+  "baked_weight_rows": 0,
+  "policy_weight_mean_min_max": [
+    0.5482190619798737,
+    0.06999999999999999,
+    1.1
+  ],
+  "value_reliability_counts": {
+    "1.0": 778624,
+    "0.5": 198903
+  },
+  "rating_factor_counts": {
+    "0.75": 165775,
+    "1.0": 719521,
+    "0.5": 83476,
+    "0.25": 8755
+  },
+  "length_factor_counts": {
+    "1.1": 529939,
+    "0.4": 413911,
+    "1.0": 33677
+  },
+  "speed_factor_counts": {
+    "1.0": 170175,
+    "0.7": 807352
+  },
+  "lambda_h": 0.035,
+  "note": "Resolve once from raw factors; no source default and no per-row baked weight. Actual loss uses this policy_weight and human_value_weight."
+}
