@@ -44,6 +44,21 @@ class EncodingTests(unittest.TestCase):
             encoded = encoding.encode_action(move, board)
             self.assertEqual(encoding.decode_action(encoded, board), move)
 
+    def test_king_promotion_is_distinct_and_roundtrips(self):
+        cases = [
+            "8/4P3/8/8/8/8/8/4k3 w - - 0 1",       # white straight
+            "5r2/4P3/8/8/8/8/8/4k3 w - - 0 1",     # white capture
+            "4K3/8/8/8/8/8/4p3/5R2 b - - 0 1",     # black capture
+        ]
+        for fen in cases:
+            board = chess.variant.AntichessBoard(fen)
+            promos = [m for m in board.legal_moves if m.promotion]
+            encoded = {m.uci(): encoding.encode_action(m, board) for m in promos}
+            self.assertEqual(len(set(encoded.values())), len(encoded), encoded)
+            for move in promos:
+                idx = encoding.encode_action(move, board)
+                self.assertEqual(encoding.decode_action(idx, board), move)
+
     def test_random_antichess_legal_moves_roundtrip(self):
         rng = random.Random(7)
 
@@ -247,7 +262,7 @@ class TrainingDataTests(unittest.TestCase):
         self.assertEqual(sample[0].shape, (encoding.INPUT_CHANNELS, 8, 8))
         self.assertEqual(len(sample[1]), 1)  # one-hot row -> k=1 target
         np.testing.assert_array_equal(sample[3], np.array([0, 1], dtype=np.int64))
-        self.assertEqual(sample[8], "selfplay")
+        self.assertEqual(sample[8], beta_chess.SOURCE_CODES["selfplay"])
 
     def test_chess_loss_respects_zero_value_weight(self):
         criterion = beta_chess.ChessLoss()
@@ -358,6 +373,11 @@ class TrainingDataTests(unittest.TestCase):
         # Side-to-move should stay the same
         self.assertAlmostEqual(float(original[:, :, 12].mean()), float(flipped[:, :, 12].mean()), places=5)
 
+    def test_flip_policy_lr_requires_board(self):
+        policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
+        with self.assertRaises(ValueError):
+            encoding.flip_policy_lr(policy)
+
     def test_flip_policy_lr_preserves_sum(self):
         board = chess.variant.AntichessBoard()
         policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
@@ -365,8 +385,27 @@ class TrainingDataTests(unittest.TestCase):
         for idx in legal_indices:
             policy[idx] = 1.0 / len(legal_indices)
         original_sum = float(policy.sum())
-        flipped = encoding.flip_policy_lr(policy)
+        flipped = encoding.flip_policy_lr(policy, board)
         self.assertAlmostEqual(float(flipped.sum()), original_sum, places=5)
+
+    def test_flip_policy_lr_king_promotion_planes(self):
+        cases = [
+            "8/4P3/8/8/8/8/8/4k3 w - - 0 1",
+            "5r2/4P3/8/8/8/8/8/4k3 w - - 0 1",
+            "4K3/8/8/8/8/8/4p3/5R2 b - - 0 1",
+        ]
+        for fen in cases:
+            board = chess.variant.AntichessBoard(fen)
+            promos = [m for m in board.legal_moves if m.promotion == chess.KING]
+            self.assertTrue(promos, fen)
+            for move in promos:
+                idx = encoding.encode_action(move, board)
+                policy = np.zeros(encoding.MOVE_REPRESENTATION_SIZE, dtype=np.float32)
+                policy[idx] = 1.0
+                flipped = encoding.flip_policy_lr(policy, board)
+                expected = encoding.mirror_action_index(idx, chess.PAWN)
+                self.assertEqual(set(np.where(flipped > 0)[0].tolist()), {expected})
+                self.assertAlmostEqual(float(flipped.sum()), 1.0, places=6)
 
     def test_flip_policy_lr_legal_moves_match(self):
         board = chess.variant.AntichessBoard()
@@ -374,7 +413,7 @@ class TrainingDataTests(unittest.TestCase):
         legal_indices = encoding.legal_action_indices(board)
         for idx in legal_indices:
             policy[idx] = 1.0 / len(legal_indices)
-        flipped = encoding.flip_policy_lr(policy)
+        flipped = encoding.flip_policy_lr(policy, board)
 
         # Verify: for each original legal action, the mirrored action
         # appears in the flipped policy, and vice versa.

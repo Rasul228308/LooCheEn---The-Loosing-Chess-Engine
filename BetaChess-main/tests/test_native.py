@@ -281,3 +281,59 @@ class SelfPlayLoopTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PromotionParityTests(unittest.TestCase):
+    """Python/native parity for all promotions, colours, and directions."""
+
+    def _random_promo_fen(self, rng, colour):
+        board = chess.variant.AntichessBoard(None)
+        board.set_piece_at(chess.A1, chess.Piece(chess.KING, chess.WHITE))
+        board.set_piece_at(chess.H8, chess.Piece(chess.KING, chess.BLACK))
+        pawn_file = rng.randrange(1, 7)  # keep target squares away from corners
+        if colour == chess.WHITE:
+            board.set_piece_at(chess.square(pawn_file, 6), chess.Piece(chess.PAWN, chess.WHITE))
+            rank, targets = 7, [pawn_file, pawn_file - 1, pawn_file + 1]
+        else:
+            board.set_piece_at(chess.square(pawn_file, 1), chess.Piece(chess.PAWN, chess.BLACK))
+            rank, targets = 0, [pawn_file, pawn_file - 1, pawn_file + 1]
+        board.turn = colour
+        # Randomly place blockers/captures on the three target squares.
+        for f in targets:
+            if rng.random() < 0.6:
+                sq = chess.square(f, rank)
+                if sq in (chess.A1, chess.H8):
+                    continue
+                c = chess.BLACK if colour == chess.WHITE else chess.WHITE
+                piece_type = rng.choice([chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN])
+                board.set_piece_at(sq, chess.Piece(piece_type, c))
+        board.clear_stack()
+        return board
+
+    def test_promotion_action_parity_randomized(self):
+        if native is None:
+            self.skipTest("native extension unavailable")
+        rng = __import__("random").Random(235)
+        seen = set()
+        checked = 0
+        for _ in range(160):
+            colour = rng.choice([chess.WHITE, chess.BLACK])
+            board = self._random_promo_fen(rng, colour)
+            py = {int(x) for x in encoding.legal_action_indices(board)}
+            nat = {int(x) for x in native.legal_action_indices(board.fen())}
+            self.assertEqual(py, nat, board.fen())
+            for idx in py:
+                move = encoding.decode_action(idx, board)
+                if move.promotion:
+                    direction = "straight" if move.to_square == move.from_square + (8 if colour else -8) else "capture"
+                    seen.add((colour, move.promotion, direction))
+                    self.assertEqual(encoding.encode_action(move, board), idx)
+            checked += 1
+        expected = {
+            (c, p, d)
+            for c in (chess.WHITE, chess.BLACK)
+            for p in (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN, chess.KING)
+            for d in ("straight", "capture")
+        }
+        self.assertEqual(seen, expected)
+        self.assertEqual(checked, 160)

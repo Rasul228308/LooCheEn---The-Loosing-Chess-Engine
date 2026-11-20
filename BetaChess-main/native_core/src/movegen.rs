@@ -320,7 +320,7 @@ pub fn encode_move_parts(from: u8, to: u8, promo: u8, ptype: u8) -> i32 {
     let is_slider_like = matches!(
         ptype,
         W_ROOK | W_BISHOP | W_QUEEN | W_KING
-    ) || (matches!(ptype, W_PAWN) && matches!(promo, 0 | W_QUEEN | W_KING));
+    ) || (matches!(ptype, W_PAWN) && matches!(promo, 0 | W_QUEEN));
 
     if is_slider_like {
         if dx != 0 && dy == 0 {
@@ -345,6 +345,16 @@ pub fn encode_move_parts(from: u8, to: u8, promo: u8, ptype: u8) -> i32 {
             }
         }
         idx = 56 + found as i32;
+    } else if ptype == W_PAWN && promo == PROMO_KING {
+        // King promotion has no dedicated plane. Reuse pawn-irrelevant
+        // knight planes 56..58 for straight / capture-left / capture-right.
+        idx = 56 + if dx.abs() == 1 && dy == 0 {
+            0
+        } else if dx.abs() == 1 && dy == -1 {
+            1
+        } else {
+            2
+        };
     } else {
         // Pawn underpromotion (R/N/B) reaching the last rank.
         let under = match promo {
@@ -401,7 +411,11 @@ pub fn decode_action(encoded: i32, board: &Board) -> Move {
     let (dx, dy): (i32, i32);
     let mut promo: u8 = 0;
 
-    if idx < 7 {
+    if ptype == W_PAWN && (56..59).contains(&idx) {
+        dx = if board.turn == WHITE { 1 } else { -1 };
+        dy = [0, -1, 1][(idx - 56) as usize];
+        promo = PROMO_KING;
+    } else if idx < 7 {
         dx = idx - 7;
         dy = 0;
     } else if idx < 14 {
@@ -470,10 +484,10 @@ mod tests {
 
     #[test]
     fn white_pawn_promo_actions() {
-        // From probe: e7e8 -> 3803 (Q and K), 3860 (R), 3861 (N), 3862 (B).
+        // e7e8 -> Q 3803, K 3852, R 3860, N 3861, B 3862.
         assert_eq!(
             actions("8/4P3/8/8/8/8/8/4k3 w - - 0 1"),
-            vec![3803, 3803, 3860, 3861, 3862]
+            vec![3803, 3852, 3860, 3861, 3862]
         );
     }
 
@@ -516,8 +530,7 @@ mod tests {
             let dec = decode_action(enc, &b);
             assert_eq!(mv.from, dec.from);
             assert_eq!(mv.to, dec.to);
-            // Promotions round-trip: queen/king both decode to a Move; compare
-            // the re-encoded value instead of the promo flag.
+            assert_eq!(dec.promo, mv.promo, "promotion must round-trip exactly");
             assert_eq!(encode_action(dec, &b), enc);
         }
     }

@@ -1,0 +1,47 @@
+diff --git a/BetaChess-main/tests/test_native.py b/BetaChess-main/tests/test_native.py
+index 9c468ab..0c72ed2 100644
+--- a/BetaChess-main/tests/test_native.py
++++ b/BetaChess-main/tests/test_native.py
+@@ -319,8 +319,8 @@ class PromotionParityTests(unittest.TestCase):
+         for _ in range(160):
+             colour = rng.choice([chess.WHITE, chess.BLACK])
+             board = self._random_promo_fen(rng, colour)
+-            py = set(int(x) for x in encoding.legal_action_indices(board))
+-            nat = set(int(x) for x in native.legal_action_indices(board.fen()))
++            py = {int(x) for x in encoding.legal_action_indices(board)}
++            nat = {int(x) for x in native.legal_action_indices(board.fen())}
+             self.assertEqual(py, nat, board.fen())
+             for idx in py:
+                 move = encoding.decode_action(idx, board)
+diff --git a/BetaChess-main/tests/test_watkins_book.py b/BetaChess-main/tests/test_watkins_book.py
+index f23e254..5a58224 100644
+--- a/BetaChess-main/tests/test_watkins_book.py
++++ b/BetaChess-main/tests/test_watkins_book.py
+@@ -26,6 +26,14 @@ class MoveNotationTests(unittest.TestCase):
+         self.assertEqual(move_to_notation(0x0AA1), "c6b5")
+         self.assertEqual(move_to_notation(0x0259), "b2b4")
+ 
++    def test_promotion_codes(self):
++        # C Notate: 2=N, 3=B, 4=R, 5=Q, 6=K.
++        self.assertEqual(move_to_notation(0x2201), "a2b1n")
++        self.assertEqual(move_to_notation(0x3201), "a2b1b")
++        self.assertEqual(move_to_notation(0x4201), "a2b1r")
++        self.assertEqual(move_to_notation(0x5201), "a2b1q")
++        self.assertEqual(move_to_notation(0x6201), "a2b1k")
++
+     def test_null_markers(self):
+         self.assertEqual(move_to_notation(0xFEDC), "NULL")
+         self.assertEqual(move_to_notation(0x0EDC), "NULL")
+diff --git a/BetaChess-main/tools/watkins_book.py b/BetaChess-main/tools/watkins_book.py
+index 85fae4f..8d5246c 100644
+--- a/BetaChess-main/tools/watkins_book.py
++++ b/BetaChess-main/tools/watkins_book.py
+@@ -39,7 +39,7 @@ _WIN_CHILD = 1
+ _WIN_TRANS = 2
+ _WIN_TRANS_SIB = 3
+ 
+-_PROMO_MAP = {1: "n", 2: "b", 3: "r", 4: "q", 5: "k"}
++_PROMO_MAP = {2: "n", 3: "b", 4: "r", 5: "q", 6: "k"}
+ 
+ 
+ def move_to_notation(raw_move: int) -> str:

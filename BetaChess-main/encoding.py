@@ -132,8 +132,19 @@ def encode_action(move, board):
     piece = board.piece_type_at(from_square)
     idx = None
 
-    if piece in [chess.ROOK, chess.BISHOP, chess.QUEEN, chess.KING] or (
-        piece == chess.PAWN and promotion in [None, chess.QUEEN, chess.KING]
+    if piece == chess.PAWN and promotion == chess.KING:
+        # King promotion has no plane in the 73-plane action space. Reuse the
+        # otherwise-illegal pawn knight planes 56..58 for K promotions:
+        # straight, capture-left, capture-right. This keeps 4672 actions and
+        # checkpoint shapes unchanged while making K distinct from Q.
+        if abs(dx) == 1 and dy == 0:
+            idx = 56
+        elif abs(dx) == 1 and dy == -1:
+            idx = 57
+        elif abs(dx) == 1 and dy == 1:
+            idx = 58
+    elif piece in [chess.ROOK, chess.BISHOP, chess.QUEEN, chess.KING] or (
+        piece == chess.PAWN and promotion in [None, chess.QUEEN]
     ):
         if dx != 0 and dy == 0:
             idx = 7 + dx if dx < 0 else 6 + dx
@@ -174,7 +185,12 @@ def decode_action(encoded, board):
 
     piece = board.piece_type_at(from_square)
 
-    if idx < 7:
+    if piece == chess.PAWN and 56 <= idx < 59:
+        # Pawn promotion to King reuses the pawn-irrelevant knight planes.
+        dx = 1 if board.turn == chess.WHITE else -1
+        dy = [0, -1, 1][idx - 56]
+        promotion = chess.KING
+    elif idx < 7:
         dx = idx - 7
         dy = 0
     elif idx < 14:
@@ -230,13 +246,22 @@ def flip_board_lr(encoded):
     return result
 
 
-def flip_policy_lr(policy):
+def flip_policy_lr(policy, board=None):
     """
     Transform a policy vector (4672,) to match an L/R-flipped board.
     After mirroring and colour swapping the board, the side-to-move's pieces
     occupy the opponent's original ranks.  Therefore both file and rank
     of every from_square must flip: (row, col) → (7-row, 7-col).
+
+    ``board`` is required to disambiguate pawn king-promotion planes 56..58
+    from knight planes 56..63.  The old no-board path could silently map a K
+    promotion onto a knight plane, so it now raises instead of guessing.
     """
+    if board is None:
+        raise ValueError(
+            "flip_policy_lr requires the source board; the legacy no-board "
+            "path is not safe for king-promotion planes 56..58"
+        )
     flipped = np.zeros_like(policy)
     for from_row in range(8):
         for from_col in range(8):
@@ -244,11 +269,12 @@ def flip_policy_lr(policy):
             flipped_col = 7 - from_col
             from_idx_orig = (from_row * 8 + from_col) * 73
             from_idx_flip = (flipped_row * 8 + flipped_col) * 73
+            piece_type = board.piece_type_at(from_row * 8 + from_col)
             for dir_idx in range(73):
                 orig_val = policy[from_idx_orig + dir_idx]
                 if orig_val == 0.0:
                     continue
-                flipped_dir = mirror_direction(dir_idx)
+                flipped_dir = mirror_direction(dir_idx, piece_type)
                 flipped[from_idx_flip + flipped_dir] = orig_val
     total = flipped.sum()
     if total > 0:
@@ -256,10 +282,14 @@ def flip_policy_lr(policy):
     return flipped
 
 
-def mirror_direction(idx):
+def mirror_direction(idx, piece_type=None):
     """
     Map a direction index (0-72) to its left-right mirror.
     Because from_square also flips rank, both dx and dy change sign.
+
+    Planes 56..58 are shared: pawn promotions to king use them, while knights
+    use 56..63.  Pass ``piece_type`` to disambiguate.  With no piece type, the
+    legacy knight mapping is retained for compatibility.
     """
     # idx 0-6: northwards (dx<0) ↔ southwards (dx>0): 0↔7, 1↔8, …
     if 0 <= idx <= 6:
@@ -285,6 +315,9 @@ def mirror_direction(idx):
     # idx 49-55: SW (dx>0, dy<0) → NE
     if 49 <= idx <= 55:
         return 42 + (idx - 49)
+    # idx 56-58: Pawn king promotions – straight stays, captures swap.
+    if piece_type == chess.PAWN and 56 <= idx <= 58:
+        return {56: 56, 57: 58, 58: 57}[idx]
     # idx 56-63: Knight moves – both dx and dy flip sign
     if 56 <= idx <= 63:
         dx, dy = KNIGHT_MOVEMENT_IDX_TO_DXDY[idx - 56]
@@ -300,7 +333,7 @@ def mirror_direction(idx):
     return idx
 
 
-def mirror_action_index(action_idx):
+def mirror_action_index(action_idx, piece_type=None):
     """Return the action index for an L/R + colour-swapped board."""
     from_idx = action_idx // 73
     dir_idx = action_idx % 73
@@ -309,5 +342,5 @@ def mirror_action_index(action_idx):
     flipped_row = 7 - from_row
     flipped_col = 7 - from_col
     flipped_from = (flipped_row * 8 + flipped_col) * 73
-    flipped_dir = mirror_direction(dir_idx)
+    flipped_dir = mirror_direction(dir_idx, piece_type)
     return flipped_from + flipped_dir
