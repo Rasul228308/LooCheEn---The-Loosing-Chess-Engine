@@ -1,0 +1,45 @@
+{
+  "prototype": "g3_book_node_dependency_closure_v1",
+  "source_book": "/home/youpiter/work/watkins/LOSINGv1/BOOKS/split_full/g2g3_h7h5.book",
+  "source_sha256": "a31d329e226d86c654400e380be460e08d6163572708afbdd851f64190958abd",
+  "source_size_bytes": 36476,
+  "source_nodes": 829,
+  "node_index": 3,
+  "node_move": "h7h5",
+  "node_good": 1073741824,
+  "node_bad": 0,
+  "node_trans": 3,
+  "node_child": 4,
+  "node_sibling": 0,
+  "parent_path": [
+    {
+      "node": 2,
+      "move": "g2g3"
+    },
+    {
+      "node": 3,
+      "move": "h7h5"
+    }
+  ],
+  "fen": "rnbqkbnr/ppppppp1/8/7p/8/6P1/PPPPPP1P/RNBQKBNR w - - 0 2",
+  "side_to_move": "white",
+  "legal_move_count": 21,
+  "book_marker": "WHITE_WIN",
+  "candidate_wdl_stm": 1,
+  "certified_wdl_stm": null,
+  "closure": {
+    "nodes": 826,
+    "leaf_count": 57,
+    "terminal_leaf_count": 0,
+    "unresolved_leaf_count": 57,
+    "trans_skipped": 0
+  },
+  "status": "UNRESOLVED_MISSING_DEPENDENCIES",
+  "ruleset_id": "watkins_joint_fics_international_v1",
+  "perspective": "side_to_move",
+  "oracle_policy_weight": 0.0,
+  "oracle_moves_left_weight": 0.0,
+  "oracle_q_weight": 0.0,
+  "oracle_eligible": false,
+  "note": "A solved marker is a claim. The node's exact WDL stays None until every leaf dependency is terminal or independently checked."
+}
