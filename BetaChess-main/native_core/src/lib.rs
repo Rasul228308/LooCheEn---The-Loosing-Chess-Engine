@@ -195,6 +195,16 @@ impl UctSearch {
             visits.into_pyarray(py),
         ))
     }
+
+    /// Root node per-slot child Q values (side-to-move perspective), aligned
+    /// with the arrays from ``root_stats``. Unvisited slots are 0.0.
+    fn root_child_qs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<f32>>> {
+        let qs = match self.search.as_ref() {
+            Some(s) => s.root_child_qs(),
+            None => Vec::new(),
+        };
+        Ok(qs.into_pyarray(py))
+    }
 }
 
 #[pymodule]

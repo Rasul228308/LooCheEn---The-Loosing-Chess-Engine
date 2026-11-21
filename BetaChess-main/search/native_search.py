@@ -387,6 +387,7 @@ class NativeSearchHandle:
         self._root_actions = np.zeros(0, dtype=np.int32)
         self._root_priors = np.zeros(0, dtype=np.float32)
         self._root_visits_array = np.zeros(0, dtype=np.float32)
+        self._root_child_qs = np.zeros(0, dtype=np.float32)
         self._last_status = "searched"
         self._last_simulations = -1
 
@@ -477,6 +478,22 @@ class NativeSearchHandle:
         return self._root_visits_array
 
     @property
+    def child_qs(self):
+        """Per-slot child Q values (side-to-move perspective), aligned with
+        ``action_idxes``. Unvisited slots are 0.0."""
+        return self._root_child_qs
+
+    def child_q(self, action):
+        """Side-to-move-perspective Q of a root child action, 0.0 if unvisited."""
+        qs = self._root_child_qs
+        if qs.size == 0:
+            return 0.0
+        slots = np.flatnonzero(self._root_actions == int(action))
+        if slots.size == 0:
+            return 0.0
+        return float(qs[slots[0]])
+
+    @property
     def total_value(self):
         return self._root_q * max(1.0, self._root_visits)
 
@@ -507,6 +524,7 @@ class NativeSearchHandle:
         self._root_actions = np.asarray(actions, dtype=np.int32)
         self._root_priors = np.asarray(priors, dtype=np.float32)
         self._root_visits_array = np.asarray(visits, dtype=np.float32)
+        self._root_child_qs = np.asarray(self._backend.root_child_qs(), dtype=np.float32)
         if profiler is not None:
             for name, secs in timings.items():
                 profiler.add(name, secs)

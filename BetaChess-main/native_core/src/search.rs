@@ -899,6 +899,21 @@ impl Search {
         (r.action_idxes.clone(), r.child_priors.clone(), r.child_number_visits.clone())
     }
 
+    /// Current root node's per-slot child Q values (side-to-move / parent
+    /// perspective), aligned with the arrays returned by `root_stats`.
+    /// Unvisited slots report 0.0.
+    pub fn root_child_qs(&self) -> Vec<f32> {
+        let r = &self.nodes[self.root];
+        let nv = r.child_number_visits.len();
+        let mut q = vec![0.0f32; nv];
+        for k in 0..nv {
+            if r.child_number_visits[k] > 0.0 {
+                q[k] = r.child_total_value[k] / r.child_number_visits[k];
+            }
+        }
+        q
+    }
+
     /// Run the search from the current root.
     pub fn run(&mut self, py: Python<'_>, num_reads: usize, add_root_noise: bool) -> PyResult<SearchOutput> {
         self.reset_timers();

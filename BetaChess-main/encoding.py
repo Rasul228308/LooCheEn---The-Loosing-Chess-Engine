@@ -5,6 +5,12 @@ import numpy as np
 INPUT_CHANNELS = 16
 MOVE_REPRESENTATION_SIZE = 8 * 8 * 73
 
+# Bump this whenever the action-encoding or board-encoding contract changes.
+# Checkpoints and training data must carry a matching `encoding_version` so a
+# mismatched model/data pair is rejected instead of silently mis-trained.
+# v1: king promotion moved off the queen alias onto pawn knight planes 56/57/58.
+ENCODING_VERSION = 1
+
 UNDERPROMOTION_TO_IDX = {chess.ROOK: 0, chess.KNIGHT: 1, chess.BISHOP: 2}
 IDX_TO_UNDERPROMOTION = {0: chess.ROOK, 1: chess.KNIGHT, 2: chess.BISHOP}
 
