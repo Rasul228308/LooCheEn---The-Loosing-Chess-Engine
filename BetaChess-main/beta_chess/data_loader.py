@@ -1536,6 +1536,42 @@ def load_some_previous_games(iteration):
     return loaded_cd
 
 
+def _array_view(array):
+    """Return ``array`` without copying C-contiguous input.
+
+    Human shards are memmapped with ``mmap_mode="r"``. Calling
+    ``np.ascontiguousarray`` on them materializes the whole array in RAM even
+    when it is already C-contiguous, which defeats the memmap. Keep the view
+    and let the DataLoader workers page it in on demand.
+    """
+    if isinstance(array, np.ndarray) and array.flags.c_contiguous:
+        return array
+    return np.ascontiguousarray(array)
+
+
+class UniformPassSampler(torch.utils.data.Sampler[int]):
+    """Uniform permutation per pass, seed = base_seed + pass_index.
+
+    D6: every pass visits each row exactly once (without replacement), and the
+    pass seed is deterministic from the base seed. The pass counter lives in
+    the main process; DataLoader workers only receive indices.
+    """
+
+    def __init__(self, num_rows: int, base_seed: int):
+        self.num_rows = int(num_rows)
+        self.base_seed = int(base_seed)
+        self._pass_index = 0
+
+    def __iter__(self):
+        seed = self.base_seed + self._pass_index
+        self._pass_index += 1
+        rng = np.random.default_rng(seed)
+        yield from rng.permutation(self.num_rows).tolist()
+
+    def __len__(self):
+        return self.num_rows
+
+
 class BoardData:
     """PyTorch Dataset wrapping training positions as contiguous tensors.
 
@@ -1606,20 +1642,20 @@ class BoardData:
             self.X_u8 = torch.from_numpy(states)
             self.X = None
         else:
-            self.X = torch.from_numpy(np.ascontiguousarray(states)).float()
-        self.policy_indices = torch.from_numpy(np.ascontiguousarray(cd.policy_indices))
-        self.policy_probs = torch.from_numpy(np.ascontiguousarray(cd.policy_probs)).float()
-        self.policy_row_ptr = torch.from_numpy(np.ascontiguousarray(cd.policy_row_ptr))
-        self.y_v = torch.from_numpy(np.ascontiguousarray(cd.values)).float()
-        self.y_q = torch.from_numpy(np.ascontiguousarray(cd.q_values)).float()
-        self.policy_weights = torch.from_numpy(np.ascontiguousarray(cd.policy_weights)).float()
-        self.value_weights = torch.from_numpy(np.ascontiguousarray(cd.value_weights)).float()
+            self.X = torch.from_numpy(_array_view(states)).float()
+        self.policy_indices = torch.from_numpy(_array_view(cd.policy_indices))
+        self.policy_probs = torch.from_numpy(_array_view(cd.policy_probs)).float()
+        self.policy_row_ptr = torch.from_numpy(_array_view(cd.policy_row_ptr))
+        self.y_v = torch.from_numpy(_array_view(cd.values)).float()
+        self.y_q = torch.from_numpy(_array_view(cd.q_values)).float()
+        self.policy_weights = torch.from_numpy(_array_view(cd.policy_weights)).float()
+        self.value_weights = torch.from_numpy(_array_view(cd.value_weights)).float()
         # Source labels as a plain list (built once, ~30 ms at 235k): the
         # sampler and tests key off strings; codes stay the canonical int8
         # form on the data path.
         self.sources = [SOURCE_CODE_TO_LABEL.get(int(c), "unknown") for c in cd.sources.tolist()]
         self.source_codes = np.ascontiguousarray(cd.sources).astype(np.int8)
-        self.moves_left = torch.from_numpy(np.ascontiguousarray(cd.moves_left)).float()
+        self.moves_left = torch.from_numpy(_array_view(cd.moves_left)).float()
         # Origin provenance (numpy arrays) only when tracking is enabled and the
         # columnar data carries it; otherwise None (batch tuple gets sentinels).
         self.origin_kind = cd.origin_kind if (_origin.enabled() and cd.origin_kind is not None) else None
@@ -1627,11 +1663,11 @@ class BoardData:
         # Legal-action mask (optional CSR) carried through only when present,
         # so self-play/legacy data keep the plain support-gather policy CE.
         self.legal_indices = (
-            torch.from_numpy(np.ascontiguousarray(cd.legal_indices))
+            torch.from_numpy(_array_view(cd.legal_indices))
             if cd.legal_indices is not None else None
         )
         self.legal_row_ptr = (
-            torch.from_numpy(np.ascontiguousarray(cd.legal_row_ptr))
+            torch.from_numpy(_array_view(cd.legal_row_ptr))
             if cd.legal_row_ptr is not None else None
         )
         self.augment_symmetry = augment_symmetry
