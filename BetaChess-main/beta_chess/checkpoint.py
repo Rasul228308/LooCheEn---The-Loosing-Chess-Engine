@@ -4,6 +4,8 @@ import os
 
 import torch
 
+from encoding import ENCODING_VERSION
+
 
 def _get_checkpoint_defaults():
     """Lazy-load architecture metadata from cached config."""
@@ -34,6 +36,7 @@ def get_model_config():
         "moves_left_fc_size": d["moves_left_fc_size"],
         "value_head": "wdl",
         "policy_head": "conv_8x8x73",
+        "encoding_version": ENCODING_VERSION,
     }
 
 
@@ -53,6 +56,7 @@ def save_model_checkpoint(net, path):
         {
             "model_state_dict": net.state_dict(),
             "model_config": get_model_config(),
+            "encoding_version": ENCODING_VERSION,
         },
         path,
     )
@@ -261,6 +265,19 @@ def load_model_checkpoint(net, path, strict=True):
         return False
 
     checkpoint = torch.load(path, map_location="cpu")
+    saved_enc = _encoding_version_of(checkpoint)
+    if saved_enc is None:
+        print(
+            f"Checkpoint {path} has no encoding_version tag (pre-king-promotion); "
+            f"loading as base and will be re-saved tagged v{ENCODING_VERSION}."
+        )
+    if saved_enc is not None and saved_enc != ENCODING_VERSION:
+        print(
+            f"Checkpoint {path} has encoding_version={saved_enc} but this build "
+            f"expects {ENCODING_VERSION}; refusing to load a mismatched action/board "
+            "encoding."
+        )
+        return False
     state_dict = checkpoint.get("model_state_dict", checkpoint)
     current_state = net.state_dict()
     compatible = {}
@@ -290,8 +307,34 @@ def load_model_checkpoint(net, path, strict=True):
     return True
 
 
+def _encoding_version_of(checkpoint):
+    """Return the encoding_version recorded in a checkpoint dict, or None if absent.
+
+    Legacy checkpoints (pre king-promotion remap) carry no tag; they are treated
+    as the base and may be loaded, but never re-saved without the tag.
+    """
+    if isinstance(checkpoint, dict):
+        if "encoding_version" in checkpoint:
+            return checkpoint["encoding_version"]
+        cfg = checkpoint.get("model_config")
+        if isinstance(cfg, dict) and "encoding_version" in cfg:
+            return cfg["encoding_version"]
+    return None
+
+
 def _crash_path(iteration):
     return f"model_data/crash_resume_iter{iteration + 1}.pth.tar"
+
+
+def _crash_paths(iteration, keep=3):
+    """Return the rotating crash-resume paths, newest first.
+
+    ``_crash_path`` (no suffix) is the newest slot; ``.<1..keep-1>`` hold the
+    previous snapshots. Keeping a few lets us resume from the last good state
+    if the newest write was interrupted mid-iteration.
+    """
+    primary = _crash_path(iteration)
+    return [primary] + [f"{primary}.{slot}" for slot in range(1, keep)]
 
 
 def _save_crash_checkpoint(
@@ -313,9 +356,14 @@ def _save_crash_checkpoint(
     val_policy_losses=None,
     val_value_losses=None,
     val_moves_left_losses=None,
+    global_step=None,
+    rng_state=None,
+    sampler_position=None,
+    manifest_identity=None,
+    batches_consumed=None,
+    optimizer_steps=None,
 ):
-    path = _crash_path(iteration)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs("model_data", exist_ok=True)
     state = {
         "model_state_dict": net.state_dict(),
         "model_config": get_model_config(),
@@ -330,6 +378,18 @@ def _save_crash_checkpoint(
         "val_losses": [float(x) for x in val_losses],
         "saved_best": bool(saved_best),
     }
+    if global_step is not None:
+        state["global_step"] = int(global_step)
+    if rng_state is not None:
+        state["rng_state"] = rng_state
+    if sampler_position is not None:
+        state["sampler_position"] = sampler_position
+    if manifest_identity is not None:
+        state["manifest_identity"] = manifest_identity
+    if batches_consumed is not None:
+        state["batches_consumed"] = int(batches_consumed)
+    if optimizer_steps is not None:
+        state["optimizer_steps"] = int(optimizer_steps)
     if train_policy_losses is not None:
         state["train_policy_losses"] = [float(x) for x in train_policy_losses]
         state["train_value_losses"] = [float(x) for x in train_value_losses]
@@ -337,16 +397,30 @@ def _save_crash_checkpoint(
         state["val_policy_losses"] = [float(x) for x in val_policy_losses]
         state["val_value_losses"] = [float(x) for x in val_value_losses]
         state["val_moves_left_losses"] = [float(x) for x in val_moves_left_losses]
-    torch.save(state, path)
-    print(f"[Crash] Checkpoint saved at epoch {epoch} -> {path}")
+
+    # Rotate previous snapshots, then write the newest atomically so a crash
+    # mid-write never corrupts the newest slot (os.replace is atomic on POSIX).
+    paths = _crash_paths(iteration, keep=3)
+    for slot in range(len(paths) - 1, 0, -1):
+        src, dst = paths[slot - 1], paths[slot]
+        if os.path.exists(src):
+            os.replace(src, dst)
+    primary = paths[0]
+    tmp = primary + ".tmp"
+    torch.save(state, tmp)
+    os.replace(tmp, primary)
+    print(f"[Crash] Checkpoint saved at epoch {epoch} -> {primary}")
 
 
 def _load_crash_checkpoint(net, optimizer, scheduler, scaler, iteration):
-    path = _crash_path(iteration)
-    if not os.path.exists(path):
+    path = next((p for p in _crash_paths(iteration, keep=3) if os.path.exists(p)), None)
+    if path is None:
         return None
     try:
-        state = torch.load(path, map_location="cpu")
+        # weights_only=False: crash checkpoints carry RNG state (numpy
+        # RandomState tuples), which the restricted unpickler rejects. The file
+        # is written by this process into the local run root, so it is trusted.
+        state = torch.load(path, map_location="cpu", weights_only=False)
         saved_config = state.get("model_config")
         if saved_config is not None:
             current_config = get_model_config()
@@ -378,12 +452,53 @@ def _load_crash_checkpoint(net, optimizer, scheduler, scaler, iteration):
             "val_value_losses": state.get("val_value_losses", []),
             "val_moves_left_losses": state.get("val_moves_left_losses", []),
             "saved_best": state.get("saved_best", False),
+            "global_step": state.get("global_step"),
+            "rng_state": state.get("rng_state"),
+            "sampler_position": state.get("sampler_position"),
+            "manifest_identity": state.get("manifest_identity"),
+            "batches_consumed": state.get("batches_consumed", 0) or 0,
+            "optimizer_steps": state.get("optimizer_steps", 0) or 0,
         }
+        _restore_rng_state(result["rng_state"])
         print(f"[Crash] Resuming from epoch {result['epoch']} ({path})")
         return result
     except Exception as exc:
         print(f"[Crash] Failed to load crash checkpoint {path}: {exc}")
         return None
+
+
+def _restore_rng_state(rng_state):
+    """Restore torch / numpy / python RNG from a crash-resume snapshot."""
+    if not isinstance(rng_state, dict):
+        return
+    if "torch" in rng_state:
+        try:
+            torch.set_rng_state(rng_state["torch"])
+        except Exception as exc:
+            print(f"[Crash] Failed to restore torch RNG: {exc}")
+    if "torch_cuda" in rng_state:
+        try:
+            # `_snapshot_rng_state` stores `torch.cuda.get_rng_state_all()`
+            # (a per-device list), so restore with the matching all-devices
+            # setter. `set_rng_state` expects a single ByteTensor and rejects
+            # the list.
+            torch.cuda.set_rng_state_all(rng_state["torch_cuda"])
+        except Exception as exc:
+            print(f"[Crash] Failed to restore cuda RNG: {exc}")
+    if "numpy" in rng_state:
+        try:
+            import numpy as np
+
+            np.random.set_state(rng_state["numpy"])
+        except Exception as exc:
+            print(f"[Crash] Failed to restore numpy RNG: {exc}")
+    if "random" in rng_state:
+        try:
+            import random
+
+            random.setstate(rng_state["random"])
+        except Exception as exc:
+            print(f"[Crash] Failed to restore python RNG: {exc}")
 
 
 def _delete_crash_checkpoint(iteration):

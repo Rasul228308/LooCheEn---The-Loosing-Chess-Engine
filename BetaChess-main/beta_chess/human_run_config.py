@@ -1,0 +1,121 @@
+"""Human-only run overrides, kept OUTSIDE config.py (which is concurrent work).
+
+These values are agent-proposed, not yet approved. They thread into
+``beta_chess/trainer.py`` via :func:`get_human_run`, which reads ``cfg.human_run``
+if that namespace exists (it does not in the concurrent config) and otherwise
+returns the defaults below. No training starts until the guide approves.
+
+Numerical provenance: see ``docs/NUMERICAL_DECISIONS.md``.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass
+class HumanRunConfig:
+    # Only these source labels are trained on (filter applied to ColumnarData).
+    source_allowlist: tuple = ("human",)
+
+    # Legal-masked policy CE for human rows. Self-play/legacy rows carry an
+    # empty legal mask and keep plain support-gather CE automatically.
+    legal_masked_policy: bool = True
+    # Auxiliary illegal-mass penalty coefficient. Legal-masked CE has zero
+    # gradient on illegal logits, so illegal mass drifts down; this term
+    # (-lambda * log(sum_legal p)) adds +lambda*p_illegal gradient back.
+    # lambda=1 recovers plain-CE pressure; lambda=0 is the old behaviour.
+    # PROPOSED, not approved.
+    legal_mass_lambda: float = 0.0
+
+    # Constant LR (no cosine decay). ``warmup_steps`` ramps LR linearly from
+    # start_factor to the base LR over that many optimizer steps.
+    constant_lr: bool = True
+    warmup_steps: int = 250
+    warmup_start_factor: float = 0.001
+
+    # Human value loss scale (contract ``lambda_h``). Folded into value_weight
+    # by ``beta_chess/human_loader.py``; kept here so the run plan documents it.
+    lambda_h: float = 0.035
+    skip_dedup: bool = True
+    prepared_shard_dir: str | None = None
+    preflight_mem_fraction: float = 0.80
+    watchdog_mem_floor_gb: float = 2.0
+    num_workers: int = 2
+    mp_start_method: str = "spawn"
+
+    # Game-pool capacity (>= corpus size; uniform sampling + eviction).
+    pool_capacity: int = 2_748_385
+
+    # Deterministic shuffle seed so the pre-epoch row permutation is
+    # reproducible across crash/resume (supervised single-pass: order only
+    # needs to be stable, the exact seed is not load-bearing).
+    shuffle_seed: int = 235
+
+    # Telemetry cadence in optimizer steps (0 disables).
+    telemetry_every_n_steps: int = 10
+
+    # Checkpoint every iteration (not just every N epochs).
+    checkpoint_every_iteration: bool = True
+
+    # Intra-iteration crash-checkpoint cadence in optimizer steps (0 disables).
+    checkpoint_every_n_steps: int = 500
+
+    # Tripwires.
+    tripwire_nonfinite: bool = True
+    tripwire_device_mismatch: bool = True
+    tripwire_forbidden_source: bool = True
+    tripwire_resume_mismatch: bool = True
+    tripwire_grad_norm_threshold: float | None = None  # explicit; auto rule below
+
+    # Auto grad-norm tripwire: threshold = factor * rolling median of the
+    # first ``window`` step norms, active only after ``min_samples`` norms.
+    # Median-relative, so it must clear the natural heavy tail: observed
+    # finite spikes reach ~11x median within a single epoch while the update
+    # stays bounded by grad_clip_norm. 50x is a divergence alarm, not a
+    # step-sanity check.
+    grad_norm_threshold_factor: float = 50.0
+    grad_norm_threshold_window: int = 100
+    grad_norm_threshold_min_samples: int = 50
+    grad_norm_nonfinite_limit: int = 20  # consecutive non-finite norms before abort
+
+    # Hard-forbidden source labels (raise on sight, even if allowlist filters).
+    forbidden_sources: tuple = ("book", "solved", "oracle")
+
+
+DEFAULTS = HumanRunConfig()
+
+
+def _pick(hr, name):
+    """Return ``hr.<name>``, falling back to the :data:`DEFAULTS` value."""
+    return getattr(hr, name, getattr(DEFAULTS, name))
+
+
+def get_human_run(cfg=None) -> HumanRunConfig:
+    """Return the human-run override; falls back to :data:`DEFAULTS`."""
+    if cfg is not None and getattr(cfg, "human_run", None) is not None:
+        hr = cfg.human_run
+        return HumanRunConfig(
+            source_allowlist=tuple(_pick(hr, "source_allowlist")),
+            legal_masked_policy=bool(_pick(hr, "legal_masked_policy")),
+            legal_mass_lambda=float(_pick(hr, "legal_mass_lambda")),
+            constant_lr=bool(_pick(hr, "constant_lr")),
+            warmup_steps=int(_pick(hr, "warmup_steps")),
+            warmup_start_factor=float(_pick(hr, "warmup_start_factor")),
+            lambda_h=float(_pick(hr, "lambda_h")),
+            pool_capacity=int(_pick(hr, "pool_capacity")),
+            shuffle_seed=int(_pick(hr, "shuffle_seed")),
+            telemetry_every_n_steps=int(_pick(hr, "telemetry_every_n_steps")),
+            checkpoint_every_iteration=bool(_pick(hr, "checkpoint_every_iteration")),
+            checkpoint_every_n_steps=int(_pick(hr, "checkpoint_every_n_steps")),
+            tripwire_nonfinite=bool(_pick(hr, "tripwire_nonfinite")),
+            tripwire_device_mismatch=bool(_pick(hr, "tripwire_device_mismatch")),
+            tripwire_forbidden_source=bool(_pick(hr, "tripwire_forbidden_source")),
+            tripwire_resume_mismatch=bool(_pick(hr, "tripwire_resume_mismatch")),
+            tripwire_grad_norm_threshold=_pick(hr, "tripwire_grad_norm_threshold"),
+            grad_norm_threshold_factor=float(_pick(hr, "grad_norm_threshold_factor")),
+            grad_norm_threshold_window=int(_pick(hr, "grad_norm_threshold_window")),
+            grad_norm_threshold_min_samples=int(_pick(hr, "grad_norm_threshold_min_samples")),
+            grad_norm_nonfinite_limit=int(_pick(hr, "grad_norm_nonfinite_limit")),
+            forbidden_sources=tuple(_pick(hr, "forbidden_sources")),
+        )
+    return DEFAULTS

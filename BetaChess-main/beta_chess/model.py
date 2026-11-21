@@ -55,6 +55,12 @@ class ConvBlock(nn.Module):
         self.bn = nn.BatchNorm2d(conv_ch)
 
     def forward(self, x):
+        # Fail loud on a layout mismatch. A (N, 8, 8, C) HWC tensor would
+        # otherwise be silently reshaped into garbage by the view below.
+        if x.dim() != 4 or x.shape[1] != self._in_ch:
+            raise ValueError(
+                f"ConvBlock expects (N, {self._in_ch}, 8, 8) CHW input, got {tuple(x.shape)}"
+            )
         x = x.view(-1, self._in_ch, 8, 8)
         return F.relu(self.bn(self.conv(x)))
 
@@ -117,7 +123,10 @@ class OutBlock(nn.Module):
         policy = self.policy_conv2(policy)
         policy = policy.permute(0, 2, 3, 1).contiguous()
         policy = policy.view(-1, MOVE_REPRESENTATION_SIZE)
-        policy = F.softmax(policy, dim=1)
+        # log_softmax (not softmax): the CE loss consumes log-probabilities
+        # directly, so the gradient is the bounded softmax-onehot (no 1/p term)
+        # and near-zero targets keep their exact -log p instead of a clamp floor.
+        policy = F.log_softmax(policy, dim=1)
 
         value = F.relu(self.value_bn(self.value_conv(x)))
         value = value.reshape(-1, 32 * 8 * 8)

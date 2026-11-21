@@ -45,14 +45,15 @@ def get_q_loss_weight(iteration):
 
 
 def sparse_policy_ce(target_policy, policy_pred):
-    """Sparse policy cross-entropy: -(Σ π(a) log p(a)) over the target support.
+    """Sparse policy cross-entropy: -(Σ π(a) lp(a)) over the target support.
 
     ``target_policy`` is the CSR triple (indices (Σk,) int64, probs (Σk,) f32,
-    row_ptr (B+1,) int64). The dense path computes the same objective over the
-    full (B, 4672) matrix; entries with π = 0 contribute exactly 0, so this is
-    mathematically identical and numerically equal within floating-point
-    summation order (~1e-6). The gather happens BEFORE the log, so no full
-    N x 4672 log tensor is allocated per step. Rows with k = 0 contribute 0.
+    row_ptr (B+1,) int64). ``policy_pred`` is the policy head's log-probabilities
+    (log_softmax over 4672), so this is a direct gather -(Σ π lp) with no clamp
+    and no log: the gradient is the bounded softmax-onehot and the CE is exact
+    for near-zero targets (no 18.42 clamp floor). The dense path computes the
+    same objective over the full (B, 4672) matrix; entries with π = 0 contribute
+    exactly 0. Rows with k = 0 contribute 0.
     """
     indices, probs, row_ptr = target_policy
     batch = len(policy_pred)
@@ -62,13 +63,50 @@ def sparse_policy_ce(target_policy, policy_pred):
         return row_ce
     row_ids = torch.repeat_interleave(torch.arange(batch, device=row_ptr.device), k)
     flat_idx = row_ids * MOVE_REPRESENTATION_SIZE + indices
-    gathered = policy_pred.reshape(-1)[flat_idx].clamp_min(1e-8).log()
+    gathered = policy_pred.reshape(-1)[flat_idx]
     return row_ce.index_add_(0, row_ids, -(gathered * probs))
 
 
+def _legal_log_partition(policy_pred, legal_indices, legal_row_ptr):
+    """Per-row log of the legal-action probability mass (CSR).
+
+    ``policy_pred`` is the policy head's log-probabilities (log_softmax over
+    4672 actions). The legal-masked CE renormalizes over the legal set, so the
+    correction term is ``log(Σ_legal p)`` = logsumexp of the legal log-probs.
+    Because log_softmax outputs are all <= 0, ``lp.exp()`` cannot overflow and
+    underflow only drops negligible mass, so the direct sum is stable.
+    ``legal_indices`` (Σm,) and ``legal_row_ptr`` (B+1,) describe each row's
+    legal set. Rows with an empty set contribute 0 (plain CE). Returns (B,).
+    """
+    batch = len(policy_pred)
+    lengths = legal_row_ptr[1:] - legal_row_ptr[:-1]
+    out = torch.zeros(batch, device=policy_pred.device, dtype=policy_pred.dtype)
+    if int(lengths.sum()) == 0:
+        return out
+    flat = policy_pred.reshape(-1)
+    row_ids = torch.repeat_interleave(torch.arange(batch, device=legal_row_ptr.device), lengths)
+    p_legal = flat[row_ids * MOVE_REPRESENTATION_SIZE + legal_indices].exp()
+    sums = out.index_add_(0, row_ids, p_legal)
+    return torch.where(lengths > 0, sums.clamp_min(1e-8).log(), out)
+
+
+def legal_masked_policy_ce(target_policy, policy_pred, legal_indices, legal_row_ptr):
+    """Legal-masked policy CE: -log(p(played)/Σ_legal p).
+
+    = -log p(played) + log Σ_legal p. Rows whose legal set is empty contribute
+    only the plain sparse CE (no renormalization), which keeps self-play/legacy
+    dense-target rows unchanged.
+    """
+    base = sparse_policy_ce(target_policy, policy_pred)
+    return base + _legal_log_partition(policy_pred, legal_indices, legal_row_ptr)
+
+
 def dense_policy_ce(target_policy, policy_pred):
-    """Dense policy cross-entropy (compat path for tests/standalone use)."""
-    return -(target_policy.float() * policy_pred.clamp_min(1e-8).log()).sum(dim=1)
+    """Dense policy cross-entropy (compat path for tests/standalone use).
+
+    ``policy_pred`` is log-probabilities, so this is a direct -(π·lp) sum.
+    """
+    return -(target_policy.float() * policy_pred).sum(dim=1)
 
 
 class ChessLoss(nn.Module):
@@ -88,6 +126,10 @@ class ChessLoss(nn.Module):
         moves_left_weight=None,
         return_parts=False,
         return_per_example=False,
+        legal_indices=None,
+        legal_row_ptr=None,
+        legal_masked=False,
+        legal_mass_lambda=0.0,
     ):
         POLICY_LOSS_WEIGHT, VALUE_LOSS_WEIGHT, _, MOVES_LEFT_LOSS_WEIGHT = _get_loss_defaults()
 
@@ -97,6 +139,22 @@ class ChessLoss(nn.Module):
         # (B, 4672) tensor is accepted for direct/test calls.
         if isinstance(target_policy, (tuple, list)):
             policy_error = sparse_policy_ce(target_policy, policy_pred)
+            if legal_masked and legal_indices is not None and legal_row_ptr is not None:
+                policy_error = legal_masked_policy_ce(
+                    target_policy, policy_pred, legal_indices, legal_row_ptr
+                )
+                # Legal-masked CE has exactly zero gradient on illegal logits
+                # (-log p_played and +log Z cancel), so illegal mass is
+                # unconstrained and drifts downward under the trunk/BN update.
+                # This auxiliary term -lambda * log(sum_legal p) adds back
+                # +lambda * p_illegal gradient on illegal logits. lambda = 1
+                # recovers plain CE's illegal-mass pressure; lambda = 0 is the
+                # prior (unconstrained) behaviour. Registered as a proposed
+                # number, not approved.
+                if legal_mass_lambda:
+                    policy_error = policy_error - legal_mass_lambda * _legal_log_partition(
+                        policy_pred, legal_indices, legal_row_ptr
+                    )
         else:
             policy_error = dense_policy_ce(target_policy, policy_pred)
         target_wdl = scalar_value_to_wdl(target_value.float())

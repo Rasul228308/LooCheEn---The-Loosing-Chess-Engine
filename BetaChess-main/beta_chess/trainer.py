@@ -7,7 +7,9 @@ Config comes from config.load_config(); no module-level config globals.
 
 import gc
 import hashlib
+import math
 import os
+import random
 import time
 
 import matplotlib.pyplot as plt
@@ -53,11 +55,38 @@ from beta_chess.data_loader import (
     rows_to_columnar,
     tag_selfplay,
 )
+from beta_chess.human_run_config import get_human_run
 from beta_chess.loss import ChessLoss, get_q_loss_weight, wdl_to_q
+from beta_chess.memory_guard import check_available
 from beta_chess.model import ChessNet
 
 INPUT_CHANNELS = encoding.INPUT_CHANNELS
 MOVE_REPRESENTATION_SIZE = encoding.MOVE_REPRESENTATION_SIZE
+
+
+def _snapshot_rng_state():
+    """Snapshot torch/cuda/numpy/python RNG for crash-resume reproducibility."""
+    state = {"torch": torch.get_rng_state(), "random": random.getstate()}
+    if torch.cuda.is_available():
+        state["torch_cuda"] = torch.cuda.get_rng_state_all()
+    state["numpy"] = np.random.get_state()
+    return state
+
+
+def _read_rss_bytes():
+    """Return (VmRSS, RssAnon, RssFile) in bytes from /proc/self/status (0 on miss)."""
+    out = {"VmRSS": 0, "RssAnon": 0, "RssFile": 0}
+    try:
+        with open("/proc/self/status", errors="replace") as f:
+            for line in f:
+                for key in out:
+                    if line.startswith(key + ":"):
+                        out[key] = int(line.split()[1]) * 1024
+                        break
+    except OSError:
+        pass
+    return out["VmRSS"], out["RssAnon"], out["RssFile"]
+
 
 # P3B observational gradient audit (default OFF; see beta_chess/gradient_audit.py).
 _GRADIENT_AUDIT_ENABLED = os.environ.get("BETACHESS_GRADIENT_AUDIT") == "1"
@@ -167,6 +196,10 @@ def train(net, dataset, iteration=0, cfg=None):
     dg = cfg.diagnostics
     g = cfg.general
     rt = cfg.runtime
+    hr = get_human_run(cfg)
+    _legal_masked = bool(hr.legal_masked_policy)
+    _legal_mass_lambda = float(getattr(hr, "legal_mass_lambda", 0.0) or 0.0)
+    _manifest_identity = os.environ.get("BETACHESS_SOURCE_INPUT_MANIFEST_HASH")
 
     # Resolve CLI-overridable values: runtime overrides win over settings.json.
     profile_resources = rt.profile_resources if rt.profile_resources is not None else g.profile_resources
@@ -237,6 +270,22 @@ def train(net, dataset, iteration=0, cfg=None):
     codes, counts = np.unique(cd.sources, return_counts=True)
     _source_histogram = {int(c): int(n) for c, n in zip(codes, counts, strict=False)}
     _fresh_slice_rows = len(cd)  # current-generation slice, BEFORE replay mixing
+
+    # Human-run source allowlist: drop rows whose source is not allowed before
+    # any shuffle/split. Off by default (empty allowlist = keep everything).
+    if getattr(hr, "source_allowlist", None):
+        _allowed = {SOURCE_CODES.get(s, -1) for s in hr.source_allowlist}
+        _keep = np.isin(cd.sources, list(_allowed))
+        if not bool(_keep.all()):
+            cd = _slice_columnar(cd, np.flatnonzero(_keep))
+
+    # Forbidden-source tripwire: fail closed if a disallowed source is present.
+    if getattr(hr, "forbidden_sources", None):
+        _forbidden = {SOURCE_CODES.get(s, -1) for s in hr.forbidden_sources}
+        _bad = [int(c) for c in np.unique(cd.sources) if int(c) in _forbidden]
+        if _bad and getattr(hr, "tripwire_forbidden_source", False):
+            raise RuntimeError(f"forbidden sources present: {_bad}")
+
     _replay_provenance_summary = None
 
     _t0 = time.time()
@@ -298,7 +347,7 @@ def train(net, dataset, iteration=0, cfg=None):
     # Deduplicate by exact state bytes, vectorized (np.unique over a uint8
     # view) — replaces the per-row tobytes() hashing loop (~26 s at 165k).
     total_rows_before_dedup = len(cd)
-    deduped_cd = dedup_columnar(cd)
+    deduped_cd = cd if getattr(hr, "skip_dedup", False) else dedup_columnar(cd)
     if len(deduped_cd) < len(cd):
         print(f"Deduplication: {len(cd)} -> {len(deduped_cd)} ({len(cd) - len(deduped_cd)} duplicates removed)")
         cd = deduped_cd
@@ -317,8 +366,10 @@ def train(net, dataset, iteration=0, cfg=None):
 
     est_bytes = _estimate_columnar_memory(cd)
     print(f"[Data] Estimated dataset memory: {est_bytes / 1024**2:.0f}MB ({len(cd)} rows)")
-    # Shuffle once by index permutation, then slice (arrays stay contiguous).
-    cd = _slice_columnar(cd, np.random.permutation(len(cd)))
+    # Shuffle is deferred to the DataLoader's seeded RandomSampler (index
+    # permutation only, no data copy). A full-array numpy permutation here
+    # would double the in-memory footprint (the human corpus is ~16GB), so
+    # the deterministic shuffle seed is applied at loader construction below.
 
     net.to(DEVICE)
     net.train()
@@ -334,7 +385,17 @@ def train(net, dataset, iteration=0, cfg=None):
         weight_decay=t.weight_decay,
         amsgrad=t.use_amsgrad,
     )
-    if t.lr_scheduler == "cosine":
+    if hr.constant_lr:
+        # Human-only run: constant LR with a short step-based warmup ramp.
+        # scheduler.step() is called per optimizer step (not per epoch) for
+        # this path; see the step loop below.
+        scheduler = optim.lr_scheduler.LinearLR(
+            optimizer,
+            start_factor=hr.warmup_start_factor,
+            end_factor=1.0,
+            total_iters=max(1, hr.warmup_steps),
+        )
+    elif t.lr_scheduler == "cosine":
         warmup_scheduler = optim.lr_scheduler.LinearLR(
             optimizer, start_factor=0.001, total_iters=max(1, t.warmup_epochs)
         )
@@ -359,6 +420,11 @@ def train(net, dataset, iteration=0, cfg=None):
     _optimizer_steps = 0
     _batches_consumed = 0
     _grad_norms = []
+    _nonfinite_grads = 0
+    _clip_count = 0
+    _amp_skips = 0
+    _uw_policy_sum = 0.0
+    _uw_policy_count = 0
     # Always-on step timers (T3 observability): host-side approximate, no
     # cuda.synchronize on the normal path; the sync (precise) measurement
     # stays behind profile_resources.
@@ -425,13 +491,14 @@ def train(net, dataset, iteration=0, cfg=None):
     # Wrapper to safely create DataLoader with fallback. BoardData samples
     # carry a ragged sparse-policy triple, so every loader must use the
     # vectorized collate_fn (collate_sparse_batch).
-    def _safe_create_loader(dataset_obj, shuffle, batch_size, nw, pin_memory):
+    def _safe_create_loader(dataset_obj, shuffle, batch_size, nw, pin_memory, generator=None):
         persistent = nw > 0
         try:
             loader = DataLoader(
                 dataset_obj,
                 batch_size=batch_size,
                 shuffle=shuffle,
+                generator=generator,
                 num_workers=nw,
                 pin_memory=pin_memory,
                 prefetch_factor=4 if nw > 0 else None,
@@ -451,6 +518,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     dataset_obj,
                     batch_size=batch_size,
                     shuffle=shuffle,
+                    generator=generator,
                     num_workers=0,
                     pin_memory=pin_memory,
                     collate_fn=collate_sparse_batch,
@@ -515,7 +583,7 @@ def train(net, dataset, iteration=0, cfg=None):
         train_sources = set(train_set.sources)
         quota_sources_available = train_sources & set(batch_quotas.keys())
         if not quota_sources_available:
-            train_loader, _ = _safe_create_loader(train_set, True, batch_size, nw, pin_memory)
+            train_loader, _ = _safe_create_loader(train_set, False, batch_size, nw, pin_memory)
         else:
             batch_sampler = SourceQuotaBatchSampler(train_set, batch_size, batch_quotas)
             if recorder is not None:
@@ -543,7 +611,8 @@ def train(net, dataset, iteration=0, cfg=None):
                     collate_fn=collate_sparse_batch,
                 )
     else:
-        train_loader, _ = _safe_create_loader(train_set, True, batch_size, nw, pin_memory)
+        _train_gen = torch.Generator().manual_seed(int(hr.shuffle_seed))
+        train_loader, _ = _safe_create_loader(train_set, True, batch_size, nw, pin_memory, generator=_train_gen)
 
     val_loader, _ = _safe_create_loader(val_set, False, batch_size, nw, pin_memory)
 
@@ -567,6 +636,9 @@ def train(net, dataset, iteration=0, cfg=None):
         start_epoch = 0
 
         # Resume from crash checkpoint if it exists
+        _resumed_global_step = 0
+        _resumed_batches_consumed = 0
+        _resumed_optimizer_steps = 0
         resume_state = _load_crash_checkpoint(net, optimizer, scheduler, scaler, iteration)
         if resume_state is not None:
             start_epoch = resume_state["epoch"]
@@ -582,6 +654,9 @@ def train(net, dataset, iteration=0, cfg=None):
             val_value_losses = resume_state.get("val_value_losses", []) or []
             val_moves_left_losses = resume_state.get("val_moves_left_losses", []) or []
             saved_best = resume_state["saved_best"]
+            _resumed_global_step = resume_state.get("global_step", 0) or 0
+            _resumed_batches_consumed = resume_state.get("batches_consumed", 0) or 0
+            _resumed_optimizer_steps = resume_state.get("optimizer_steps", 0) or 0
 
         print(f"Process ID: {os.getpid()} Training...")
 
@@ -595,7 +670,9 @@ def train(net, dataset, iteration=0, cfg=None):
         _log_memory_light("Training loop start")
 
         writer = SummaryWriter(f"runs/iter_{iteration}") if SummaryWriter is not None else None
-        _global_step = 0
+        _global_step = _resumed_global_step
+        _optimizer_steps = _resumed_optimizer_steps
+        _batches_consumed = _resumed_batches_consumed
 
         _train_loop_t0 = time.perf_counter()
 
@@ -617,7 +694,13 @@ def train(net, dataset, iteration=0, cfg=None):
 
             _prev_batch_end = None
             _epoch_t0 = time.perf_counter()
+            # Fast-forward past batches already consumed before a mid-iteration
+            # crash (train_loader is shuffle=False now, so order is deterministic).
+            _skip_remaining = _resumed_batches_consumed if epoch == start_epoch else 0
             for i, data in enumerate(train_loader, 0):
+                if _skip_remaining > 0:
+                    _skip_remaining -= 1
+                    continue
                 batch_start = time.perf_counter()
                 if _prev_batch_end is not None:
                     cum_fetch_ms += (batch_start - _prev_batch_end) * 1000.0
@@ -635,11 +718,15 @@ def train(net, dataset, iteration=0, cfg=None):
                     moves_left,
                     origin_kind_batch,
                     origin_iteration_batch,
+                    legal_indices,
+                    legal_row_ptr,
                 ) = data
                 state = state.to(DEVICE, non_blocking=True).float()
                 policy_indices = policy_indices.to(DEVICE, non_blocking=True)
                 policy_probs = policy_probs.to(DEVICE, non_blocking=True).float()
                 policy_row_ptr = policy_row_ptr.to(DEVICE, non_blocking=True)
+                legal_indices = legal_indices.to(DEVICE, non_blocking=True)
+                legal_row_ptr = legal_row_ptr.to(DEVICE, non_blocking=True)
                 z_value = z_value.to(DEVICE, non_blocking=True).float()
                 q_value = q_value.to(DEVICE, non_blocking=True).float()
                 value = (1.0 - q_loss_weight) * z_value + q_loss_weight * q_value
@@ -662,6 +749,10 @@ def train(net, dataset, iteration=0, cfg=None):
                             moves_left_pred=moves_left_pred,
                             return_parts=True,
                             return_per_example=True,
+                            legal_indices=legal_indices,
+                            legal_row_ptr=legal_row_ptr,
+                            legal_masked=_legal_masked,
+                            legal_mass_lambda=_legal_mass_lambda,
                         )
                     else:
                         loss, policy_loss, value_loss, moves_left_loss = criterion(
@@ -674,6 +765,10 @@ def train(net, dataset, iteration=0, cfg=None):
                             target_moves_left=moves_left,
                             moves_left_pred=moves_left_pred,
                             return_parts=True,
+                            legal_indices=legal_indices,
+                            legal_row_ptr=legal_row_ptr,
+                            legal_masked=_legal_masked,
+                            legal_mass_lambda=_legal_mass_lambda,
                         )
                         _per_example = None
                 t2 = time.perf_counter()
@@ -695,6 +790,10 @@ def train(net, dataset, iteration=0, cfg=None):
                         )
                     recorder.accumulate_loss_device(_gid, dict(_per_example))
 
+                if hr.tripwire_nonfinite and not bool(torch.isfinite(loss).all().item()):
+                    raise RuntimeError(
+                        f"non-finite loss at step {_optimizer_steps}: {float(loss.item())}"
+                    )
                 scaler.scale(loss).backward()
                 if (i + 1) % accum_steps == 0:
                     # P3B observational gradient audit (default OFF). When
@@ -716,8 +815,51 @@ def train(net, dataset, iteration=0, cfg=None):
                     scaler.unscale_(optimizer)
                     grad_total = torch.nn.utils.clip_grad_norm_(net.parameters(), t.grad_clip_norm)
                     _grad_norms.append(float(grad_total))
+                    # AMP fp16 overflow makes the unscaled grad norm
+                    # non-finite long before the weights diverge; GradScaler
+                    # is designed to skip those steps and lower the scale.
+                    # Treat a non-finite norm as recoverable and fail only on
+                    # a run of them.
+                    if not bool(torch.isfinite(grad_total).item()):
+                        _nonfinite_grads += 1
+                        print(
+                            f"[human] non-finite grad norm at step {_optimizer_steps} "
+                            f"(consecutive {_nonfinite_grads}); GradScaler will skip"
+                        )
+                        if _nonfinite_grads >= hr.grad_norm_nonfinite_limit:
+                            raise RuntimeError(
+                                f"{_nonfinite_grads} consecutive non-finite grad norms "
+                                f"at step {_optimizer_steps}"
+                            )
+                    else:
+                        _nonfinite_grads = 0
+                        if float(grad_total) >= float(t.grad_clip_norm) * 0.999:
+                            _clip_count += 1
+                        _gn_threshold = hr.tripwire_grad_norm_threshold
+                        if (
+                            _gn_threshold is None
+                            and len(_grad_norms) >= hr.grad_norm_threshold_min_samples
+                        ):
+                            _finite_norms = [
+                                g
+                                for g in _grad_norms[-hr.grad_norm_threshold_window:]
+                                if math.isfinite(g)
+                            ]
+                            if _finite_norms:
+                                _gn_median = float(np.median(_finite_norms))
+                                _gn_threshold = hr.grad_norm_threshold_factor * max(
+                                    _gn_median, 1e-6
+                                )
+                        if _gn_threshold is not None and float(grad_total) > _gn_threshold:
+                            raise RuntimeError(
+                                f"grad norm {float(grad_total):.4f} exceeds threshold "
+                                f"{_gn_threshold:.4f}"
+                            )
                     scaler.step(optimizer)
+                    _scale_before = float(scaler.get_scale())
                     scaler.update()
+                    if float(scaler.get_scale()) < _scale_before:
+                        _amp_skips += 1
                     if _ga_on:
                         from beta_chess import gradient_audit as _ga
 
@@ -743,12 +885,62 @@ def train(net, dataset, iteration=0, cfg=None):
                         )
                     optimizer.zero_grad(set_to_none=True)
                     _optimizer_steps += 1
+                    if hr.constant_lr:
+                        scheduler.step()
+                    if (
+                        hr.telemetry_every_n_steps
+                        and _optimizer_steps % hr.telemetry_every_n_steps == 0
+                    ):
+                        check_available(hr.watchdog_mem_floor_gb)
+                        _lr = (
+                            scheduler.get_last_lr()[0]
+                            if hasattr(scheduler, "get_last_lr")
+                            else optimizer.param_groups[0]["lr"]
+                        )
+                        _rss, _rss_anon, _rss_file = _read_rss_bytes()
+                        _clip_frac = (
+                            float(_clip_count) / max(1, _optimizer_steps)
+                        )
+                        print(
+                            f"[human] step={_optimizer_steps} "
+                            f"loss={float(loss.item()):.4f} "
+                            f"policy={float(policy_loss.item()):.4f} "
+                            f"value={float(value_loss.item()):.4f} "
+                            f"lr={float(_lr):.2e} grad_norm={float(grad_total):.3f} "
+                            f"clip_frac={_clip_frac:.4f} amp_skips={_amp_skips} "
+                            f"scale={float(scaler.get_scale()):.1f} "
+                            f"rss={_rss/1e9:.2f}G anon={_rss_anon/1e9:.2f}G "
+                            f"file={_rss_file/1e9:.2f}G"
+                        )
+                    if (
+                        hr.checkpoint_every_n_steps
+                        and _optimizer_steps % hr.checkpoint_every_n_steps == 0
+                    ):
+                        _save_crash_checkpoint(
+                            net, optimizer, scheduler, epoch + 1, best_val_loss,
+                            counter, ema_val, train_losses, val_losses, saved_best,
+                            scaler, iteration,
+                            train_policy_losses, train_value_losses,
+                            train_moves_left_losses, val_policy_losses,
+                            val_value_losses, val_moves_left_losses,
+                            global_step=_global_step,
+                            rng_state=_snapshot_rng_state(),
+                            sampler_position=None,
+                            manifest_identity=_manifest_identity,
+                            batches_consumed=_batches_consumed,
+                            optimizer_steps=_optimizer_steps,
+                        )
                 _batches_consumed += 1
                 t3 = time.perf_counter()
                 total_train_loss += loss.item()
                 total_train_policy_loss += policy_loss.item()
                 total_train_value_loss += value_loss.item()
                 total_train_moves_left_loss += moves_left_loss.item()
+                _uw_ce = float(
+                    (-policy_pred.detach().reshape(-1)[policy_indices] * policy_probs).sum()
+                )
+                _uw_policy_sum += _uw_ce
+                _uw_policy_count += int(policy_row_ptr.numel() - 1)
                 # Always-on approximate step timers (T3; host-side, async
                 # kernels — no cuda.synchronize on the normal path).
                 cum_data_ms += (t1 - t0) * 1000.0
@@ -809,11 +1001,15 @@ def train(net, dataset, iteration=0, cfg=None):
                             moves_left,
                             _,
                             _,
+                            legal_indices,
+                            legal_row_ptr,
                         ) = data
                         state = state.to(DEVICE, non_blocking=True).float()
                         policy_indices = policy_indices.to(DEVICE, non_blocking=True)
                         policy_probs = policy_probs.to(DEVICE, non_blocking=True).float()
                         policy_row_ptr = policy_row_ptr.to(DEVICE, non_blocking=True)
+                        legal_indices = legal_indices.to(DEVICE, non_blocking=True)
+                        legal_row_ptr = legal_row_ptr.to(DEVICE, non_blocking=True)
                         z_value = z_value.to(DEVICE, non_blocking=True).float()
                         q_value = q_value.to(DEVICE, non_blocking=True).float()
                         value = (1.0 - q_loss_weight) * z_value + q_loss_weight * q_value
@@ -831,6 +1027,10 @@ def train(net, dataset, iteration=0, cfg=None):
                             value_weight,
                             target_moves_left=moves_left,
                             moves_left_pred=moves_left_pred,
+                            legal_indices=legal_indices,
+                            legal_row_ptr=legal_row_ptr,
+                            legal_masked=_legal_masked,
+                            legal_mass_lambda=_legal_mass_lambda,
                             return_parts=True,
                         )
                         total_val_loss += loss
@@ -914,7 +1114,8 @@ def train(net, dataset, iteration=0, cfg=None):
                 print("Early stopping")
                 break
 
-            scheduler.step()
+            if not hr.constant_lr:
+                scheduler.step()
 
             _global_step += 1
             if writer is not None:
@@ -949,6 +1150,12 @@ def train(net, dataset, iteration=0, cfg=None):
                     val_policy_losses,
                     val_value_losses,
                     val_moves_left_losses,
+                    global_step=_global_step,
+                    rng_state=_snapshot_rng_state(),
+                    sampler_position=None,
+                    manifest_identity=_manifest_identity,
+                    batches_consumed=_batches_consumed,
+                    optimizer_steps=_optimizer_steps,
                 )
 
             ok, watchdog_violations, wd_msg = _check_watchdog(watchdog_violations)
@@ -973,6 +1180,12 @@ def train(net, dataset, iteration=0, cfg=None):
                     val_policy_losses,
                     val_value_losses,
                     val_moves_left_losses,
+                    global_step=_global_step,
+                    rng_state=_snapshot_rng_state(),
+                    sampler_position=None,
+                    manifest_identity=_manifest_identity,
+                    batches_consumed=_batches_consumed,
+                    optimizer_steps=_optimizer_steps,
                 )
                 print("[WATCHDOG] Checkpoint saved. Resume later with: python pipeline.py")
                 raise SystemExit(0)
@@ -1166,6 +1379,9 @@ def train(net, dataset, iteration=0, cfg=None):
         # success but the delta is ~0 (no-op checkpoint).
         _final_flat = torch.cat([p.detach().reshape(-1) for p in net.parameters()]).to(DEVICE)
         _param_delta_norm = float((_final_flat - _base_flat).norm().item())
+        # Non-finite norms are AMP overflow events, not divergence; exclude
+        # them from the summary statistics and count them separately.
+        _finite_grad_norms = [g for g in _grad_norms if math.isfinite(g)]
         train_metrics = {
             "final_train_loss": float(train_losses[-1]) if train_losses else None,
             "best_val_loss": float(best_val_loss) if val_losses else None,
@@ -1185,8 +1401,20 @@ def train(net, dataset, iteration=0, cfg=None):
             "final_val_moves_left_loss": _last_finite(val_moves_left_losses),
             # Gradient/update stats: clip_grad_norm_ returns the pre-clip
             # total norm (cheap, no extra computation).
-            "grad_norm_mean": round(float(np.mean(_grad_norms)), 4) if _grad_norms else None,
-            "grad_norm_max": round(float(np.max(_grad_norms)), 4) if _grad_norms else None,
+            "grad_norm_mean": (
+                round(float(np.mean(_finite_grad_norms)), 4) if _finite_grad_norms else None
+            ),
+            "grad_norm_max": (
+                round(float(np.max(_finite_grad_norms)), 4) if _finite_grad_norms else None
+            ),
+            "grad_norm_nonfinite": int(
+                sum(1 for g in _grad_norms if not math.isfinite(g))
+            ),
+            "clip_fraction": round(float(_clip_count) / max(1, _optimizer_steps), 6),
+            "amp_skips": int(_amp_skips),
+            "unweighted_policy_ce_mean": (
+                round(_uw_policy_sum / max(1, _uw_policy_count), 6)
+            ),
             # Data composition: unique-state count and per-source rows.
             "total_rows_before_dedup": total_rows_before_dedup,
             "unique_rows_after_dedup": _unique_rows_after_dedup,
@@ -1298,6 +1526,12 @@ def train(net, dataset, iteration=0, cfg=None):
                 val_policy_losses,
                 val_value_losses,
                 val_moves_left_losses,
+                global_step=_global_step,
+                rng_state=_snapshot_rng_state(),
+                sampler_position=None,
+                manifest_identity=_manifest_identity,
+                batches_consumed=_batches_consumed,
+                optimizer_steps=_optimizer_steps,
             )
         except Exception as save_err:
             print(f"[FATAL] Could not save crash checkpoint: {save_err}")
@@ -1336,6 +1570,12 @@ def train(net, dataset, iteration=0, cfg=None):
                 val_policy_losses,
                 val_value_losses,
                 val_moves_left_losses,
+                global_step=_global_step,
+                rng_state=_snapshot_rng_state(),
+                sampler_position=None,
+                manifest_identity=_manifest_identity,
+                batches_consumed=_batches_consumed,
+                optimizer_steps=_optimizer_steps,
             )
         except Exception:
             pass

@@ -177,7 +177,7 @@ class EvaluationTests(unittest.TestCase):
         value_pred = torch.rand(batch, 3).softmax(1)
         policy_target = torch.zeros(batch, 4672)
         policy_target[:, 0] = 1.0
-        policy_pred = torch.rand(batch, 4672).softmax(1)
+        policy_pred = torch.rand(batch, 4672).log_softmax(1)
         moves_left_pred = torch.rand(batch, 1).sigmoid()
 
         mixed = torch.full((batch,), float("nan"))
@@ -256,18 +256,21 @@ class TrainingDataTests(unittest.TestCase):
         dataset = beta_chess.BoardData(np.array(rows, dtype=object))
         sample = dataset[0]
 
-        # Sparse-policy 12-tuple: X, indices, probs, local ptr, value, q,
-        # pw, vw, source, moves_left, origin_kind, origin_iteration.
-        self.assertEqual(len(sample), 12)
+        # Sparse-policy 14-tuple: X, indices, probs, local ptr, value, q,
+        # pw, vw, source, moves_left, origin_kind, origin_iteration, legal_indices, legal_row_ptr.
+        self.assertEqual(len(sample), 14)
         self.assertEqual(sample[0].shape, (encoding.INPUT_CHANNELS, 8, 8))
         self.assertEqual(len(sample[1]), 1)  # one-hot row -> k=1 target
         np.testing.assert_array_equal(sample[3], np.array([0, 1], dtype=np.int64))
         self.assertEqual(sample[8], beta_chess.SOURCE_CODES["selfplay"])
+        # Legacy self-play rows carry no legal mask: empty indices + [0, 0] ptr.
+        self.assertEqual(len(sample[12]), 0)
+        np.testing.assert_array_equal(sample[13], np.array([0, 0], dtype=np.int64))
 
     def test_chess_loss_respects_zero_value_weight(self):
         criterion = beta_chess.ChessLoss()
         target_policy = torch.tensor([[1.0, 0.0], [1.0, 0.0]])
-        policy_pred = torch.tensor([[0.5, 0.5], [0.5, 0.5]])
+        policy_pred = torch.tensor([[0.5, 0.5], [0.5, 0.5]]).log()
         target_value = torch.tensor([1.0, -1.0])
         value_pred = torch.tensor([[0.99, 0.005, 0.005], [0.005, 0.005, 0.99]])
         policy_weight = torch.ones(2)

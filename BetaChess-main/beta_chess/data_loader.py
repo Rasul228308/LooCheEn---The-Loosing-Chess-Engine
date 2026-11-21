@@ -12,6 +12,10 @@ import torch
 import beta_chess.origin_provenance as _origin
 from encoding import INPUT_CHANNELS, MOVE_REPRESENTATION_SIZE
 
+# uint8 shards store the halfmove channel quantized to 0..255; decode by /255.
+_U8_HALFMOVE_CHANNEL = 14
+_U8_HALFMOVE_SCALE = 255.0
+
 
 def _get_data_defaults():
     """Lazy-load data config from cached config."""
@@ -124,6 +128,12 @@ class ColumnarData:
     value_weights: np.ndarray  # (N,) float32
     sources: np.ndarray  # (N,) int8 codes (see SOURCE_CODES)
     moves_left: np.ndarray  # (N,) float32 (NaN where unknown)
+    # Legal-action mask (optional CSR, same layout as the policy triple):
+    # legal_indices (Σm,) int64 legal action indices; legal_row_ptr (N+1,) int64.
+    # Present only for sources that need legal-masked policy CE (human rows);
+    # None elsewhere so self-play/legacy keep plain support-gather CE.
+    legal_indices: np.ndarray | None = None
+    legal_row_ptr: np.ndarray | None = None
     # Origin provenance (optional; only populated when origin tracking is enabled).
     # origin_kind: int8 (see beta_chess.origin_provenance). origin_iteration:
     # int32 self-play generation iteration, or a sentinel for non-self-play.
@@ -973,12 +983,42 @@ def tag_external(cd):
     )
 
 
+def _legal_mask_after_index(cd, idx):
+    """Slice/permute the optional legal-mask CSR to match a row index.
+
+    Mirrors the policy-triple handling in _slice_columnar: a ``slice`` keeps
+    arrays zero-copy and re-bases ``legal_row_ptr``; an integer array permutes
+    the legal elements by row position. Returns ``(None, None)`` when the
+    source carries no legal mask.
+    """
+    if cd.legal_indices is None or cd.legal_row_ptr is None:
+        return None, None
+    if isinstance(idx, slice):
+        start, stop, step = idx.indices(len(cd))
+        if step != 1 or stop <= start:
+            return _legal_mask_after_index(cd, np.arange(len(cd))[idx])
+        lptr = cd.legal_row_ptr
+        return cd.legal_indices[lptr[start] : lptr[stop]], lptr[start : stop + 1] - lptr[start]
+    idx = np.asarray(idx, dtype=np.int64)
+    n = len(cd)
+    row_ids = np.repeat(np.arange(n), np.diff(cd.legal_row_ptr))
+    pos = np.full(n, -1, dtype=np.int64)
+    pos[idx] = np.arange(len(idx))
+    element_pos = pos[row_ids]
+    keep = element_pos >= 0
+    order = np.argsort(element_pos[keep], kind="stable")
+    new_ptr = np.concatenate([[0], np.cumsum(np.diff(cd.legal_row_ptr)[idx])]).astype(np.int64)
+    return cd.legal_indices[keep][order], new_ptr
+
+
 def _copy_shell(cd):
     res = ColumnarData(
         states=cd.states,
         policy_indices=cd.policy_indices,
         policy_probs=cd.policy_probs,
         policy_row_ptr=cd.policy_row_ptr,
+        legal_indices=cd.legal_indices,
+        legal_row_ptr=cd.legal_row_ptr,
         values=cd.values,
         q_values=cd.q_values,
         policy_weights=cd.policy_weights,
@@ -1009,11 +1049,14 @@ def _slice_columnar(cd, idx):
             return _slice_columnar(cd, np.arange(len(cd))[idx])
         sel = slice(start, stop)
         ptr = cd.policy_row_ptr
+        li, lp = _legal_mask_after_index(cd, idx)
         res = ColumnarData(
             states=cd.states[sel],
             policy_indices=cd.policy_indices[ptr[start] : ptr[stop]],
             policy_probs=cd.policy_probs[ptr[start] : ptr[stop]],
             policy_row_ptr=ptr[start : stop + 1] - ptr[start],
+            legal_indices=li,
+            legal_row_ptr=lp,
             values=cd.values[sel],
             q_values=cd.q_values[sel],
             policy_weights=cd.policy_weights[sel],
@@ -1040,11 +1083,14 @@ def _slice_columnar(cd, idx):
     keep_elems = element_pos >= 0
     order = np.argsort(element_pos[keep_elems], kind="stable")
     new_ptr = np.concatenate([[0], np.cumsum(np.diff(cd.policy_row_ptr)[idx])]).astype(np.int64)
+    li, lp = _legal_mask_after_index(cd, idx)
     res = ColumnarData(
         states=cd.states[idx],
         policy_indices=cd.policy_indices[keep_elems][order],
         policy_probs=cd.policy_probs[keep_elems][order],
         policy_row_ptr=new_ptr,
+        legal_indices=li,
+        legal_row_ptr=lp,
         values=cd.values[idx],
         q_values=cd.q_values[idx],
         policy_weights=cd.policy_weights[idx],
@@ -1079,11 +1125,23 @@ def _concat_columnar(shards):
     ptr_parts = [shards[0].policy_row_ptr]
     for s, off in zip(shards[1:], offsets[1:], strict=True):
         ptr_parts.append(s.policy_row_ptr[1:] + off)
+    if all(s.legal_indices is not None for s in shards):
+        lk = [s.legal_row_ptr[-1] for s in shards]
+        loffsets = np.cumsum([0] + lk[:-1])
+        lptr_parts = [shards[0].legal_row_ptr]
+        for s, off in zip(shards[1:], loffsets[1:], strict=True):
+            lptr_parts.append(s.legal_row_ptr[1:] + off)
+        li = np.concatenate([s.legal_indices for s in shards])
+        lp = np.concatenate(lptr_parts)
+    else:
+        li = lp = None
     res = ColumnarData(
         states=np.concatenate([s.states for s in shards]),
         policy_indices=np.concatenate([s.policy_indices for s in shards]),
         policy_probs=np.concatenate([s.policy_probs for s in shards]),
         policy_row_ptr=np.concatenate(ptr_parts),
+        legal_indices=li,
+        legal_row_ptr=lp,
         values=np.concatenate([s.values for s in shards]),
         q_values=np.concatenate([s.q_values for s in shards]),
         policy_weights=np.concatenate([s.policy_weights for s in shards]),
@@ -1122,6 +1180,8 @@ def _estimate_columnar_memory(cd):
         + cd.sources.nbytes
         + cd.moves_left.nbytes
     )
+    if cd.legal_indices is not None:
+        total += cd.legal_indices.nbytes + cd.legal_row_ptr.nbytes
     if cd.origin_kind is not None:
         total += cd.origin_kind.nbytes + cd.origin_iteration.nbytes
         if cd.provenance_resolution is not None:
@@ -1497,6 +1557,7 @@ class BoardData:
         # dataset[:, 0] states are (H, W, C) = (8, 8, 16); stack once and
         # transpose vectorized to (N, C, H, W).
         states = np.stack(dataset[:, 0]).transpose(0, 3, 1, 2)
+        self.X_u8 = None
         self.X = torch.from_numpy(np.ascontiguousarray(states)).float()
         # Legacy rows carry dense policies — convert to the sparse triple so
         # BoardData has ONE policy representation regardless of construction
@@ -1514,6 +1575,8 @@ class BoardData:
         self.moves_left = torch.from_numpy(np.asarray(dataset[:, 7], dtype=np.float32))
         self.origin_kind = None
         self.origin_iteration = None
+        self.legal_indices = None
+        self.legal_row_ptr = None
         self.augment_symmetry = augment_symmetry
         # Free the object-array wrappers (raw numpy arrays are kept alive by
         # the tensors above, so this releases only row objects).
@@ -1531,8 +1594,19 @@ class BoardData:
         """
         # (N, 8, 8, 16) HWC -> (N, 16, 8, 8) CHW, contiguous, zero-copy into
         # torch when the arrays are already f32-contiguous (npz default).
+        # The human loader stores states CHW already; detect and skip the
+        # transpose so ascontiguousarray stays a no-op for that path.
         self = cls.__new__(cls)
-        self.X = torch.from_numpy(np.ascontiguousarray(cd.states.transpose(0, 3, 1, 2))).float()
+        states = cd.states if cd.states.shape[1] == INPUT_CHANNELS else cd.states.transpose(0, 3, 1, 2)
+        self.X_u8 = None
+        if isinstance(states, np.ndarray) and states.dtype == np.uint8:
+            # Compact uint8 shard (human path): keep the memmap view and
+            # dequantize one item at a time in __getitem__ so the corpus is
+            # never materialized as float32 in RAM.
+            self.X_u8 = torch.from_numpy(states)
+            self.X = None
+        else:
+            self.X = torch.from_numpy(np.ascontiguousarray(states)).float()
         self.policy_indices = torch.from_numpy(np.ascontiguousarray(cd.policy_indices))
         self.policy_probs = torch.from_numpy(np.ascontiguousarray(cd.policy_probs)).float()
         self.policy_row_ptr = torch.from_numpy(np.ascontiguousarray(cd.policy_row_ptr))
@@ -1550,11 +1624,21 @@ class BoardData:
         # columnar data carries it; otherwise None (batch tuple gets sentinels).
         self.origin_kind = cd.origin_kind if (_origin.enabled() and cd.origin_kind is not None) else None
         self.origin_iteration = cd.origin_iteration if self.origin_kind is not None else None
+        # Legal-action mask (optional CSR) carried through only when present,
+        # so self-play/legacy data keep the plain support-gather policy CE.
+        self.legal_indices = (
+            torch.from_numpy(np.ascontiguousarray(cd.legal_indices))
+            if cd.legal_indices is not None else None
+        )
+        self.legal_row_ptr = (
+            torch.from_numpy(np.ascontiguousarray(cd.legal_row_ptr))
+            if cd.legal_row_ptr is not None else None
+        )
         self.augment_symmetry = augment_symmetry
         return self
 
     def __len__(self):
-        return len(self.X)
+        return len(self.X) if self.X is not None else len(self.X_u8)
 
     def __getitem__(self, idx):
         # Sparse policy segment for row idx: [ptr[idx], ptr[idx+1]).
@@ -1569,8 +1653,20 @@ class BoardData:
                 "augment_symmetry requires a sparse policy index remap "
                 "(flip_policy_lr is broken); re-enable after implementing the remap"
             )
+        if self.X_u8 is not None:
+            x = self.X_u8[idx].float()
+            x[_U8_HALFMOVE_CHANNEL] /= _U8_HALFMOVE_SCALE
+        else:
+            x = self.X[idx]
+        if self.legal_indices is not None:
+            ls, le = int(self.legal_row_ptr[idx]), int(self.legal_row_ptr[idx + 1])
+            legal_idx = self.legal_indices[ls:le]
+            legal_ptr = torch.tensor([0, le - ls], dtype=torch.int64)
+        else:
+            legal_idx = torch.empty(0, dtype=torch.int64)
+            legal_ptr = torch.tensor([0, 0], dtype=torch.int64)
         return (
-            self.X[idx],
+            x,
             self.policy_indices[s:e],
             self.policy_probs[s:e],
             torch.tensor([0, e - s], dtype=torch.int64),
@@ -1582,6 +1678,8 @@ class BoardData:
             self.moves_left[idx],
             int(self.origin_kind[idx]) if self.origin_kind is not None else _origin.ORIGIN_UNKNOWN_LEGACY,
             int(self.origin_iteration[idx]) if self.origin_iteration is not None else _origin.UNKNOWN_SENTINEL,
+            legal_idx,
+            legal_ptr,
         )
 
     def source_counts(self):
@@ -1614,6 +1712,16 @@ def collate_sparse_batch(batch):
     # prefetch order (num_workers does not break within-batch correspondence).
     origin_kind = torch.tensor(np.stack([b[10] for b in batch]), dtype=torch.int8)
     origin_iteration = torch.tensor(np.stack([b[11] for b in batch]), dtype=torch.int32)
+    # Legal-action mask (optional CSR): concatenate like the policy triple, but
+    # collapse to an empty sentinel when no row carries a mask (self-play/legacy)
+    # so the trainer and loss fall back to plain support-gather CE.
+    legal_lengths = torch.tensor([len(b[12]) for b in batch], dtype=torch.int64)
+    if int(legal_lengths.sum()) == 0:
+        legal_indices = torch.empty(0, dtype=torch.int64)
+        legal_row_ptr = torch.zeros(len(batch) + 1, dtype=torch.int64)
+    else:
+        legal_indices = torch.cat([b[12] for b in batch])
+        legal_row_ptr = torch.cat([torch.zeros(1, dtype=torch.int64), torch.cumsum(legal_lengths, 0)])
     return (
         xs,
         indices,
@@ -1627,6 +1735,8 @@ def collate_sparse_batch(batch):
         moves_left,
         origin_kind,
         origin_iteration,
+        legal_indices,
+        legal_row_ptr,
     )
 
 
