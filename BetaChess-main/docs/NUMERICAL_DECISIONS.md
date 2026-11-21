@@ -109,14 +109,63 @@ Evidence: `docs/LICHESS_MONTHLY_ANALYSIS_2026-10.md`.
 
 | Name (unit) | Old -> current/proposed | Location / precedence | Status | Evidence / classification | Source / impact |
 |---|---|---|---|---|---|
-| Epochs | 6 -> 1 | `config.py` / user requirement | proposed | user instruction | one epoch per iteration |
-| Adaptation LR | 0.002 -> 0.0003 | `optimizer_plan.json` | proposed | agent-chosen conservative 15%; 0.002 not assumed safe | smoke-only sweep 1e-4/3e-4/1e-3 |
-| Scheduler | cosine + 5 warmup -> constant | `optimizer_plan.json` | proposed | one-epoch math | first/last LR 3e-4 |
-| Weight decay / clip / amsgrad | 0.01 / 1.0 / false | `optimizer_plan.json` | proposed | inherited/agent | no run |
-| Optimizer state | restore? -> reset | `optimizer_plan.json` | proposed | checkpoint has no optimizer state | no migration |
-| Smoke bounds | 8 batches / 2,048 rows / <120 s | `preflight_smoke.py` | proposed, not executed | agent-chosen | no save, disposable |
+| Epochs | 1 | `run_iter1.py` override | executed | user instruction | one epoch per iteration |
+| Adaptation LR | 3e-4 | `run_iter1.py` override | executed | 3-point LR check 1e-4/3e-4/1e-3; 3e-4 is the only negative post-warmup slope | 600 steps each, no NaN; 1e-3 plateaus, 1e-4 too slow |
+| Scheduler | constant LR + 250-step LinearLR warmup (start_factor 0.001) | `human_run_config.py` | implemented | one-epoch math | per-step scheduler.step() when constant_lr |
+| Weight decay / clip / amsgrad | 0.01 / 1.0 / false | inherited config | executed | inherited/agent | smoke + LR check ran clean |
+| Optimizer state | reset (fresh AdamW at step 0) | `run_iter1.py` | executed | iter235 checkpoint holds no optimizer state | no migration |
+| Smoke bounds | 50 steps / batch 256 / 12,800 rows / cuda:0 / no save | `/tmp/opencode/smoke.py` | executed | 8.81 steps/s, 113 ms/step, no tripwire | disposable, seeded P1 rows |
 | Diagnostics windows | early/middle/late at 1/234/469 | `diagnostics_orchestrator.py` owner | stub | concurrent owner; not wired | no live telemetry |
 | Probe/sample sizes | 2,000 rows; 5,000 ms budget | diagnostics scripts | implemented/partial | agent/infra | no live claims |
+
+## Human-only training run (Phase B, iteration 1) — 2026-11-21
+
+Status: shard data path built, verified, smoke-tested, and LR-checked; the
+three-iteration run is launched. The earlier in-RAM runs were killed by the OOM
+killer (31.6 GB peak) and then by a server restart. The pool is now a uint8
+memmap sliding window.
+
+| Name (unit) | Value | Location / precedence | Status | Evidence / classification | Source / impact |
+|---|---|---|---|---|---|
+| Encoding version | 1 | `encoding.py` `ENCODING_VERSION` | implemented | K promotion distinct from Q (planes 56-58) | checkpoint tag rejects mismatch |
+| Model / params | b8c128; 2,748,385 = 2,743,821 trainable + 4,564 BN buffers | `beta_chess/model.py` | executed | param reconcile from iter235 state_dict | trainable matches preflight |
+| Pool capacity | memory-based sliding window, NOT param count | `human_shards.py`, `memory_guard.py` | executed | 3,866,847 rows = 3.96 GB uint8 on disk; peak RSS 1.55-1.90 GB | memmap, never full corpus in RAM |
+| Fresh admission / eviction | append new months at iteration boundary; rotate shard dirs when the window exceeds the memory budget | register | proposed | memory-bound capacity rule | P3 full scale needs shard rotation |
+| Per-position bytes (stored) | 1,024 (uint8 states) + ~87 legal CSR + ~17 scalars | measured | executed | 3,866,847 rows = 3.96 GB on disk | 4x smaller than float32, 35x smaller than bit-packed optional |
+| Preflight memory fraction | 0.80 of MemAvailable | `human_run_config.py`, `memory_guard.py` | executed | agent-chosen; no approval | estimate 0.417 GB vs 17.76 GB limit, passed |
+| Watchdog floor | 2.0 GB MemAvailable | `human_run_config.py`, `memory_guard.py` | executed | agent-chosen; no approval | checked every 10 steps; never breached |
+| DataLoader workers / start method | 2 / spawn | `human_run_config.py` | implemented | explicit; workers share memmap, no pickled dataset copy | — |
+| Disk floor | 50 GB free on `/dev/sdd` | `run_iter_chunks.py` | executed | agent-chosen; no approval | 927 GB free at launch |
+| Warmup | 250 steps LinearLR, start_factor 0.001, then constant | `human_run_config.py` | implemented | agent-chosen; no approval | one-epoch step-based |
+| Batch size / accumulation | 256 / 1 | `run_iter1.py` | executed | inherited config | — |
+| Shuffle seed | 235 | `human_run_config.py` | implemented | seeded RandomSampler (index-only, no data copy) | resume reproducible |
+| P1 shard cache identity | 3,866,847 rows; states sha256 `504bf70ce297015891779b57e082a9f8aea91d4767776e41854b2419af718045`; manifest sha256 `feb318d2af1753a90bda67cb03ce46c76785d0c77a104618ecbc8405b7abf929` | `train_shards_u8/_COMPLETE.json` | executed | 2000-row byte-exact verify vs source; 0 illegal; 0 all-zero | hash-pinned cache, fail-closed |
+| 50-step smoke (shard path) | batch 256, 12,800 rows, cuda:0, no save | `smoke_shard.py` | executed | 6.35 steps/s, 157.5 ms/step, peak RSS 1.55 GB, swap 0 | no tripwire |
+| LR sweep (shard path) | 1e-4 / 3e-4 / 1e-3, 600 steps each | `lr_check_shard.py` | executed | slopes -2.47e-5 / -2.91e-4 / -1.06e-4; finals 0.9169 / 0.8430 / 0.8277 | 3e-4 keeps fastest decrease |
+| Chosen adaptation LR | 3e-4 constant after 250-step warmup | `run_iter_chunks.py` | executed | 13.9 steps/s in LR check | inherited from both sweeps |
+| Iteration batch plan | 3 iterations, 1 epoch each, ~12,851 steps | `run_iter_chunks.py` | executed | ~15.4 min/iteration at 13.9 steps/s | no promotion |
+| Intra-iteration checkpoint | every 500 optimizer steps, atomic + rotate keep 3 | `human_run_config.py`, `checkpoint.py` | implemented | crash-resume restores batches_consumed/optimizer_steps/RNG/global_step | sampler position via skip-ahead |
+| Grad-norm tripwire | rolling median of finite norms (last 100) x 50.0 after 50 samples; non-finite norm is non-fatal (GradScaler skip), fatal only after 20 consecutive | human_run_config.py | executed | early-step statistics rule (fix 4) plus AMP-overflow rule | iter1 aborted at step 5,170 on inf (factor 10); iter3 aborted at step 8,100 on finite 7.6055 vs median 0.6969 = 10.9x (factor 10); factor raised to 50 because grad_clip_norm=1.0 already bounds the update and 38/60 audit iterations show non-finite norms |
+| lambda_h | 0.035 folded into value_weight | `beta_chess/human_loader.py` | implemented | λ-scaling test: doubling λ doubles value loss (ratio 2.0) | value_weight = reliability × λ |
+| Forbidden sources | book, solved, oracle | `human_run_config.py` | implemented | tripwire raises on presence | source allowlist ('human',) only |
+| P3 months | 2025-11..2026-10 (12 months) | `monthly/` | executed | zstd full-stream integrity; 2026-10 hash = pin | 2025-11/2025-12 re-downloaded with fixes |
+| Iteration 1 (human-only) | 12,840 steps, wall 549.0 s | `diagnostics/human_only_run/iteration_1.json` | executed | train 0.4678, val 0.7567, 6,171 samples/s, peak VRAM 259.9 MB | ckpt sha256 `2c3ce6e3951876cda6d22e59029c5952c845372c4f4af6a1b8d26ff24692b932` |
+| Iteration 2 (human-only) | 12,840 steps, wall 702.4 s | `iteration_2.json` | executed | train 0.7563, val 0.7348, 4,772.8 samples/s | ckpt sha256 `79b18641714b8731`... |
+| Iteration 3 (human-only) | 12,840 steps, wall 456.3 s | `iteration_3.json` | executed | train 0.2669, val 0.7225, 7,474.7 samples/s, grad_norm_max 2.71, 1 non-finite norm | ckpt sha256 `cd47a2ba415bf71cc680f98fcf963babc48d7902b889684175021e45ae7b0597` |
+| Three-iteration outcome | validation 0.7567 -> 0.7348 -> 0.7225 | `run_summary.json` | executed | all three checkpoints tagged `encoding_version` 1, 2,748,385 params, 11,053,775 B | isolated run root; no promotion |
+
+## Item-5 numerical safety + long-run proposal — 2026-11-21
+
+| Name (unit) | Value | Location / precedence | Status | Evidence / classification | Source / impact |
+|---|---|---|---|---|---|
+| Policy head output | log_softmax (log-probs), fp32 | `beta_chess/model.py` `OutBlock.forward` | executed | step-5,170 inf was CE gradient -1/p unbounded for a near-zero-prob target (king promo p ~1e-15); the 1e-8 clamp under-reported CE (18.42 vs true 34.54) | bounded softmax-onehot gradient (max abs 1.0), exact CE, no clamp |
+| Sparse policy CE | gather log-probs directly, no clamp/log | `beta_chess/loss.py` `sparse_policy_ce` | executed | CE = -Σ π lp(a); gradient bounded | value head stays softmax (wdl_to_q); moves_left stays sigmoid |
+| Legal partition | log(Σ_legal exp(lp)) = log(Σ_legal p) | `beta_chess/loss.py` `_legal_log_partition` | executed | log_softmax outputs <=0 so exp() cannot overflow | native search unaffected (own forward) |
+| legal_mass_lambda | 0.0 (off) default; sweep {0, 0.1, 1.0} running | `loss.py` + `human_run_config.py` | proposed | aux -log(Σ_legal p) term recovers illegal-mass pressure | pick after `lambda_sweep.json` completes; do not set default until user chooses |
+| Continuous optimizer (long run) | one AdamW lr 3e-4 (A) vs cosine 3e-4->1e-5 (B); 250-step warmup ONCE | `docs/HUMAN_ONLY_LONG_RUN_PROPOSAL.md` | proposed | replaces fresh-AdamW-per-iteration | recommend (A) constant, switch to (B) on plateau |
+| Optimizer state in checkpoints | persist optimizer_state_dict + scheduler_state_dict + global_step + iteration + rng_state | `checkpoint.py` (extend) | proposed | iter checkpoints today hold model_state_dict+model_config only | ~22 MB extra per checkpoint (AdamW moments) |
+| Per-game exposure cap | 2 passes per game across the run | proposal | proposed | currently 3 passes; ~30% rows repeat a board (start pos 2.0%) | needs game_id ledger + deterministic skip |
+| P3 preparation | 12 months 2025-11..2026-10, P1 admission+dedupe, per-month row budget | proposal | proposed | months already downloaded + zstd-verified | preparation only, no training |
 
 ## Unsupported / unknown history
 
