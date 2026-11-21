@@ -10,6 +10,7 @@ APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
 
 from beta_chess.checkpoint import (  # noqa: E402
+    _restore_rng_state,
     load_resume_sidecar,
     resume_sidecar_path,
     save_model_checkpoint,
@@ -60,3 +61,15 @@ def test_model_checkpoint_keys_unchanged_and_sidecar_roundtrip(tmp_path):
     assert opt2.param_groups[0]["lr"] == opt.param_groups[0]["lr"]
 
     assert load_resume_sidecar(str(tmp_path / "missing.pth.tar")) is None
+
+
+def test_d5a_cuda_rng_restore_uses_all_device_setter(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        torch.cuda,
+        "set_rng_state_all",
+        lambda states: calls.append(states),
+    )
+    sentinel = [torch.zeros(16, dtype=torch.uint8)]
+    _restore_rng_state({"torch_cuda": sentinel})
+    assert calls == [sentinel]
