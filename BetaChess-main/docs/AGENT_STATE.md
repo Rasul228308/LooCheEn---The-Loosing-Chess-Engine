@@ -5,8 +5,10 @@ This file replaces long chat memory. Update it at the end of every phase.
 
 ## Current phase
 
-- Phase 0 (opencode setup slim): DONE, awaiting commit + user gate.
-- Phase 1 (re-verify facts): not started. Gate: `GO PHASE 1`.
+- Phase 0 (opencode setup slim): DONE, commits `aa248de`, `7ec97fd`.
+  Session dir was moved to the repo root; project config now verifiably loads
+  (`opencode debug config`: document = `opencode.json`, instructions `['AGENTS.md']`).
+- Phase 1 (re-verify facts): DONE (report delivered, waiting for `GO PHASE 2`).
 - Phase 2 (decision sheet): not started. Gate: `GO PHASE 2`.
 - Phase 3 (pool audit + fill): not started. Gate: `GO PHASE 3`, then
   `APPROVE DOWNLOADS <months>`.
@@ -59,17 +61,91 @@ Phase 0 measurements (all `unverified` as token estimates; bytes are exact):
 | MCP servers | none configured | `opencode mcp list` |
 | plugins | opencode-dcp 3.2.0, orchestration-guard, rtk | `opencode plugin list` |
 
-Checkpoint facts (to be verified in Phase 1; currently agent-reported only):
-iter235 11,053,775 B sha256 `b20d78c1...a49d88`; iter236 reported 11,054,055 B
-(differs by 280 B) - UNVERIFIED.
+## Phase 1 artifact register (verified 2026-11-21/22)
+
+Checkpoints (`diagnostics/logs/p1_1_hash.log`):
+
+| File | Bytes | sha256 (short) |
+|---|---|---|
+| `model_data/current_net_b8c128_iter235.pth.tar` | 11,054,055 | `b20d78c14799cdb3...a49d88` |
+| `model_data/current_net_b8c128_iter236.pth.tar` | 11,054,055 | `ed1a4c6447b76338...4398b` |
+| `diagnostics/human_only_run/model_data/current_net_b8c128_iter1.pth.tar` | 11,053,775 | `2c3ce6e3951876cd...b932` |
+| `..._iter2.pth.tar` | 11,053,775 | `79b18641714b8731...bfbd` |
+| `..._iter3.pth.tar` | 11,053,775 | `cd47a2ba415bf71c...0597` |
+
+- A10 text says iter235 = 11,053,775 B; measured 11,054,055 B. 11,053,775 B is the
+  iter1/2/3 size. Rule text needs a user-approved fix (not edited).
+- iter235/iter236 carry NO `encoding_version` key (top level and `model_config`).
+  Write sites `beta_chess/checkpoint.py:39,:59`; value `encoding.py:13` (=1).
+  Loader `beta_chess/checkpoint.py:267-276` tolerates absent tag (prints pre-king-
+  promotion warning, loads, re-saves tagged). So iter235 has no stamp; it is not v1.
+- Checkpoint selection is by explicit iteration number (`tools/checkpoint_util.py:24-38`,
+  `pipeline.py:645`), not highest-iter. Highest-iter glob only in
+  `pipeline._resolve_pinned_baseline()` (`pipeline.py:600-640`) -> iter236.
+  A human file named `current_net_b8c128_iterN.pth.tar` in `model_data/` would be loaded.
+
+Arena/suite provenance: `diagnostics/human_diag/reports/arena_200.json`
+sha256 `b7d36dad...40de`, log `arena_200.log` sha256 `7656837a...af88`, driver
+`diagnostics/human_diag/arena_200.py`. 200 games, 49 distinct openings, 150/6/44,
+score 153 (0.765), Wilson [0.7016,0.8184], LLR 2.3877, inconclusive.
+Search suite: `reports/search/iter235.json` sha256 `ab59e175...b347`, `iter3.json`
+sha256 `722ffb5d...a5484`, 120 rows each, suite_hash `09b12c149326ce7c`.
+`COVERAGE.md` row H ("FAIL ... no arena/SPRT run") is stale (traceback in
+`logs/search.log`, fixed by `c12275e`).
+
+SPRT: `evaluation/arena.py:302-332` (alpha=beta=0.05 -> bounds +/-2.9444),
+LLR `:462`. Run used elo0=0, elo1=8 (p1=0.511511), so 2.3877 is correct; the
+"expected ~9.6" assumed H1=0.55 and does not apply.
+
+Admission counts for 2026-10: 316,437 pre-fix (`ANALYSIS:21,47`), 314,739 reconciled
+(`ACQUISITION:43`), 311,773 excludes human-vs-bot (`ANALYSIS:47`).
+Lambda sweep validates on `validation_shards_u8` (680,951 rows), not account_validation
+(`diagnostics/human_diag/lambda_sweep.py:20-37`). lambda=1.0 row exists in
+`diagnostics/human_diag/reports/lambda_sweep.json`: mass 0.99572, masked CE 1.07550 vs
+0.1 row 1.07364 (delta 0.00186) -> satisfies the D1 rule.
+
+iter1-3 runs: JSON mtimes 16:58:32 / 17:10:14 / 17:25:50 on 2026-11-21. Loss change
+(log_softmax, exact CE) is in commit `0f3543d` (22:19:41 same day), so runs used the
+working-tree code. Old clamped CE is evidenced by the aborted run in
+`run_iter_chunks.log` (`grad norm inf`, step 5,170, CE 18.42 vs true 34.54,
+`NUMERICAL_DECISIONS.md:161`). iter1 resumed from that crash point (`run_iter_chunks2.log:24`).
+
+Grad-norm: fields `grad_norm_mean` / `grad_norm_max` (`iteration_{1,2}.json:23-24`) are
+NaN for iter1/2 and finite for iter3 (0.7319 / 2.7127). AMP skips counted in logs:
+iter1 4 (steps 6310, 7593, 9607, 10807), iter2 5 (3201, 4536, 8276, 11503, 12182),
+iter3 final 1 (11144); iter3's aborted attempt had 2 (3201, 6806).
+iter3 JSON has `grad_norm_nonfinite: 1`.
+
+Crash saves: cadence 500 optimizer steps (`human_run_config.py:61`); on disk
+`crash_resume_iter*` hold 11,499 and 11,999. "5,170 / 8,101" are resume/abort points
+(`docs/HUMAN_ONLY_SHARD_PIPELINE.md:155`), not saves. Resume replays by iterating the
+loader and `continue`-ing (`trainer.py:708-712`), `sampler_position=None`; no index
+slicing. Cost estimate at 0.503 ms/batch data time ~2.6 s for 5,170 batches; the
+"~6 min" claim is unverified.
+
+VRAM: `peak_vram_mb` = `torch.cuda.max_memory_allocated()` (`trainer.py:1485`), 259.9 MB
+in all three. The "8 GB" is the adapter-reported device total
+(`trainer.py:110`, "Auto-detected CUDA (8.0GB VRAM)"), not usage. Throughput:
+iter1 6,171 / iter2 4,773 / iter3 7,475 samples/s; per-step timers are equal
+(fwd 18.3/18.3/17.8 ms, bwd 29.5/29.5/29.5 ms), and iter3's figure is inflated by
+skipped-batch accounting after resume. iter2's slower loop (688.7 s vs 532.6 s) is
+unexplained by the step timers -> unverified.
+
+Tests (run `diagnostics/logs/p1_13_pytest.log`, 13 failed / 568 passed / 10 skipped):
+4 `test_models` failures = log_softmax contract (D10); 2 `test_columnar` = new column
+count (12 vs 14); 3 `test_p3a_regeneration` + 2 `test_phase26` = missing datasets
+(`datasets/watkins/book_positions.jsonl`, `datasets/shadow_sprt_validation.jsonl`);
+1 `test_finalize_experiment::test_keep_split` = Windows path `C:/r` on Linux;
+1 `test_storage_sync` = different status string (`copied` vs `destination-unavailable`).
+
+Disk: `/dev/sdd` 1007G, used 35G, avail 922G (4%). Shards: train 4.1G, validation
+735M, account_validation 443M, lr 166M, smoke 14M, both_heldout 6.7M.
 
 ## Open questions
 
-1. Session working directory is `/home/youpiter/work`, so the project
-   `opencode.json`/`AGENTS.md` are NOT loaded. Start sessions in the repo root for the
-   config to take effect.
-2. Project config previously carried `compaction.tail_turns`, which v2.2.5 does not
-   support (silently dropped). Replaced by `keep.tokens` + `buffer`.
-3. Skill `caveman` exists twice (global and `.opencode/skills/caveman`), identical bytes.
-4. 13 failing tests: classification belongs to Phase 1.13.
-5. Whether `iter236` is production pointer target: Phase 1.3.
+1. A10 byte count for iter235 is wrong (11,054,055 measured). Needs user-approved edit.
+2. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
+3. `test_columnar` / `test_finalize_experiment` / `test_storage_sync` root causes need a
+   per-file fix decision (D10 scope is test_models only).
+4. Whether the production pointer resolves iter236 via `operational_baseline.json`
+   (absent on disk) or the glob fallback: currently the glob (`pipeline.py:600-640`).
