@@ -1,21 +1,22 @@
 # AGENT_STATE (single source of resumable state)
 
-Updated: 2026-11-21. Git root: `/home/youpiter/work/betachess`.
+Updated: 2026-11-22. Git root: `/home/youpiter/work/betachess`.
 This file replaces long chat memory. Update it at the end of every phase.
 
 ## Current phase
-
 - Phase 0 (opencode setup slim): DONE, commits `aa248de`, `7ec97fd`.
   Session dir was moved to the repo root; project config now verifiably loads
   (`opencode debug config`: document = `opencode.json`, instructions `['AGENTS.md']`).
-- Phase 1 (re-verify facts): DONE (report delivered, waiting for `GO PHASE 2`).
-- Phase 2 (decision sheet): not started. Gate: `GO PHASE 2`.
+- Phase 1 (re-verify facts): DONE; `GO PHASE 2` received 2026-11-22 and approved
+  corrections applied (sizes, unstamped checkpoints, skips, SPRT, resume, VRAM).
+- Nav cleanup Steps 0-3 DONE; tag `pre-nav-cleanup`=`7ec97fd`, commit `29ed202`, 0 candidates, D-NAV1 proposed; no deletes. Logs `diagnostics/logs/navclean_*.log`; fingerprints identical except `diagnostics/`. Step 4 gate: `APPROVE MERGE <id>`.
+- Phase 2 (decision sheet): IN PROGRESS; decision sheet delivered for review.
+  Gate: `APPROVE D1,D2,...` before any code edit or run.
 - Phase 3 (pool audit + fill): not started. Gate: `GO PHASE 3`, then
   `APPROVE DOWNLOADS <months>`.
 - Training: forbidden until separate explicit approval. No training has run.
 
 ## Hard-rule reminders
-
 A1 no run/push/delete/promotion without written approval. A2 files stay in repo. A3
 do-not-touch: `tools/diagnostics_orchestrator.py`, its tests,
 `docs/diagnostics_orchestrator_gaps.md`, `config.py`, `tools/README.md`.
@@ -73,8 +74,17 @@ Checkpoints (`diagnostics/logs/p1_1_hash.log`):
 | `..._iter2.pth.tar` | 11,053,775 | `79b18641714b8731...bfbd` |
 | `..._iter3.pth.tar` | 11,053,775 | `cd47a2ba415bf71c...0597` |
 
-- A10 text says iter235 = 11,053,775 B; measured 11,054,055 B. 11,053,775 B is the
-  iter1/2/3 size. Rule text needs a user-approved fix (not edited).
+Phase 1 approved corrections (2026-11-22):
+- Sizes: iter235/iter236 11,054,055 B; iter1/2/3 11,053,775 B each.
+- iter235/iter236 carry no `encoding_version` key (unstamped); not v1.
+- AMP skipped steps: iter1=4, iter2=5, iter3=1 (final run); aborted iter3 attempt had 2.
+- SPRT H0=0 Elo, H1=8 Elo, alpha=beta=0.05: LLR 2.3877 is correct; the
+  "expected ~9.6" assumed H1=0.55 and does not apply.
+- Resume replay skip cost ~2.6 s est. (0.503 ms/batch x 5,170); "~6 min" unverified.
+- `peak_vram_mb` = `torch.cuda.max_memory_allocated()` (259.9 MB); 8 GB is device total.
+
+- A10 text corrected 2026-11-22: iter235 measured 11,054,055 B; 11,053,775 B is
+  the iter1/2/3 size. COVERAGE row H updated to PASS (`c12275e`).
 - iter235/iter236 carry NO `encoding_version` key (top level and `model_config`).
   Write sites `beta_chess/checkpoint.py:39,:59`; value `encoding.py:13` (=1).
   Loader `beta_chess/checkpoint.py:267-276` tolerates absent tag (prints pre-king-
@@ -90,8 +100,8 @@ sha256 `b7d36dad...40de`, log `arena_200.log` sha256 `7656837a...af88`, driver
 score 153 (0.765), Wilson [0.7016,0.8184], LLR 2.3877, inconclusive.
 Search suite: `reports/search/iter235.json` sha256 `ab59e175...b347`, `iter3.json`
 sha256 `722ffb5d...a5484`, 120 rows each, suite_hash `09b12c149326ce7c`.
-`COVERAGE.md` row H ("FAIL ... no arena/SPRT run") is stale (traceback in
-`logs/search.log`, fixed by `c12275e`).
+`COVERAGE.md` row H updated to PASS: fixed in `c12275e`; results at
+`reports/search/*.json` (earlier traceback in `logs/search.log`).
 
 SPRT: `evaluation/arena.py:302-332` (alpha=beta=0.05 -> bounds +/-2.9444),
 LLR `:462`. Run used elo0=0, elo1=8 (p1=0.511511), so 2.3877 is correct; the

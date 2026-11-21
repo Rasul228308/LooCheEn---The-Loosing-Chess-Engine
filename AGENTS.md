@@ -32,7 +32,7 @@ A8. Policy top-1/top-5 exclude forced rows (legal_count==1); top-k counts rows w
 legal_count > k only. All-rows figures must be labelled "all rows".
 A9. Goal: Lc0/AlphaZero-style static game pool, large run from iter235 later, no
 validation loops. Only tripwires plus one small fixed probe.
-A10. Never overwrite or move iter235 (sha256 b20d78c1...a49d88, 11,053,775 B), iter1/2/3
+A10. Never overwrite or move iter235 (sha256 b20d78c1...a49d88, 11,054,055 B), iter1/2/3
 or production iter236. Never change the production pointer.
 
 ## Token protocol
