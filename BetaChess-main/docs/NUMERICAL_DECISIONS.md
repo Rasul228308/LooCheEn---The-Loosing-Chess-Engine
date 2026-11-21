@@ -274,3 +274,7 @@ below are **proposed** unless marked approved. Defaults live in
 | Probe abort | only NaN loss or probe CE > step-0 twice consecutively after step 5,000 | D3 / `trainer.py:ProbeTracker` | approved |
 | Pilot max steps | 0 in code (uncapped); 65,000 proposed for T2 | `human_run_config.py:max_steps` | proposed |
 | Top-account row weight | x1.5 mover rows, normal opponent rows; x1.0/1.5/2.0 analysis only | T3 design, not implemented | proposed |
+| Top-account exclusion mode | new builds exclude API gids only; drop the "either of 50 accounts" clause; legacy behavior remains default behind a flag | T3 design, not implemented | proposed |
+| Top-account stratum | separate stratum outside the regular band caps; same 120-ply cap | T3 design, not implemented | proposed |
+| Top-account weight storage | build-time sidecar row mask/multiplier plus manifest entries; no shard format change and no new source id | T3 design, not implemented | proposed |
+| Top-account set | 50 IDs from `raw/acquisition_meta.json`; 10-16 active per month; 12-month 105,597 games / 5,255,287 rows | `diagnostics/logs/t3_top_accounts.json` | executed |
