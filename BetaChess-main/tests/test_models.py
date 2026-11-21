@@ -153,7 +153,9 @@ class ForwardPassSanity(unittest.TestCase):
             policy, value, moves_left = net(batch_tensor)
         t_elapsed = time.perf_counter() - t_start
 
-        policy_np = policy.cpu().numpy()
+        # Model returns policy logits; the sanity assertions below are on
+        # probabilities (D10: the old check summed raw log-probabilities).
+        policy_np = torch.softmax(policy, dim=1).cpu().numpy()
         value_np = value.cpu().numpy()
         moves_left_np = moves_left.cpu().numpy()
 
