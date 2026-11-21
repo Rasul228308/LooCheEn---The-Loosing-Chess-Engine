@@ -9,9 +9,12 @@ This file replaces long chat memory. Update it at the end of every phase.
 - Nav cleanup Steps 0-3 DONE; tag `pre-nav-cleanup`=`7ec97fd`, commit `29ed202`, 0 candidates, D-NAV1 proposed. Step 4 gate: `APPROVE MERGE <id>`.
 - Phase 2 (decision sheet): DONE 2026-11-22. D1-D15 approved/amended/deferred (table below); no code implemented, no run.
 - Phase 3 (pool audit + fill plan): AUDIT DONE 2026-11-22; docs-only commit.
-- Phase 4 (P3 shard build): IN PROGRESS 2026-11-22. 2025-11 DONE (train-only, hvb flag ON); 11 months pending. No training.
+- Phase 4 (P3 shard build): IN PROGRESS 2026-11-22. 2025-11 DONE (train-only, hvb flag ON); 10 months pending. No training.
   Build gate: wait for exact phrase `APPROVE BUILD <months>`.
   Download gate still closed: wait for exact phrase `APPROVE DOWNLOADS <months>`.
+- Phase 5 (T1 lazy memmap loader + guard): DONE 2026-11-22, commits `207eaba`, `4094a08`, `fc26d68`, `b4df5aa`.
+  T1 loader measurement repeated; T3 top-account design read-only. No training.
+- Next: T3 design report; then STOP until exact phrase `GO PILOT BUILD`.
 - Training: forbidden until separate explicit approval. No training has run.
 
 ## Hard-rule reminders
@@ -162,6 +165,31 @@ held-out accounts dropped after cap. Logs `p4_select_2025-11.log`,
   rows 0.
 - output dir 5,591,878,725 B apparent. Host `/mnt/c` 89G free before/after
   (floor 25G); repo fs `/dev/sdd` 917G free.
+
+## T1 loader + T3 top-account design (2026-11-22, read-only measurement)
+
+T1 commits `207eaba` (D10), `4094a08` (D15), `fc26d68` (lazy trainer/D2/D3/D6/D4/D5c),
+`b4df5aa` (docs). Tests 26 passed, log `diagnostics/logs/t1_tests_final.log`.
+
+Lazy memmap loader, spawn/2 workers, 2,000 batches:
+| pool | rows | batches/s | peak RSS sum | peak PSS sum | main RSS | MemAvailable min |
+|---|---|---|---|---|---|---|
+| P1 | 3,866,847 | 33.175 | 10,929.4 MB | 5,986.4 MB | 772.6 MB | 22.22 GB |
+| P1+2025-11 | 8,381,812 | 30.037 | 21,304.5 MB | 11,489.9 MB | 922.8 MB | 21.77 GB |
+
+Logs `t1_p1_lazy_2000.log`, `t1_p1m11_lazy_2000.log`. Slope ESTIMATE 2.298 KB/row RSS
+-> 125.9 GB at 53.9M; 1.219 KB/row PSS -> 67.0 GB; extrapolation unverified.
+Main process holds no corpus; worker PSS is mostly file-backed page cache.
+
+T3 read-only: `diagnostics/t3_top_accounts.py`, log `t3_top_accounts.log`, JSON
+`t3_top_accounts.json`. All 12 dumps parsed; manual ply count exact vs 2025-11 meta.
+12-month top stratum: 105,597 games / 5,255,287 rows / 2,672,991 top-mover rows.
+P1+2025-11: 13,671 / 670,447 / 338,571. Weighted policy-weight share of top-mover
+rows at x1.0/1.5/2.0: P1+2025-11 4.6824/6.8630/8.9460%; 12-month
+5.9429/8.6571/11.2191% (weight proxy, not measured CE). Shards store no gid,
+account or rating per row; attach x1.5 via sidecar row mask/multiplier.
+Proposed: new builds exclude API gids only, keep held-out bucket rule, top games
+outside band caps. All proposed entries recorded in `NUMERICAL_DECISIONS.md`.
 
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
