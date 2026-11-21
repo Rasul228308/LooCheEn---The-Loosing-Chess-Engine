@@ -17,6 +17,12 @@ sys.path.insert(0, str(APP))
 
 from beta_chess.data_loader import UniformPassSampler  # noqa: E402
 from beta_chess.human_shards import open_pool, open_pool_dataset  # noqa: E402
+from beta_chess.memory_guard import (  # noqa: E402
+    MemoryGuardError,
+    estimate_pool_peak_gb,
+    pool_byte_sums,
+    preflight_pool_check,
+)
 
 
 def _write_shard(path: Path, rows: int, *, value_offset: float = 0.0) -> Path:
@@ -77,3 +83,28 @@ def test_dataset_can_limit_rows_across_dirs(tmp_path):
     ds = open_pool_dataset([first, second], max_rows=5)
     assert len(ds) == 5
     assert ds.shard_rows == (3, 2)
+
+
+def test_pool_guard_uses_manifest_bytes_and_loader_copies(tmp_path):
+    shard = _write_shard(tmp_path / "s1", 6)
+    sums = pool_byte_sums([shard])
+    assert sums["rows"] == 6
+    assert sums["states_bytes"] == (shard / "states.npy").stat().st_size
+    assert sums["legal_bytes"] == (
+        (shard / "legal_indices.npy").stat().st_size
+        + (shard / "legal_row_ptr.npy").stat().st_size
+    )
+
+    one = estimate_pool_peak_gb([shard], loader_copies=1, state_mode="shm")
+    two = estimate_pool_peak_gb([shard], loader_copies=2, state_mode="shm")
+    memmap = estimate_pool_peak_gb([shard], loader_copies=1, state_mode="memmap")
+    assert two["peak_gb"] - one["peak_gb"] == pytest.approx(one["states_bytes"] / 1e9)
+    assert one["peak_gb"] - memmap["peak_gb"] == pytest.approx(one["states_bytes"] / 1e9)
+    assert one["hard_floor_gb"] > one["resident_gb"]
+
+
+def test_pool_guard_hard_floor_refuses_low_memavailable(tmp_path, monkeypatch):
+    shard = _write_shard(tmp_path / "s1", 6)
+    monkeypatch.setattr("beta_chess.memory_guard.meminfo_available_gb", lambda: 0.5)
+    with pytest.raises(MemoryGuardError, match="hard floor"):
+        preflight_pool_check([shard], fraction=0.80, hard_floor_gb=2.0)
