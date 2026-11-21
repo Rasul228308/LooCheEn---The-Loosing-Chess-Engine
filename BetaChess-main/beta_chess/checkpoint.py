@@ -62,6 +62,82 @@ def save_model_checkpoint(net, path):
     )
 
 
+RESUME_SIDECAR_SUFFIX = ".resume.pt"
+
+
+def resume_sidecar_path(checkpoint_path):
+    """Path of the D5c resume sidecar next to a model checkpoint."""
+    return f"{checkpoint_path}{RESUME_SIDECAR_SUFFIX}"
+
+
+def save_resume_sidecar(
+    checkpoint_path,
+    optimizer,
+    scaler,
+    scheduler,
+    *,
+    global_step=None,
+    optimizer_steps=None,
+    sampler_position=None,
+    rng_state=None,
+    extra=None,
+):
+    """Save optimizer/GradScaler/scheduler state next to ``checkpoint_path``.
+
+    The model checkpoint format is unchanged: training state lives in a
+    separate ``<checkpoint>.resume.pt`` file and can be deleted independently.
+    """
+    path = resume_sidecar_path(checkpoint_path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    state = {
+        "format_version": 1,
+        "checkpoint_path": checkpoint_path,
+        "optimizer_state_dict": optimizer.state_dict() if optimizer is not None else None,
+        "scaler_state_dict": scaler.state_dict() if scaler is not None else None,
+        "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
+        "global_step": global_step,
+        "optimizer_steps": optimizer_steps,
+        "sampler_position": sampler_position,
+        "rng_state": rng_state,
+    }
+    if extra:
+        state.update(extra)
+    tmp = path + ".tmp"
+    torch.save(state, tmp)
+    os.replace(tmp, path)
+    return path
+
+
+def load_resume_sidecar(
+    checkpoint_path,
+    optimizer=None,
+    scaler=None,
+    scheduler=None,
+    restore_rng=False,
+):
+    """Load a D5c sidecar; returns its dict, or None when absent/corrupt.
+
+    Only objects passed in are restored, so a model-only resume stays valid.
+    """
+    path = resume_sidecar_path(checkpoint_path)
+    if not os.path.exists(path):
+        return None
+    try:
+        state = torch.load(path, map_location="cpu", weights_only=False)
+    except Exception as exc:
+        print(f"[resume] failed to load sidecar {path}: {exc}")
+        return None
+    if optimizer is not None and state.get("optimizer_state_dict") is not None:
+        optimizer.load_state_dict(state["optimizer_state_dict"])
+    if scaler is not None and state.get("scaler_state_dict"):
+        scaler.load_state_dict(state["scaler_state_dict"])
+    if scheduler is not None and state.get("scheduler_state_dict") is not None:
+        scheduler.load_state_dict(state["scheduler_state_dict"])
+    if restore_rng:
+        _restore_rng_state(state.get("rng_state"))
+    return state
+
+
 # ---------------------------------------------------------------------------
 # Immutable, content-addressed anchors (2026-08-29 incident: the pinned
 # baseline FILE iter38.pth.tar was overwritten by a same-numbered retrain;
