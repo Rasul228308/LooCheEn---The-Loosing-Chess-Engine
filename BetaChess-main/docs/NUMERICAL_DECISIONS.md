@@ -249,3 +249,28 @@ Phase 3 measurements (read-only, executed 2026-11-22):
 | Tier C disk | 60.9 GB shards + ~4.9 GB JSONL; host free 95.1 GB -> ~29 GB margin; `/dev/sdd` 922G free | `df -B1 / /mnt/c` | proposed |
 | Download months | NONE needed; expected 0 GB | audit | executed (plan only) |
 | P1 human-vs-bot rows | 126 train games / 2,725 rows (0.07%) retained; removal would need approval | `p3_bot_checks.log` | open |
+
+## T1 lazy memmap pool + memory guard — 2026-11-22
+
+Status: loader/loop code implemented and tested; no training run. Guard numbers
+below are **proposed** unless marked approved. Defaults live in
+`beta_chess/human_run_config.py`, `beta_chess/memory_guard.py`,
+`beta_chess/trainer.py`; tests in `tests/test_human_pipeline.py`.
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Lazy pool state mode | memmap; states excluded from anonymous peak, counted as reclaimable page cache | `memory_guard.py:estimate_pool_peak_gb` | proposed |
+| Loader copies | 1 for D2 train-only; 2 for legacy train+val | `human_run_config.py:preflight_loader_copies` | proposed |
+| Preflight fraction | 0.80 of MemAvailable | `human_run_config.py:preflight_mem_fraction` | proposed |
+| Preflight hard floor | 2.0 GiB above resident legal+weights+metadata | `human_run_config.py:preflight_hard_floor_gb` | proposed |
+| Guard byte source | manifest `states_bytes`; actual file sizes for legal CSR, weights, metadata | `memory_guard.py:pool_byte_sums` | executed |
+| Model params | 2,743,821 (existing default retained) | `memory_guard.py:estimate_peak_gb` | proposed |
+| Passes | 2, uniform without replacement, seed = base + pass | D6 / `data_loader.py:UniformPassSampler` | approved |
+| Train fraction | 1.0, no validation loader | D2 / `trainer.py` lazy branch | approved |
+| Probe rows | 20,000 seeded decision rows | D3 / `trainer.py:build_probe_indices` | approved |
+| Probe cadence | every 5,000 steps, log-only | D3 / `trainer.py` | approved |
+| Probe seed | 235 | `human_run_config.py:probe_seed` | proposed |
+| Probe batch size | 256 | `human_run_config.py:probe_batch_size` | proposed |
+| Probe abort | only NaN loss or probe CE > step-0 twice consecutively after step 5,000 | D3 / `trainer.py:ProbeTracker` | approved |
+| Pilot max steps | 0 in code (uncapped); 65,000 proposed for T2 | `human_run_config.py:max_steps` | proposed |
+| Top-account row weight | x1.5 mover rows, normal opponent rows; x1.0/1.5/2.0 analysis only | T3 design, not implemented | proposed |
