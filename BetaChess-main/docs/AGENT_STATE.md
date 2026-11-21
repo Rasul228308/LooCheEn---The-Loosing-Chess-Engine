@@ -5,15 +5,11 @@ This file replaces long chat memory. Update it at the end of every phase.
 
 ## Current phase
 - Phase 0 (opencode setup slim): DONE, commits `aa248de`, `7ec97fd`.
-  Session dir was moved to the repo root; project config now verifiably loads
-  (`opencode debug config`: document = `opencode.json`, instructions `['AGENTS.md']`).
-- Phase 1 (re-verify facts): DONE; `GO PHASE 2` received 2026-11-22 and approved
-  corrections applied (sizes, unstamped checkpoints, skips, SPRT, resume, VRAM).
-- Nav cleanup Steps 0-3 DONE; tag `pre-nav-cleanup`=`7ec97fd`, commit `29ed202`, 0 candidates, D-NAV1 proposed; no deletes. Logs `diagnostics/logs/navclean_*.log`; fingerprints identical except `diagnostics/`. Step 4 gate: `APPROVE MERGE <id>`.
-- Phase 2 (decision sheet): IN PROGRESS; decision sheet delivered for review.
-  Gate: `APPROVE D1,D2,...` before any code edit or run.
-- Phase 3 (pool audit + fill): not started. Gate: `GO PHASE 3`, then
-  `APPROVE DOWNLOADS <months>`.
+- Phase 1 (re-verify facts): DONE; corrections applied 2026-11-22.
+- Nav cleanup Steps 0-3 DONE; tag `pre-nav-cleanup`=`7ec97fd`, commit `29ed202`, 0 candidates, D-NAV1 proposed. Step 4 gate: `APPROVE MERGE <id>`.
+- Phase 2 (decision sheet): DONE 2026-11-22. D1-D15 approved/amended/deferred (table below); no code implemented, no run.
+- Phase 3 (pool audit + fill plan): AUDIT DONE 2026-11-22; docs-only commit. No download, no shard build, no training.
+  Download gate still closed: wait for exact phrase `APPROVE DOWNLOADS <months>`.
 - Training: forbidden until separate explicit approval. No training has run.
 
 ## Hard-rule reminders
@@ -22,49 +18,38 @@ do-not-touch: `tools/diagnostics_orchestrator.py`, its tests,
 `docs/diagnostics_orchestrator_gaps.md`, `config.py`, `tools/README.md`.
 A10 never move/overwrite iter235, iter1/2/3, production iter236.
 
-## Decisions register (D1-D14, all status "proposed")
+## Decisions register (user-approved 2026-11-22 unless noted)
 
-| ID | Decision | Proposed default | Status |
-|----|----------|------------------|--------|
-| D1 | legal_mass_lambda | 1.0 if masked CE within 0.005 of lambda=0.1 AND legal mass >= 0.99; else 0.1 (provisional) | proposed |
-| D2 | row split / no validation | train_fraction 1.0, no early stop/EMA/best-val, save last only, test steps==ceil(rows/256) | proposed |
-| D3 | tripwire + fixed probe | 20k seeded decision rows, every 5k steps, log-only abort rule | proposed |
-| D4 | non-finite grads | AMP skip counted/logged, hard stop only after 20 consecutive | proposed |
-| D5 | resume correctness | restore CUDA RNG, sampler index offset, save every 1k keep last 2 (format change) | proposed |
-| D6 | pool sampling | memmap all admitted train shards, uniform w/o replacement, seed base+pass, 2-pass + board-key cap 100 | proposed |
-| D7 | optimiser | 3e-4 constant after 250-step warmup, AdamW wd 0.01, clip 1.0, batch 256, AMP | proposed |
-| D8 | run length | 2*pool_rows/256 rounded down to 1000 steps | proposed |
-| D9 | arena/SPRT standard | 200 games/100 openings, tau 0.5, 400 reads, Wilson CI over pairs, SPRT 0-20 Elo | proposed |
-| D10 | tests | update test_models to log-prob contract; report other 5 failures | proposed |
-| D11 | delete 7 root scripts | only after byte-identical P1 reproduction + integrity tests | proposed |
-| D12 | pool tiers | A=P1, B=P1+verified months, C=12 months; largest tier with >=20 GB free | proposed |
-| D13 | download verification | `zstd -t` (or python zstandard) + Content-Length + recorded sha256 | proposed |
-| D14 | rating rule | reuse P1 selector exactly (mover-based >=1500), share mover<1500 reported | proposed |
+| ID | Decision | Approved value | Status |
+|----|----------|----------------|--------|
+| D1 | legal_mass_lambda | 1.0 (sweep mass 0.99572, masked CE 1.07550) | approved |
+| D2 | row split / no validation | train_fraction 1.0, no early stop/EMA/best-val, save last, test steps `ceil(rows/256)`; validation 680,951 rows stays held out, not merged | approved |
+| D3 | tripwire + probe | 20,000 seeded decision rows from validation every 5,000 steps; log-only; abort only NaN loss or probe CE > step-0 at 2 consecutive probes after step 5,000 | approved |
+| D4 | non-finite grads | finite-only mean/max + separate non-finite count (`trainer.py:1410,1430-1438`); add test only | approved |
+| D5a | CUDA RNG restore | fixed in `0f3543d`; add regression test | approved |
+| D5b | sampler position restore | sampler_position is still None; no approved change | deferred |
+| D5c | resume sidecar | save optimizer + GradScaler + scheduler + sampler position in sidecar next to checkpoint; model checkpoint format unchanged | approved |
+| D6 | pool sampling | memmap all train shards, uniform without replacement, seed = base + pass, 2 passes, NO board-key cap | amended, approved |
+| D7 | optimiser | LR 3e-4 constant after one 250-step warmup, AdamW wd 0.01, clip 1.0, batch 256, AMP | approved |
+| D8 | run length | `steps = floor(2*pool_rows/256/1000)*1000`; P1 = 30,000 | amended, approved |
+| D9 | arena/SPRT | keep H0=0, H1=8 Elo, alpha=beta=0.05; add LLR with stated H1, Wilson CI over opening pairs, independence note | approved |
+| D10 | tests | fix only the 4 `test_models` log-prob assertions | approved |
+| D11 | delete 7 root scripts | before deletion commit them to git; compare a 2,000-game rebuild, not full P1 | deferred |
+| D12 | pool tier | A = P1, B = P1 + verified months, C = 12 months; largest with >=20 GB host free | proposed: tier C (see audit) |
+| D13 | download verification | `zstd -t` or python zstandard streaming + HTTP Content-Length == size + own sha256 | approved |
+| D14 | rating rule | reuse P1 selector; NEW months add a proposed flag excluding human-vs-bot games from the human pool, written to separate manifest | amended, approved |
+| D15 | production guard | test that human checkpoint names never appear in production `model_data/`; human outputs stay in `diagnostics/human_only_run/model_data/` | approved |
 
-No decision is approved. Only user approval messages change status.
+No decision is approved unless the user wrote it. Silence is not approval.
 
 ## Artifact register
 
-Phase 0 measurements (all `unverified` as token estimates; bytes are exact):
+Phase 0 measurements: fixed instruction blobs 8,057 B + tool catalog 5,434 B +
+skills 1,720 B + global AGENTS.md 414 B + env 285 B (all token estimates
+`unverified`; bytes exact, `diagnostics/logs/p0_blobs.log`). opencode v2.2.5,
+no MCP servers; plugins opencode-dcp 3.2.0, orchestration-guard, rtk.
 
-| Artifact | Value | Source |
-|----------|-------|--------|
-| fixed instruction blobs (this session) | 8,057 B total (~2,014 tok est.) | opencode.db `instruction_blob`, log `diagnostics/logs/p0_blobs.log` |
-| + tool catalog blob | 5,434 B | `diagnostics/logs/p0_blobs.log:1` |
-| + skills lists | 1,720 B (caveman 994, opencode 726) | `p0_blobs.log:2-3` |
-| + global AGENTS.md | 414 B (file 335 B) | `p0_blobs.log:4` |
-| + env/date blocks | 285 B + 17 B | `p0_blobs.log:5,6` |
-| project `AGENTS.md` (git root) | 2.4 KB, 49 lines, loaded only when session dir is repo | `AGENTS.md`, `opencode debug config` |
-| `_project_support/AGENTS.md` | 33,084 B, 644 lines, NOT loaded | `wc -lc` |
-| `docs/agent/low_token_protocol.md` | 3,898 B, removed from instructions | `wc -lc` |
-| global `~/.config/opencode/AGENTS.md` | 335 B, loaded every request | `wc -lc` |
-| opencode version | v2.2.5 | `opencode --version` |
-| MCP servers | none configured | `opencode mcp list` |
-| plugins | opencode-dcp 3.2.0, orchestration-guard, rtk | `opencode plugin list` |
-
-## Phase 1 artifact register (verified 2026-11-21/22)
-
-Checkpoints (`diagnostics/logs/p1_1_hash.log`):
+Phase 1 checkpoints (`diagnostics/logs/p1_1_hash.log`):
 
 | File | Bytes | sha256 (short) |
 |---|---|---|
@@ -75,87 +60,89 @@ Checkpoints (`diagnostics/logs/p1_1_hash.log`):
 | `..._iter3.pth.tar` | 11,053,775 | `cd47a2ba415bf71c...0597` |
 
 Phase 1 approved corrections (2026-11-22):
-- Sizes: iter235/iter236 11,054,055 B; iter1/2/3 11,053,775 B each.
-- iter235/iter236 carry no `encoding_version` key (unstamped); not v1.
-- AMP skipped steps: iter1=4, iter2=5, iter3=1 (final run); aborted iter3 attempt had 2.
-- SPRT H0=0 Elo, H1=8 Elo, alpha=beta=0.05: LLR 2.3877 is correct; the
-  "expected ~9.6" assumed H1=0.55 and does not apply.
+- iter235/iter236 carry no `encoding_version` key (unstamped); not v1. Loader tolerates absent tag (`checkpoint.py:267-276`); it prints a pre-king-promotion warning, loads, re-saves tagged.
+- Selector is explicit iteration (`tools/checkpoint_util.py:24-38`, `pipeline.py:645`). Highest-iter glob only in `_resolve_pinned_baseline()` (`pipeline.py:600-640`) -> iter236.
+- AMP skipped steps: iter1=4, iter2=5, iter3=1; aborted iter3 attempt had 2.
+- SPRT H0=0, H1=8, alpha=beta=0.05: LLR 2.3877 correct; "~9.6" assumed H1=0.55 and does not apply.
 - Resume replay skip cost ~2.6 s est. (0.503 ms/batch x 5,170); "~6 min" unverified.
-- `peak_vram_mb` = `torch.cuda.max_memory_allocated()` (259.9 MB); 8 GB is device total.
+- `peak_vram_mb` = `max_memory_allocated()` 259.9 MB; 8 GB is device total, not usage.
+- A10 text already correct (iter235 11,054,055 B; 11,053,775 B is iter1/2/3). COVERAGE row H fixed in `c12275e`.
 
-- A10 text corrected 2026-11-22: iter235 measured 11,054,055 B; 11,053,775 B is
-  the iter1/2/3 size. COVERAGE row H updated to PASS (`c12275e`).
-- iter235/iter236 carry NO `encoding_version` key (top level and `model_config`).
-  Write sites `beta_chess/checkpoint.py:39,:59`; value `encoding.py:13` (=1).
-  Loader `beta_chess/checkpoint.py:267-276` tolerates absent tag (prints pre-king-
-  promotion warning, loads, re-saves tagged). So iter235 has no stamp; it is not v1.
-- Checkpoint selection is by explicit iteration number (`tools/checkpoint_util.py:24-38`,
-  `pipeline.py:645`), not highest-iter. Highest-iter glob only in
-  `pipeline._resolve_pinned_baseline()` (`pipeline.py:600-640`) -> iter236.
-  A human file named `current_net_b8c128_iterN.pth.tar` in `model_data/` would be loaded.
+## Phase 3 audit (2026-11-22, read-only)
 
-Arena/suite provenance: `diagnostics/human_diag/reports/arena_200.json`
-sha256 `b7d36dad...40de`, log `arena_200.log` sha256 `7656837a...af88`, driver
-`diagnostics/human_diag/arena_200.py`. 200 games, 49 distinct openings, 150/6/44,
-score 153 (0.765), Wilson [0.7016,0.8184], LLR 2.3877, inconclusive.
-Search suite: `reports/search/iter235.json` sha256 `ab59e175...b347`, `iter3.json`
-sha256 `722ffb5d...a5484`, 120 rows each, suite_hash `09b12c149326ce7c`.
-`COVERAGE.md` row H updated to PASS: fixed in `c12275e`; results at
-`reports/search/*.json` (earlier traceback in `logs/search.log`).
+Raw dumps: 12/12 PASS D13 (`diagnostics/logs/p3_verify_existing2.log`). All
+sizes equal HTTP Content-Length (`p3_head_sizes.log`); own sha256 in
+`p3_verify_existing.log`; 1,020,194,138 B total. 4,737,037 `[Event ` blocks;
+4,737,025 parsed games with movetext (12 zero-move games). 2026-11 dir empty,
+no dump (HEAD 146 B) -> outside P3. Earlier "2025-11/12 missing" was true at
+00:05 on 2026-11-21; files landed 00:35:46 / 00:38:56.
+`zstd` CLI is not installed; verification used python `compression.zstd`
+streaming (allowed by D13). Full per-month counts:
+`diagnostics/logs/p3_dryrun_all.json`.
 
-SPRT: `evaluation/arena.py:302-332` (alpha=beta=0.05 -> bounds +/-2.9444),
-LLR `:462`. Run used elo0=0, elo1=8 (p1=0.511511), so 2.3877 is correct; the
-"expected ~9.6" assumed H1=0.55 and does not apply.
+Pool: `prepared/monthly_p1_2026-10_optionB/`, split dirs
+`{train,validation,account_validation,both_heldout}_shards_u8` (8 arrays + 2
+JSON). Rows 3,866,847 / 680,951 / 410,311 / 6,121 = 4,964,230. 1,131.0 B/row
+(train). Manifests/sidecars verified (`57e59610...`, `feb318d2...`, `051fc035...`,
+`5fd80574...`, `c9d2531a...`). Integrity recheck: 0 duplicate legal indices,
+0 zero-legal rows. `lr_shards_u8` = 153,600-row LR subset, version 1.
+`pool{,_v2,_v3,_v4}` are 120k-row sampling simulations over prepared v1/v2
+(8,397 / 19,474 games), status READY_FOR_SMOKE_APPROVAL; not the game pool.
 
-Admission counts for 2026-10: 316,437 pre-fix (`ANALYSIS:21,47`), 314,739 reconciled
-(`ACQUISITION:43`), 311,773 excludes human-vs-bot (`ANALYSIS:47`).
-Lambda sweep validates on `validation_shards_u8` (680,951 rows), not account_validation
-(`diagnostics/human_diag/lambda_sweep.py:20-37`). lambda=1.0 row exists in
-`diagnostics/human_diag/reports/lambda_sweep.json`: mass 0.99572, masked CE 1.07550 vs
-0.1 row 1.07364 (delta 0.00186) -> satisfies the D1 rule.
+Bot checks (`p3_bot_checks.log`): 0 bot-mover rows in any split (human movers
+only by construction). Human-vs-bot games 771: train 126 g / 2,725 r,
+validation 21 / 515, account_validation 624 / 17,453, both_heldout 0. Nine bot
+accounts: CatNail 630 g (rows 17,543, median rating 1962), anti-bot 99 (2,317,
+2316), RaspFish 16 (295, 2852), NilatacBot 10 (204, 2139),
+StockfishLowDepth 10 (227, 1383), Bottios 2 (45, 2007),
+Harakternyk 2 (36, 1727), antikairos 1 (19, 1725), colinbot 1 (7, 2543).
+Held-out: NehaBetea 598 g / 16,840 r, Sweetfighter1 26 / 613 (= 624 / 17,453).
+Human mover rating <1500 in 69/771 hvb games (8.95%, min 1192) -> average-rating
+leak is real. Shards store no game_id; JSONL does (row order preserved).
 
-iter1-3 runs: JSON mtimes 16:58:32 / 17:10:14 / 17:25:50 on 2026-11-21. Loss change
-(log_softmax, exact CE) is in commit `0f3543d` (22:19:41 same day), so runs used the
-working-tree code. Old clamped CE is evidenced by the aborted run in
-`run_iter_chunks.log` (`grad norm inf`, step 5,170, CE 18.42 vs true 34.54,
-`NUMERICAL_DECISIONS.md:161`). iter1 resumed from that crash point (`run_iter_chunks2.log:24`).
+Dry run (P1 selector reused per month, caps 50,000/36,293/13,707; rows = human
+plies capped 120, pre-frozen): 11 new months -> 1,100,000 selected, 1,006,201
+train games, 50,006,528 rows. 2026-10 P1 train = 3,866,847. All three caps bind
+in every new month; 2026-10 top band is 109 short. Cross-month duplicate gids 0.
+Human-vs-bot accepted 15,563 over 12 months; new-month flag drops them before
+the cap. Per month: ~4.5M rows, ~5.1 GB shards, 16-20 s dry run.
 
-Grad-norm: fields `grad_norm_mean` / `grad_norm_max` (`iteration_{1,2}.json:23-24`) are
-NaN for iter1/2 and finite for iter3 (0.7319 / 2.7127). AMP skips counted in logs:
-iter1 4 (steps 6310, 7593, 9607, 10807), iter2 5 (3201, 4536, 8276, 11503, 12182),
-iter3 final 1 (11144); iter3's aborted attempt had 2 (3201, 6806).
-iter3 JSON has `grad_norm_nonfinite: 1`.
+Tier table (BPR 1,131.03 B/row, 41.5 ms/step, 2 passes = each row 2x):
+- A = P1: 3,866,847 rows, 30,000 steps, 0.35 h, 4.4 GB.
+- B = P1 + months verified at audit start (2026-10 only) = A; with all 12 now
+  verified, B = C.
+- C = 12 months: 53,873,375 rows pre-frozen (53,626,343 after measured 0.494%
+  frozen drop), 420,000 steps (418,000), 4.84 h (4.82 h), 60.9 GB (60.7 GB)
+  shards + ~4.9 GB JSONL. Host free 95.1 GB -> ~29 GB left; /dev/sdd 922G free.
+  Recommendation: C. Frozen-drop number is an estimate from P1 -> unverified.
 
-Crash saves: cadence 500 optimizer steps (`human_run_config.py:61`); on disk
-`crash_resume_iter*` hold 11,499 and 11,999. "5,170 / 8,101" are resume/abort points
-(`docs/HUMAN_ONLY_SHARD_PIPELINE.md:155`), not saves. Resume replays by iterating the
-loader and `continue`-ing (`trainer.py:708-712`), `sampler_position=None`; no index
-slicing. Cost estimate at 0.503 ms/batch data time ~2.6 s for 5,170 batches; the
-"~6 min" claim is unverified.
+Download plan (not executed): months to fetch = NONE (all 12 verified).
+URL pattern `https://database.lichess.org/antichess/lichess_db_antichess_rated_YYYY-MM.pgn.zst`,
+sequential `curl -C - --fail`, expected total 0 GB. 2026-11 has no dump yet.
 
-VRAM: `peak_vram_mb` = `torch.cuda.max_memory_allocated()` (`trainer.py:1485`), 259.9 MB
-in all three. The "8 GB" is the adapter-reported device total
-(`trainer.py:110`, "Auto-detected CUDA (8.0GB VRAM)"), not usage. Throughput:
-iter1 6,171 / iter2 4,773 / iter3 7,475 samples/s; per-step timers are equal
-(fwd 18.3/18.3/17.8 ms, bwd 29.5/29.5/29.5 ms), and iter3's figure is inflated by
-skipped-batch accounting after resume. iter2's slower loop (688.7 s vs 532.6 s) is
-unexplained by the step timers -> unverified.
+New-month exclusions, all enforced by the same selector pass: P1 TimeControl
+admission (bullet/blitz by initial+40*inc), average rating >=1500, no
+bot-vs-bot (title BOT; builder also checks `variantsbot`/`torombot`/`anti-bot`),
+human-vs-bot excluded by the D14 flag, held-out accounts (bucket 0/20) dropped
+from train, new months train-only, API set (22,846 IDs + 50 accounts) and P1
+gids dropped, cross-month gid dedupe, encoding v1. Planned tests after any
+build: 0 duplicate legal indices, rows == manifest, held-out leakage 0,
+API/P1 overlap 0.
 
-Tests (run `diagnostics/logs/p1_13_pytest.log`, 13 failed / 568 passed / 10 skipped):
-4 `test_models` failures = log_softmax contract (D10); 2 `test_columnar` = new column
-count (12 vs 14); 3 `test_p3a_regeneration` + 2 `test_phase26` = missing datasets
-(`datasets/watkins/book_positions.jsonl`, `datasets/shadow_sprt_validation.jsonl`);
-1 `test_finalize_experiment::test_keep_split` = Windows path `C:/r` on Linux;
-1 `test_storage_sync` = different status string (`copied` vs `destination-unavailable`).
-
-Disk: `/dev/sdd` 1007G, used 35G, avail 922G (4%). Shards: train 4.1G, validation
-735M, account_validation 443M, lr 166M, smoke 14M, both_heldout 6.7M.
+Phase 1 details retained: lambda sweep on 680,951 val rows, lambda=1.0 mass
+0.99572 / masked CE 1.07550 vs 0.1 CE 1.07364 (delta 0.00186). Grad norm NaN
+iter1/2, finite iter3 (0.7319/2.7127), iter3 nonfinite=1. Crash save cadence
+500 steps; resume replays by `continue` (`trainer.py:708-712`). iter1-3 JSON
+16:58/17:10/17:25 on 2026-11-21 used working-tree code; log_softmax change in
+`0f3543d` 22:19. Arena 200 games/49 openings, score 153 (0.765), Wilson
+[0.7016,0.8184], LLR 2.3877 inconclusive. Tests 13 failed/568 passed/10
+skipped: 4 test_models (D10), 2 test_columnar, 3 test_p3a + 2 test_phase26
+(missing datasets), 1 keep_split (Windows path), 1 storage_sync string.
 
 ## Open questions
-
-1. A10 byte count for iter235 is wrong (11,054,055 measured). Needs user-approved edit.
-2. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
-3. `test_columnar` / `test_finalize_experiment` / `test_storage_sync` root causes need a
-   per-file fix decision (D10 scope is test_models only).
-4. Whether the production pointer resolves iter236 via `operational_baseline.json`
-   (absent on disk) or the glob fallback: currently the glob (`pipeline.py:600-640`).
+1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
+2. Non-D10 test failures need a per-file fix decision.
+3. Production pointer resolves iter236 via the glob fallback (`pipeline.py:600-640`); `operational_baseline.json` absent on disk.
+4. P1 keeps 126 human-vs-bot train games / 2,725 rows (0.07%); new months exclude them. Removing P1's would need approval.
+5. D5b sampler-position restore and D11 deletions remain deferred.
+6. 2026-10 human-vs-bot accepted count: 2,967 now; old `ANALYSIS:47` said 2,966 -> earlier number not reproduced.

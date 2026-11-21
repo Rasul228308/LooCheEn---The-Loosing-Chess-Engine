@@ -161,11 +161,32 @@ memmap sliding window.
 | Policy head output | log_softmax (log-probs), fp32 | `beta_chess/model.py` `OutBlock.forward` | executed | step-5,170 inf was CE gradient -1/p unbounded for a near-zero-prob target (king promo p ~1e-15); the 1e-8 clamp under-reported CE (18.42 vs true 34.54) | bounded softmax-onehot gradient (max abs 1.0), exact CE, no clamp |
 | Sparse policy CE | gather log-probs directly, no clamp/log | `beta_chess/loss.py` `sparse_policy_ce` | executed | CE = -Σ π lp(a); gradient bounded | value head stays softmax (wdl_to_q); moves_left stays sigmoid |
 | Legal partition | log(Σ_legal exp(lp)) = log(Σ_legal p) | `beta_chess/loss.py` `_legal_log_partition` | executed | log_softmax outputs <=0 so exp() cannot overflow | native search unaffected (own forward) |
-| legal_mass_lambda | 0.0 (off) default; sweep {0, 0.1, 1.0} running | `loss.py` + `human_run_config.py` | proposed | aux -log(Σ_legal p) term recovers illegal-mass pressure | pick after `lambda_sweep.json` completes; do not set default until user chooses |
+| legal_mass_lambda | 0.0 (off) default; 0.1 recommended; 1.0 optional | `loss.py` + `human_run_config.py` | executed (sweep), 0.1 proposed default | aux -log(Σ_legal p) term restores illegal-mass pressure; masked CE stays ~flat | sweep from iter3 on full validation (680,951 rows): λ=0.0 legal mass 0.7530 / masked CE 1.0714 / plain CE 1.4543; λ=0.1 0.9765 / 1.0736 / 1.0998; λ=1.0 0.9957 / 1.0755 / 1.0800. `reports/lambda_sweep.json`; do not set default until user chooses |
 | Continuous optimizer (long run) | one AdamW lr 3e-4 (A) vs cosine 3e-4->1e-5 (B); 250-step warmup ONCE | `docs/HUMAN_ONLY_LONG_RUN_PROPOSAL.md` | proposed | replaces fresh-AdamW-per-iteration | recommend (A) constant, switch to (B) on plateau |
 | Optimizer state in checkpoints | persist optimizer_state_dict + scheduler_state_dict + global_step + iteration + rng_state | `checkpoint.py` (extend) | proposed | iter checkpoints today hold model_state_dict+model_config only | ~22 MB extra per checkpoint (AdamW moments) |
 | Per-game exposure cap | 2 passes per game across the run | proposal | proposed | currently 3 passes; ~30% rows repeat a board (start pos 2.0%) | needs game_id ledger + deterministic skip |
 | P3 preparation | 12 months 2025-11..2026-10, P1 admission+dedupe, per-month row budget | proposal | proposed | months already downloaded + zstd-verified | preparation only, no training |
+
+## Decision-only policy reporting — 2026-11-21
+
+Definition fixed by task, not tunable: `legal_count` from the stored legal
+mask; forced means `legal_count <= 1`; top-k only counts rows with
+`legal_count > k`. Legal buckets are `2`, `3-4`, `5-8`, `9+`.
+
+| Name (unit) | Value | Location / precedence | Status | Evidence / classification | Source / impact |
+|---|---|---|---|---|---|
+| Very-common position threshold | >20 rows per `raw_board_key` in the split | `eval_accuracy.py` `COMMON_REPEATS` | proposed | agent-chosen stratum; repeat shares measured 18.38% at >20 | separates memorised openings |
+| Bootstrap resamples | 500 | `eval_accuracy.py` `N_BOOT` | proposed | agent-chosen; game-cluster percentile CI | runtime bound |
+| Bootstrap CI level | 95% | `eval_accuracy.py` `CI` | proposed | agent-chosen | two-sided percentile |
+| Bootstrap macro unit | unique `raw_board_key` | `eval_accuracy.py` | proposed | per-position first, then mean | complements per-game micro |
+
+## Navigation cleanup — 2026-11-22
+
+| Name (unit) | Value | Location / precedence | Status | Evidence / classification | Source / impact |
+|---|---|---|---|---|---|
+| D-NAV1 merge criterion: LOC | <=120 lines | `docs/AGENT_STATE.md` D-NAV1 | proposed | agent-chosen navigation threshold; Step 2 scans tracked `.py` | no merges executed; 0 candidates |
+| D-NAV1 merge criterion: importers | exactly 1 module | same | proposed | candidate target is that single importer | conservative; 0 candidates |
+| File-listing token estimate | ~12 tokens per file | `.ignore` simulation | proposed, unverified | heuristic only; not measured | estimated 414,300 tokens saved per full listing |
 
 ## Unsupported / unknown history
 
@@ -179,3 +200,50 @@ memmap sliding window.
 - `bounded_inputs_v2`, `READINESS_V3`, and the v3 manifests record the current
   effective values. Old v1/v2 files are preserved as history.
 - Unknown provenance is marked unknown; no approval is inferred from silence.
+
+## Phase 2 approvals + Phase 3 audit — 2026-11-22
+
+Status: user wrote explicit approval for D1-D15 as listed below. This
+**supersedes** the earlier "legal_mass_lambda 0.1 proposed default" row and the
+"per-game exposure cap" proposal row. No code was implemented in Phase 3.
+
+| ID | Approved value | Status |
+|---|---|---|
+| D1 | legal_mass_lambda 1.0 (reports/lambda_sweep.json: mass 0.99572, masked CE 1.07550) | approved |
+| D2 | train_fraction 1.0; no early stop/EMA/best-val; save last; validation 680,951 rows held out, not merged; test steps = ceil(rows/256) | approved |
+| D3 | 20,000 seeded validation decision rows every 5,000 steps; log-only; abort only on NaN loss or probe CE > step-0 twice consecutively after step 5,000 | approved |
+| D4 | finite-only grad mean/max + separate non-finite count (`trainer.py:1410,1430-1438`); test only | approved |
+| D5a | CUDA RNG restore already in `0f3543d`; regression test | approved |
+| D5b | sampler position restore | deferred |
+| D5c | optimizer + GradScaler + scheduler + sampler position in a sidecar file; model checkpoint format unchanged | approved |
+| D6 | memmap all train shards, uniform without replacement, seed = base + pass, 2 passes, no board-key cap | amended, approved |
+| D7 | LR 3e-4 constant after one 250-step warmup, AdamW wd 0.01, clip 1.0, batch 256, AMP | approved |
+| D8 | steps = floor(2*pool_rows/256/1000)*1000 (P1: 30,000) | amended, approved |
+| D9 | keep SPRT H0=0, H1=8 Elo, alpha=beta=0.05; add LLR with stated H1, Wilson CI over opening pairs, independence note | approved |
+| D10 | fix only the 4 `test_models` log-prob assertions | approved |
+| D11 | delete 7 root scripts only after committing them and a 2,000-game rebuild comparison | deferred |
+| D12 | tier choice after audit (recommendation below: C) | proposed |
+| D13 | `zstd -t` or python zstandard streaming + HTTP Content-Length == size + own sha256 | approved |
+| D14 | reuse P1 selector; new months add a flag excluding human-vs-bot games from the human pool into a separate manifest | amended, approved |
+| D15 | guard test: human checkpoint names never in production `model_data/`; outputs stay in `diagnostics/human_only_run/model_data/` | approved |
+
+Phase 3 measurements (read-only, executed 2026-11-22):
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Raw P3 dumps | 12/12 PASS; 1,020,194,138 B; 4,737,037 `[Event` blocks, 4,737,025 games with movetext (12 zero-move) | `diagnostics/logs/p3_verify_existing2.log`, `p3_verify_existing.log`, `p3_head_sizes.log` | executed |
+| D13 size check | local size == HTTP Content-Length for all 12; own sha256 recorded | same logs | executed |
+| Bot-mover rows | 0 in all splits; 771 human-vs-bot games / 20,693 human-mover rows (train 2,725, val 515, acct 17,453, both 0) | `p3_bot_checks.log` / `.json` | executed |
+| Bot accounts | 9: CatNail 630 g, anti-bot 99, RaspFish 16, NilatacBot 10, StockfishLowDepth 10, Bottios 2, Harakternyk 2, antikairos 1, colinbot 1 | `p3_bot_checks.log` | executed |
+| Held-out bot-game accounts | NehaBetea 598 g / 16,840 r; Sweetfighter1 26 g / 613 r (= 624 / 17,453) | `p3_bot_checks.log` | executed |
+| Average-rating leak | 69/771 hvb games have human mover <1500 (8.95%, min 1192) | `p3_bot_checks.json` | executed |
+| Game masking | shards store no game_id; JSONL stores `game_id` and row order matches shard order | `beta_chess/human_shards.py` | executed |
+| Existing shard integrity | 4,964,230 rows; 0 duplicate legal indices, 0 zero-legal rows | direct recheck 2026-11-22 | executed |
+| New-month selection | 11 months x 100,000 selected; 1,006,201 train games; 50,006,528 rows pre-frozen | `diagnostics/logs/p3_dryrun_all.json` | executed |
+| New-month caps | reuse 50,000 / 36,293 / 13,707 per month, applied after human-vs-bot exclusion; all three bind every new month | same | proposed |
+| Cross-month duplicates | 0 of 1,199,891 selected gids | `p3_dryrun_all.log` | executed |
+| Frozen-key drop | 0.494% of rows estimated from P1 exact 24,627 / 4,988,857 | `verification.json` | unverified estimate |
+| Tier C rows / steps | 53,873,375 pre-frozen; 53,626,343 estimated; 420,000 / 418,000 steps; 4.84 / 4.82 h | audit calculation | proposed |
+| Tier C disk | 60.9 GB shards + ~4.9 GB JSONL; host free 95.1 GB -> ~29 GB margin; `/dev/sdd` 922G free | `df -B1 / /mnt/c` | proposed |
+| Download months | NONE needed; expected 0 GB | audit | executed (plan only) |
+| P1 human-vs-bot rows | 126 train games / 2,725 rows (0.07%) retained; removal would need approval | `p3_bot_checks.log` | open |
