@@ -166,6 +166,8 @@ memmap sliding window.
 | Optimizer state in checkpoints | persist optimizer_state_dict + scheduler_state_dict + global_step + iteration + rng_state | `checkpoint.py` (extend) | proposed | iter checkpoints today hold model_state_dict+model_config only | ~22 MB extra per checkpoint (AdamW moments) |
 | Per-game exposure cap | 2 passes per game across the run | proposal | proposed | currently 3 passes; ~30% rows repeat a board (start pos 2.0%) | needs game_id ledger + deterministic skip |
 | P3 preparation | 12 months 2025-11..2026-10, P1 admission+dedupe, per-month row budget | proposal | proposed | months already downloaded + zstd-verified | preparation only, no training |
+| Human-vs-bot exclusion flag | default OFF; ON for new months | `p1_select.py` `--exclude-human-vs-bot` | proposed | D14 approved; excludes whole human-vs-bot game before per-band cap; writes `excluded_human_vs_bot.json` | P1 default stays 99,969 -> 99,887 -> 4,964,230 |
+| P3 build 2025-11 | train-only; hvb flag ON; P1/API dedupe; held-out after cap | `build_monthly_p1.py --month 2025-11` + `postfilter_monthly_p1.py` + `human_shard_builder.py` | executed (1 of 12 months) | first D14 month; frozen drop 0.600% vs P1 0.494% | 90,893 games / 4,514,965 rows / 5,107,122,124 B shards; 17m55s; integrity PASS |
 
 ## Decision-only policy reporting — 2026-11-21
 

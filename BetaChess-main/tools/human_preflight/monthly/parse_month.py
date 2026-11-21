@@ -1,15 +1,17 @@
 import io
 import json
 import re
+import sys
 import time
 from pathlib import Path
 
 import chess.pgn
 import compression.zstd as z
 
-ROOT=Path('datasets/human_antichess_preflight/monthly/2026-10')
-SRC=ROOT/'lichess_db_antichess_rated_2026-10.pgn.zst'
-OUT=ROOT/'games_meta.jsonl'
+MONTH = sys.argv[1] if len(sys.argv) > 1 else '2026-10'
+ROOT = Path('datasets/human_antichess_preflight/monthly') / MONTH
+SRC = ROOT / f'lichess_db_antichess_rated_{MONTH}.pgn.zst'
+OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / 'games_meta.jsonl'
 def speed(i,c):
     e=i+40*c
     return 'ultra' if e<=29 else 'bullet' if e<=179 else 'blitz' if e<=479 else 'rapid' if e<=1499 else 'classical'

@@ -7,6 +7,7 @@ manifest overwrite, no production change.
 """
 from __future__ import annotations
 
+import argparse
 import gzip
 import hashlib
 import io
@@ -21,8 +22,8 @@ import chess.pgn
 import chess.variant
 from compression import zstd
 
-ROOT = Path(__file__).resolve().parent
 REPO = Path('/home/youpiter/work/betachess/BetaChess-main')
+ROOT = REPO / 'datasets' / 'human_antichess_preflight'
 sys.path.insert(0, str(REPO))
 
 
@@ -111,7 +112,17 @@ def frozen_keys() -> set[str]:
     return keys
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    global OUT, SOURCE, VERSION
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--month', default='2026-10')
+    ap.add_argument('--out', type=Path, default=None)
+    args = ap.parse_args(argv)
+    month = args.month
+    OUT = args.out or ROOT / 'prepared' / f'monthly_p1_{month}_optionB'
+    OUT.mkdir(parents=True, exist_ok=True)
+    SOURCE = ROOT / 'monthly' / month / f'lichess_db_antichess_rated_{month}.pgn.zst'
+    VERSION = f'monthly-p1-{month}-optionB-v1'
     selection_path = OUT / 'selection.json'
     selection = json.loads(selection_path.read_text())
     chosen = {g['gid']: g for g in selection['games']}
@@ -337,7 +348,7 @@ def main() -> int:
     (OUT / 'manifest.json').write_text(json.dumps({
         'manifest_version': VERSION,
         'status': 'P1_ROW_FILES_BUILT_NOT_TRAINED',
-        'source_month': '2026-10',
+        'source_month': month,
         'selection_sha256': out['selection']['sha256'],
         'files': file_info,
         'counts': {'games': sum(games_by_file.values()), 'rows': sum(rows_by_file.values())},

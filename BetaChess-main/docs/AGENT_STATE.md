@@ -8,7 +8,9 @@ This file replaces long chat memory. Update it at the end of every phase.
 - Phase 1 (re-verify facts): DONE; corrections applied 2026-11-22.
 - Nav cleanup Steps 0-3 DONE; tag `pre-nav-cleanup`=`7ec97fd`, commit `29ed202`, 0 candidates, D-NAV1 proposed. Step 4 gate: `APPROVE MERGE <id>`.
 - Phase 2 (decision sheet): DONE 2026-11-22. D1-D15 approved/amended/deferred (table below); no code implemented, no run.
-- Phase 3 (pool audit + fill plan): AUDIT DONE 2026-11-22; docs-only commit. No download, no shard build, no training.
+- Phase 3 (pool audit + fill plan): AUDIT DONE 2026-11-22; docs-only commit.
+- Phase 4 (P3 shard build): IN PROGRESS 2026-11-22. 2025-11 DONE (train-only, hvb flag ON); 11 months pending. No training.
+  Build gate: wait for exact phrase `APPROVE BUILD <months>`.
   Download gate still closed: wait for exact phrase `APPROVE DOWNLOADS <months>`.
 - Training: forbidden until separate explicit approval. No training has run.
 
@@ -111,10 +113,11 @@ Tier table (BPR 1,131.03 B/row, 41.5 ms/step, 2 passes = each row 2x):
 - A = P1: 3,866,847 rows, 30,000 steps, 0.35 h, 4.4 GB.
 - B = P1 + months verified at audit start (2026-10 only) = A; with all 12 now
   verified, B = C.
-- C = 12 months: 53,873,375 rows pre-frozen (53,626,343 after measured 0.494%
-  frozen drop), 420,000 steps (418,000), 4.84 h (4.82 h), 60.9 GB (60.7 GB)
-  shards + ~4.9 GB JSONL. Host free 95.1 GB -> ~29 GB left; /dev/sdd 922G free.
-  Recommendation: C. Frozen-drop number is an estimate from P1 -> unverified.
+- C = 12 months: 53,873,375 rows pre-frozen (53,550,135 after 0.600%
+  first-month measured drop; P1 measured 0.494%), 420,000 steps (418,000),
+  4.84 h (4.82 h), 60.9 GB (60.6 GB) shards + ~4.9 GB JSONL. Repo fs
+  `/dev/sdd` 917G free; host `/mnt/c` 89G free. Recommendation: C. Full-P3
+  frozen drop still an estimate -> unverified.
 
 Download plan (not executed): months to fetch = NONE (all 12 verified).
 URL pattern `https://database.lichess.org/antichess/lichess_db_antichess_rated_YYYY-MM.pgn.zst`,
@@ -138,6 +141,27 @@ iter1/2, finite iter3 (0.7319/2.7127), iter3 nonfinite=1. Crash save cadence
 [0.7016,0.8184], LLR 2.3877 inconclusive. Tests 13 failed/568 passed/10
 skipped: 4 test_models (D10), 2 test_columnar, 3 test_p3a + 2 test_phase26
 (missing datasets), 1 keep_split (Windows path), 1 storage_sync string.
+
+## P3 build 2025-11 (2026-11-22, completed)
+
+First new-month build, train-only. Selector D14 flag ON, P1/API dedupe,
+held-out accounts dropped after cap. Logs `p4_select_2025-11.log`,
+`p4_build_2025-11.log`, `p4_postfilter_2025-11.log`,
+`p4_jsonl_checks_2025-11.log`, `p4_verify_shards_2025-11.log`,
+`p4_dup_legal_2025-11.log`, `p4_shards_2025-11.log`.
+- accepted 268,878; hvb excluded from pool 2,085; API excluded 8,219; P1 dedupe
+  0; held-out dropped 9,025; selected 90,975 (50,000/36,293/13,707).
+- build 90,893 games (82 zero-human-row games) / 4,542,236 pre-frozen rows in
+  26m28s; postfilter dropped 27,271 frozen rows (0.600%; 26,919 games touched)
+  -> 4,514,965 rows in 2m42s, peak RSS 701 MB.
+- shards `train_shards_u8`: 5,107,122,124 B apparent (5.3G allocated);
+  4,514,965 rows, seen 4,514,965, illegal 0, all_zero 0; 17m55s, peak RSS
+  5.30 GiB. `verify_shards_p1.py`: PASS, 2,000-row byte-exact sample.
+- integrity PASS: 0 duplicate legal indices (44,107,772 legal entries); rows ==
+  build report == JSONL == shard manifest; held-out 0; API/P1 overlap 0; bot
+  rows 0.
+- output dir 5,591,878,725 B apparent. Host `/mnt/c` 89G free before/after
+  (floor 25G); repo fs `/dev/sdd` 917G free.
 
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.

@@ -3,6 +3,7 @@
 """Post-filter P1 train rows for frozen-eval keys and verify all outputs."""
 from __future__ import annotations
 
+import argparse
 import gzip
 import hashlib
 import json
@@ -10,8 +11,8 @@ import os
 from collections import Counter, defaultdict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
 REPO = Path('/home/youpiter/work/betachess/BetaChess-main')
+ROOT = REPO / 'datasets' / 'human_antichess_preflight'
 OUT = ROOT / 'prepared' / 'monthly_p1_2026-10_optionB'
 VERSION = 'monthly-p1-2026-10-optionB-v1'
 
@@ -46,7 +47,14 @@ def frozen_keys() -> set[str]:
     return keys
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    global OUT, VERSION
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--month', default='2026-10')
+    ap.add_argument('--out', type=Path, default=None)
+    args = ap.parse_args(argv)
+    OUT = args.out or ROOT / 'prepared' / f'monthly_p1_{args.month}_optionB'
+    VERSION = f'monthly-p1-{args.month}-optionB-v1'
     frozen = frozen_keys()
     train = OUT / 'train.jsonl.gz'
     tmp = OUT / 'train.jsonl.gz.tmp'
@@ -157,7 +165,7 @@ def main() -> int:
         'frozen_eval': {'keys': len(frozen), 'hits_by_file': {k: len(v) for k, v in frozen_hits.items()}},
         'cross_split_games': {'count': len(cross_split), 'sample': dict(list(cross_split.items())[:10])},
         'bad': dict(bad),
-        'files': {s: {'path': f'prepared/monthly_p1_2026-10_optionB/{s}.jsonl.gz', 'bytes': (OUT / f'{s}.jsonl.gz').stat().st_size, 'sha256': sha256_file(OUT / f'{s}.jsonl.gz')} for s in ('train', 'validation', 'account_validation', 'both_heldout')},
+        'files': {s: {'path': f'prepared/{OUT.name}/{s}.jsonl.gz', 'bytes': (OUT / f'{s}.jsonl.gz').stat().st_size, 'sha256': sha256_file(OUT / f'{s}.jsonl.gz')} for s in ('train', 'validation', 'account_validation', 'both_heldout')},
     }
     (OUT / 'verification.json').write_text(json.dumps(out, indent=2) + '\n')
 
