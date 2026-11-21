@@ -171,7 +171,9 @@ def _sha(path):
 
 
 def _root_child_q(root, action):
-    """Side-to-move-perspective Q of a root child action from a legacy root."""
+    """Side-to-move-perspective Q of a root child action."""
+    if hasattr(root, "child_q"):
+        return root.child_q(action)
     child = root.children.get(action)
     if child is None or child.number_visits <= 0:
         return 0.0
