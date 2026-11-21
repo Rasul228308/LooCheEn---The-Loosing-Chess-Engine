@@ -16,6 +16,7 @@ APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
 
 from beta_chess.data_loader import UniformPassSampler  # noqa: E402
+from beta_chess.human_run_config import HumanRunConfig, get_human_run  # noqa: E402
 from beta_chess.human_shards import open_pool, open_pool_dataset  # noqa: E402
 from beta_chess.memory_guard import (  # noqa: E402
     MemoryGuardError,
@@ -40,6 +41,39 @@ def _write_shard(path: Path, rows: int, *, value_offset: float = 0.0) -> Path:
     (path / "manifest.json").write_text(json.dumps({"rows": rows, "capacity": rows, "seen": rows, "illegal": 0}))
     (path / "_COMPLETE.json").write_text(json.dumps({"rows": rows, "all_zero_rows": 0}))
     return path
+
+
+def test_human_run_config_defaults_match_approved_plan():
+    hr = HumanRunConfig()
+    assert hr.train_fraction == 1.0
+    assert hr.no_validation is True
+    assert hr.save_last is True
+    assert hr.passes == 2
+    assert hr.pool_shard_dirs == ()
+    assert hr.preflight_state_mode == "memmap"
+    assert hr.preflight_loader_copies == 1
+    assert hr.preflight_mem_fraction == 0.80
+    assert hr.probe_rows == 20_000
+    assert hr.probe_every_steps == 5_000
+    assert hr.probe_abort_after_step == 5_000
+    assert hr.probe_abort_consecutive == 2
+
+
+def test_get_human_run_picks_overrides_and_keeps_defaults():
+    class _Hr:
+        train_fraction = 0.75
+        pool_shard_dirs = ["a", "b"]
+        probe_rows = 123
+
+    class _Cfg:
+        human_run = _Hr()
+
+    hr = get_human_run(_Cfg())
+    assert hr.train_fraction == 0.75
+    assert hr.pool_shard_dirs == ("a", "b")
+    assert hr.probe_rows == 123
+    assert hr.passes == 2
+    assert hr.no_validation is True
 
 
 def test_uniform_pass_sampler_covers_all_rows_without_replacement():

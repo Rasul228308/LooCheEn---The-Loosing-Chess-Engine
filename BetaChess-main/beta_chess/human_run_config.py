@@ -37,8 +37,31 @@ class HumanRunConfig:
     # by ``beta_chess/human_loader.py``; kept here so the run plan documents it.
     lambda_h: float = 0.035
     skip_dedup: bool = True
+    # Multi-directory human pool (D6). Empty keeps the legacy single-dir path.
+    pool_shard_dirs: tuple = ()
     prepared_shard_dir: str | None = None
+    # D2: train on every row, keep the held-out split unused.
+    train_fraction: float = 1.0
+    no_validation: bool = True
+    save_last: bool = True
+    # D6: two uniform passes, each without replacement, seed = base + pass.
+    passes: int = 2
+    # 0 means "run the configured passes to exhaustion"; >0 stops mid-pass.
+    max_steps: int = 0
+
+    # D3: log-only probe over seeded decision rows from the validation split.
+    probe_shard_dir: str | None = None
+    probe_rows: int = 20_000
+    probe_every_steps: int = 5_000
+    probe_seed: int = 235
+    probe_batch_size: int = 256
+    probe_abort_after_step: int = 5_000
+    probe_abort_consecutive: int = 2
+
     preflight_mem_fraction: float = 0.80
+    preflight_loader_copies: int = 1
+    preflight_state_mode: str = "memmap"
+    preflight_hard_floor_gb: float = 2.0
     watchdog_mem_floor_gb: float = 2.0
     num_workers: int = 2
     mp_start_method: str = "spawn"
@@ -102,6 +125,22 @@ def get_human_run(cfg=None) -> HumanRunConfig:
             warmup_steps=int(_pick(hr, "warmup_steps")),
             warmup_start_factor=float(_pick(hr, "warmup_start_factor")),
             lambda_h=float(_pick(hr, "lambda_h")),
+            pool_shard_dirs=tuple(_pick(hr, "pool_shard_dirs")),
+            train_fraction=float(_pick(hr, "train_fraction")),
+            no_validation=bool(_pick(hr, "no_validation")),
+            save_last=bool(_pick(hr, "save_last")),
+            passes=int(_pick(hr, "passes")),
+            max_steps=int(_pick(hr, "max_steps")),
+            probe_shard_dir=_pick(hr, "probe_shard_dir"),
+            probe_rows=int(_pick(hr, "probe_rows")),
+            probe_every_steps=int(_pick(hr, "probe_every_steps")),
+            probe_seed=int(_pick(hr, "probe_seed")),
+            probe_batch_size=int(_pick(hr, "probe_batch_size")),
+            probe_abort_after_step=int(_pick(hr, "probe_abort_after_step")),
+            probe_abort_consecutive=int(_pick(hr, "probe_abort_consecutive")),
+            preflight_loader_copies=int(_pick(hr, "preflight_loader_copies")),
+            preflight_state_mode=str(_pick(hr, "preflight_state_mode")),
+            preflight_hard_floor_gb=float(_pick(hr, "preflight_hard_floor_gb")),
             pool_capacity=int(_pick(hr, "pool_capacity")),
             shuffle_seed=int(_pick(hr, "shuffle_seed")),
             telemetry_every_n_steps=int(_pick(hr, "telemetry_every_n_steps")),
