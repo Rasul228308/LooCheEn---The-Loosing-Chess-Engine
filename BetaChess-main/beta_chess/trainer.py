@@ -11,12 +11,13 @@ import math
 import os
 import random
 import time
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import torch.optim as optim
-from torch.utils.data import DataLoader
+from torch.utils.data import BatchSampler, DataLoader, Subset
 
 try:
     from torch.utils.tensorboard import SummaryWriter  # noqa: F401
@@ -32,6 +33,7 @@ from beta_chess.checkpoint import (
     _save_crash_checkpoint,
     load_model_checkpoint,
     save_model_checkpoint,
+    save_resume_sidecar,
 )
 from beta_chess.curriculum import get_curriculum_fraction_limits
 from beta_chess.data_loader import (
@@ -39,6 +41,7 @@ from beta_chess.data_loader import (
     BoardData,
     ColumnarData,
     SourceQuotaBatchSampler,
+    UniformPassSampler,
     _cap_columnar,
     _cap_rows,
     _coerce_dataset_rows,
@@ -56,8 +59,10 @@ from beta_chess.data_loader import (
     tag_selfplay,
 )
 from beta_chess.human_run_config import get_human_run
-from beta_chess.loss import ChessLoss, get_q_loss_weight, wdl_to_q
+from beta_chess.human_shards import open_pool_dataset
+from beta_chess.loss import ChessLoss, get_q_loss_weight, legal_masked_policy_ce, wdl_to_q
 from beta_chess.memory_guard import check_available
+from beta_chess.metrics import legal_count
 from beta_chess.model import ChessNet
 
 INPUT_CHANNELS = encoding.INPUT_CHANNELS
@@ -185,6 +190,83 @@ def _last_finite(xs):
     return finite[-1] if finite else None
 
 
+def summarize_grad_norms(norms):
+    """D4: finite-only mean/max plus a separate non-finite count."""
+    values = [float(g) for g in norms]
+    finite = [g for g in values if math.isfinite(g)]
+    return {
+        "mean": float(np.mean(finite)) if finite else None,
+        "max": float(np.max(finite)) if finite else None,
+        "nonfinite": len(values) - len(finite),
+    }
+
+
+class ProbeTracker:
+    """D3 log-only probe abort rule: 2 consecutive rises above step-0 CE."""
+
+    def __init__(self, baseline_ce, abort_after_step=5_000, consecutive=2):
+        self.baseline_ce = None if baseline_ce is None else float(baseline_ce)
+        self.abort_after_step = int(abort_after_step)
+        self.consecutive = int(consecutive)
+        self.streak = 0
+
+    def observe(self, step, ce):
+        if self.baseline_ce is None or not math.isfinite(float(ce)):
+            self.streak = 0
+            return False
+        if int(step) <= self.abort_after_step:
+            self.streak = 0
+            return False
+        if float(ce) > self.baseline_ce:
+            self.streak += 1
+        else:
+            self.streak = 0
+        return self.streak >= self.consecutive
+
+
+def build_probe_indices(shard_dir, rows=20_000, seed=235):
+    """D3: seeded decision rows (legal_count > 1) from a validation shard."""
+    path = Path(shard_dir)
+    with open(path / "_COMPLETE.json", encoding="utf-8") as fh:
+        import json
+
+        complete = json.load(fh)
+    total = int(complete.get("rows", 0))
+    ptr = np.load(path / "legal_row_ptr.npy", mmap_mode="r")
+    decision = np.flatnonzero(np.diff(ptr[: total + 1]) > 1)
+    take = min(int(rows), int(decision.size))
+    picked = np.random.default_rng(int(seed)).choice(decision, size=take, replace=False)
+    return np.sort(picked).tolist()
+
+
+def evaluate_policy_probe(net, loader, device):
+    """Legal-masked CE over the fixed D3 probe rows. Log-only, no gradients."""
+    was_training = net.training
+    net.eval()
+    total = 0.0
+    count = 0
+    with torch.inference_mode():
+        for data in loader:
+            state = data[0].to(device).float()
+            policy_indices = data[1].to(device)
+            policy_probs = data[2].to(device).float()
+            policy_row_ptr = data[3].to(device)
+            legal_indices = data[12].to(device)
+            legal_row_ptr = data[13].to(device)
+            policy_pred, _, _ = net(state)
+            ce = legal_masked_policy_ce(
+                (policy_indices, policy_probs, policy_row_ptr),
+                policy_pred,
+                legal_indices,
+                legal_row_ptr,
+            )
+            total += float(ce.sum())
+            count += int(ce.numel())
+    if was_training:
+        net.train()
+    return total / max(1, count)
+
+
 def train(net, dataset, iteration=0, cfg=None):
     if cfg is None:
         from config import load_config
@@ -197,6 +279,7 @@ def train(net, dataset, iteration=0, cfg=None):
     g = cfg.general
     rt = cfg.runtime
     hr = get_human_run(cfg)
+    _lazy_pool = bool(getattr(dataset, "is_lazy_human_pool", False))
     _legal_masked = bool(hr.legal_masked_policy)
     _legal_mass_lambda = float(getattr(hr, "legal_mass_lambda", 0.0) or 0.0)
     _manifest_identity = os.environ.get("BETACHESS_SOURCE_INPUT_MANIFEST_HASH")
@@ -249,7 +332,11 @@ def train(net, dataset, iteration=0, cfg=None):
     # Fresh self-play slice carries its origin generation (no-op when disabled).
     if _contrib_on and isinstance(dataset, ColumnarData):
         dataset = tag_selfplay(dataset, iteration)
-    if isinstance(dataset, ColumnarData):
+    if _lazy_pool:
+        # D6 lazy pool: already the selected shard set; no cap/filter/dedup.
+        cd = dataset
+        max_train = len(dataset)
+    elif isinstance(dataset, ColumnarData):
         cd = _cap_columnar(dataset, max_train)
     else:
         cd = rows_to_columnar(_cap_rows(_coerce_dataset_rows(dataset), max_train))
@@ -265,15 +352,18 @@ def train(net, dataset, iteration=0, cfg=None):
 
     # Self-play slice statistics BEFORE replay/external mixing: target
     # entropy/support diversity and per-source row counts (lifecycle row).
-    _selfplay_stats = policy_target_stats(cd)
-    _source_histogram = {}
-    codes, counts = np.unique(cd.sources, return_counts=True)
-    _source_histogram = {int(c): int(n) for c, n in zip(codes, counts, strict=False)}
+    if _lazy_pool:
+        _selfplay_stats = {}
+        _source_histogram = dict(dataset.source_histogram())
+    else:
+        _selfplay_stats = policy_target_stats(cd)
+        codes, counts = np.unique(cd.sources, return_counts=True)
+        _source_histogram = {int(c): int(n) for c, n in zip(codes, counts, strict=False)}
     _fresh_slice_rows = len(cd)  # current-generation slice, BEFORE replay mixing
 
     # Human-run source allowlist: drop rows whose source is not allowed before
     # any shuffle/split. Off by default (empty allowlist = keep everything).
-    if getattr(hr, "source_allowlist", None):
+    if not _lazy_pool and getattr(hr, "source_allowlist", None):
         _allowed = {SOURCE_CODES.get(s, -1) for s in hr.source_allowlist}
         _keep = np.isin(cd.sources, list(_allowed))
         if not bool(_keep.all()):
@@ -282,7 +372,8 @@ def train(net, dataset, iteration=0, cfg=None):
     # Forbidden-source tripwire: fail closed if a disallowed source is present.
     if getattr(hr, "forbidden_sources", None):
         _forbidden = {SOURCE_CODES.get(s, -1) for s in hr.forbidden_sources}
-        _bad = [int(c) for c in np.unique(cd.sources) if int(c) in _forbidden]
+        _source_codes = _source_histogram if _lazy_pool else np.unique(cd.sources)
+        _bad = [int(c) for c in _source_codes if int(c) in _forbidden]
         if _bad and getattr(hr, "tripwire_forbidden_source", False):
             raise RuntimeError(f"forbidden sources present: {_bad}")
 
@@ -290,12 +381,14 @@ def train(net, dataset, iteration=0, cfg=None):
 
     _t0 = time.time()
     ablation_pool = getattr(rt, "ablation_pool", None) or "mixture" if getattr(rt, "ablation_pool", None) is not None else None
-    if ablation_pool is not None:
-        # Offline source-mixture ablation: the caller pre-built the exact
-        # pool (external-only / selfplay-only / mixture); the trainer must
-        # NOT add its own replay/external mixing on top.
+    if _lazy_pool or ablation_pool is not None:
+        # Lazy human pool is already the final static pool (D6). Offline
+        # ablation also pre-built its exact pool; neither may mix replay.
         previous_games, external_cd, lichess_exhausted = None, None, False
-        print(f"[Ablation] ablation_pool={ablation_pool}: internal replay/external mixing skipped")
+        if _lazy_pool:
+            print("[Pool] lazy shard pool: replay/external mixing skipped")
+        else:
+            print(f"[Ablation] ablation_pool={ablation_pool}: internal replay/external mixing skipped")
     else:
         # P4-extension observability: open a bounded recorder for this iteration's
         # replay selection. Observational only (never changes selection/caps).
@@ -347,7 +440,7 @@ def train(net, dataset, iteration=0, cfg=None):
     # Deduplicate by exact state bytes, vectorized (np.unique over a uint8
     # view) — replaces the per-row tobytes() hashing loop (~26 s at 165k).
     total_rows_before_dedup = len(cd)
-    deduped_cd = cd if getattr(hr, "skip_dedup", False) else dedup_columnar(cd)
+    deduped_cd = cd if (_lazy_pool or getattr(hr, "skip_dedup", False)) else dedup_columnar(cd)
     if len(deduped_cd) < len(cd):
         print(f"Deduplication: {len(cd)} -> {len(deduped_cd)} ({len(cd) - len(deduped_cd)} duplicates removed)")
         cd = deduped_cd
@@ -364,8 +457,11 @@ def train(net, dataset, iteration=0, cfg=None):
             "nan": False,
         }
 
-    est_bytes = _estimate_columnar_memory(cd)
-    print(f"[Data] Estimated dataset memory: {est_bytes / 1024**2:.0f}MB ({len(cd)} rows)")
+    est_bytes = 0 if _lazy_pool else _estimate_columnar_memory(cd)
+    if _lazy_pool:
+        print(f"[Data] Lazy memmap pool: {len(cd)} rows in {len(cd.shard_dirs)} shard dirs (no RAM copy)")
+    else:
+        print(f"[Data] Estimated dataset memory: {est_bytes / 1024**2:.0f}MB ({len(cd)} rows)")
     # Shuffle is deferred to the DataLoader's seeded RandomSampler (index
     # permutation only, no data copy). A full-array numpy permutation here
     # would double the in-memory footprint (the human corpus is ~16GB), so
@@ -425,26 +521,36 @@ def train(net, dataset, iteration=0, cfg=None):
     _amp_skips = 0
     _uw_policy_sum = 0.0
     _uw_policy_count = 0
+    _ep_policy_masked_sum = 0.0
+    _ep_policy_masked_count = 0
+    _ep_policy_decision_sum = 0.0
+    _ep_policy_decision_count = 0
     # Always-on step timers (T3 observability): host-side approximate, no
     # cuda.synchronize on the normal path; the sync (precise) measurement
     # stays behind profile_resources.
     _step_fwd_ms, _step_data_ms, _step_bwd_ms, _step_gap_ms = [], [], [], []
 
-    split_idx = max(1, int(len(cd) * 0.85))
-    if split_idx >= len(cd):
-        split_idx = len(cd) - 1
+    if _lazy_pool:
+        # D2: every row trains, validation is disabled.
+        train_set = dataset
+        val_set = None
+        print(f"train source counts: {dict(_source_histogram)}")
+        print("validation: disabled (D2 train_fraction=1.0)")
+    else:
+        split_idx = max(1, int(len(cd) * 0.85))
+        if split_idx >= len(cd):
+            split_idx = len(cd) - 1
 
-    # Columnar construction: slices are zero-copy views; from_columns only
-    # transposes states and wraps the arrays in tensors.
-    train_set = BoardData.from_columns(_slice_columnar(cd, slice(0, split_idx)), augment_symmetry=augment_symmetry)
-    val_set = BoardData.from_columns(_slice_columnar(cd, slice(split_idx, len(cd))), augment_symmetry=False)
-    print(f"train source counts: {dict(train_set.source_counts())}")
-    print(f"validation source counts: {dict(val_set.source_counts())}")
+        # Columnar construction: slices are zero-copy views; from_columns only
+        # transposes states and wraps the arrays in tensors.
+        train_set = BoardData.from_columns(_slice_columnar(cd, slice(0, split_idx)), augment_symmetry=augment_symmetry)
+        val_set = BoardData.from_columns(_slice_columnar(cd, slice(split_idx, len(cd))), augment_symmetry=False)
+        print(f"train source counts: {dict(train_set.source_counts())}")
+        print(f"validation source counts: {dict(val_set.source_counts())}")
 
     pin_memory = torch.cuda.is_available()
 
     # Auto-detect safe num_workers (or use override)
-    est_bytes = _estimate_columnar_memory(cd)
     _unique_rows_after_dedup = len(cd)
     # The combined arrays are only needed for the split above; dropping the
     # reference frees plain numpy buffers (the legacy path needed an explicit
@@ -454,6 +560,9 @@ def train(net, dataset, iteration=0, cfg=None):
     if force_num_workers is not None:
         nw = force_num_workers
         print(f"[DataLoader] Forced num_workers={nw} (CLI override)")
+    elif _lazy_pool:
+        nw = int(hr.num_workers)
+        print(f"[DataLoader] Lazy pool num_workers={nw} (human_run override)")
     else:
         max_nw = plan.dataloader_max_workers if plan is not None else min(4, os.cpu_count() or 2)
         if max_nw == 0:
@@ -579,7 +688,26 @@ def train(net, dataset, iteration=0, cfg=None):
         # Stable source codebook (outside the batch loop): codes 0..N-1.
         recorder.num_sources = max(SOURCE_CODES.values()) + 1
 
-    if d.per_batch_source_quotas and batch_quotas:
+    _train_sampler = None
+    if _lazy_pool:
+        # D6: uniform without replacement per pass; seed = shuffle_seed + pass.
+        _train_sampler = UniformPassSampler(len(train_set), base_seed=int(hr.shuffle_seed))
+        _batch_sampler = BatchSampler(_train_sampler, batch_size, drop_last=True)
+        train_loader = DataLoader(
+            train_set,
+            batch_sampler=_batch_sampler,
+            num_workers=nw,
+            pin_memory=pin_memory,
+            prefetch_factor=4 if nw > 0 else None,
+            persistent_workers=nw > 0,
+            collate_fn=collate_sparse_batch,
+        )
+        val_loader = None
+        print(
+            f"[DataLoader] lazy pool: {len(train_set)} rows, batch={batch_size}, "
+            f"drop_last=True, batches/pass={len(_batch_sampler)}"
+        )
+    elif d.per_batch_source_quotas and batch_quotas:
         train_sources = set(train_set.sources)
         quota_sources_available = train_sources & set(batch_quotas.keys())
         if not quota_sources_available:
@@ -614,7 +742,33 @@ def train(net, dataset, iteration=0, cfg=None):
         _train_gen = torch.Generator().manual_seed(int(hr.shuffle_seed))
         train_loader, _ = _safe_create_loader(train_set, True, batch_size, nw, pin_memory, generator=_train_gen)
 
-    val_loader, _ = _safe_create_loader(val_set, False, batch_size, nw, pin_memory)
+    if _lazy_pool:
+        pass  # D2: no validation loader
+    else:
+        val_loader, _ = _safe_create_loader(val_set, False, batch_size, nw, pin_memory)
+
+    _probe_loader = None
+    _probe_tracker = None
+    if _lazy_pool and getattr(hr, "probe_shard_dir", None):
+        _probe_set = open_pool_dataset([hr.probe_shard_dir])
+        _probe_indices = build_probe_indices(hr.probe_shard_dir, hr.probe_rows, hr.probe_seed)
+        _probe_loader = DataLoader(
+            Subset(_probe_set, _probe_indices),
+            batch_size=int(hr.probe_batch_size),
+            shuffle=False,
+            num_workers=0,
+            collate_fn=collate_sparse_batch,
+        )
+        _probe_baseline = evaluate_policy_probe(net, _probe_loader, DEVICE)
+        _probe_tracker = ProbeTracker(
+            _probe_baseline,
+            abort_after_step=hr.probe_abort_after_step,
+            consecutive=hr.probe_abort_consecutive,
+        )
+        print(
+            f"[probe] rows={len(_probe_indices)} baseline_ce={_probe_baseline:.6f} "
+            f"every={hr.probe_every_steps} (log-only)"
+        )
 
     _log_memory_light("Post-DataLoader creation")
 
@@ -678,8 +832,10 @@ def train(net, dataset, iteration=0, cfg=None):
 
         _val_curve = []  # (train_loss, val_loss) at val-check epochs, for overfit detection
         state = None  # last training batch, reused by the activation sampler
+        _epochs = int(hr.passes) if _lazy_pool else int(t.num_epochs)
+        _hit_max_steps = False
 
-        for epoch in range(start_epoch, t.num_epochs):
+        for epoch in range(start_epoch, _epochs):
             net.train()
             total_train_loss = 0.0
             total_train_policy_loss = 0.0
@@ -691,9 +847,16 @@ def train(net, dataset, iteration=0, cfg=None):
             cum_gap_ms = 0.0
             cum_sync_ms = 0.0
             cum_fetch_ms = 0.0
+            _ep_policy_masked_sum = 0.0
+            _ep_policy_masked_count = 0
+            _ep_policy_decision_sum = 0.0
+            _ep_policy_decision_count = 0
 
             _prev_batch_end = None
             _epoch_t0 = time.perf_counter()
+            _val_due = (not hr.no_validation) and (
+                epoch % 4 == 3 or epoch == _epochs - 1
+            )
             # Fast-forward past batches already consumed before a mid-iteration
             # crash (train_loader is shuffle=False now, so order is deterministic).
             _skip_remaining = _resumed_batches_consumed if epoch == start_epoch else 0
@@ -930,6 +1093,21 @@ def train(net, dataset, iteration=0, cfg=None):
                             batches_consumed=_batches_consumed,
                             optimizer_steps=_optimizer_steps,
                         )
+                if _probe_loader is not None and _optimizer_steps % hr.probe_every_steps == 0:
+                    _probe_ce = evaluate_policy_probe(net, _probe_loader, DEVICE)
+                    print(
+                        f"[probe] step={_optimizer_steps} ce={_probe_ce:.6f} "
+                        f"baseline={_probe_tracker.baseline_ce:.6f} (log-only)"
+                    )
+                    if _probe_tracker.observe(_optimizer_steps, _probe_ce):
+                        raise RuntimeError(
+                            f"probe CE {_probe_ce:.6f} > baseline "
+                            f"{_probe_tracker.baseline_ce:.6f} at "
+                            f"{_probe_tracker.streak} consecutive probes after step "
+                            f"{hr.probe_abort_after_step}"
+                        )
+                if hr.max_steps and _optimizer_steps >= int(hr.max_steps):
+                    _hit_max_steps = True
                 _batches_consumed += 1
                 t3 = time.perf_counter()
                 total_train_loss += loss.item()
@@ -941,6 +1119,19 @@ def train(net, dataset, iteration=0, cfg=None):
                 )
                 _uw_policy_sum += _uw_ce
                 _uw_policy_count += int(policy_row_ptr.numel() - 1)
+                if legal_row_ptr.numel() > 1:
+                    _lm_ce = legal_masked_policy_ce(
+                        (policy_indices, policy_probs, policy_row_ptr),
+                        policy_pred.detach(),
+                        legal_indices,
+                        legal_row_ptr,
+                    )
+                    _lc = legal_count(legal_row_ptr)
+                    _dec = _lc > 1
+                    _ep_policy_masked_sum += float(_lm_ce.sum())
+                    _ep_policy_masked_count += int(_lm_ce.numel())
+                    _ep_policy_decision_sum += float(_lm_ce[_dec].sum())
+                    _ep_policy_decision_count += int(_dec.sum())
                 # Always-on approximate step timers (T3; host-side, async
                 # kernels — no cuda.synchronize on the normal path).
                 cum_data_ms += (t1 - t0) * 1000.0
@@ -979,7 +1170,13 @@ def train(net, dataset, iteration=0, cfg=None):
                     print(f"Policy: target={target_argmax}, pred={policy_pred[0].argmax().item()}")
                     print(f"Value: target={value[0].item()}, pred_q={q_pred:.4f}")
 
-            if epoch % 4 == 3 or epoch == t.num_epochs - 1:
+                if _hit_max_steps:
+                    break
+
+            if _hit_max_steps:
+                break
+
+            if _val_due:
                 net.eval()
                 total_val_loss = torch.tensor(0.0, device=DEVICE)
                 total_val_policy_loss = torch.tensor(0.0, device=DEVICE)
@@ -1059,7 +1256,7 @@ def train(net, dataset, iteration=0, cfg=None):
             train_policy_losses.append(avg_train_policy_loss)
             train_value_losses.append(avg_train_value_loss)
             train_moves_left_losses.append(avg_train_moves_left_loss)
-            if epoch % 4 == 3 or epoch == t.num_epochs - 1:
+            if _val_due:
                 val_policy_losses.append(avg_val_policy_loss)
                 val_value_losses.append(avg_val_value_loss)
                 val_moves_left_losses.append(avg_val_moves_left_loss)
@@ -1067,15 +1264,19 @@ def train(net, dataset, iteration=0, cfg=None):
                 val_policy_losses.append(float("nan"))
                 val_value_losses.append(float("nan"))
                 val_moves_left_losses.append(float("nan"))
+            _ep_ce_all = _ep_policy_masked_sum / max(1, _ep_policy_masked_count)
+            _ep_ce_dec = _ep_policy_decision_sum / max(1, _ep_policy_decision_count)
             print(
                 f"Epoch {epoch + 1}: train_loss={avg_train_loss:.6f} "
                 f"(policy={avg_train_policy_loss:.6f}, value={avg_train_value_loss:.6f}, "
-                f"moves_left={avg_train_moves_left_loss:.6f})"
+                f"moves_left={avg_train_moves_left_loss:.6f}) "
+                f"policy_ce_all_rows={_ep_ce_all:.6f} "
+                f"policy_ce_decision={_ep_ce_dec:.6f}"
                 + (
                     f", val_loss={avg_val_loss:.6f} "
                     f"(policy={avg_val_policy_loss:.6f}, value={avg_val_value_loss:.6f}, "
                     f"moves_left={avg_val_moves_left_loss:.6f})"
-                    if epoch % 4 == 3 or epoch == t.num_epochs - 1
+                    if _val_due
                     else ""
                 )
             )
@@ -1091,7 +1292,7 @@ def train(net, dataset, iteration=0, cfg=None):
             if profile_resources:
                 _log_memory(f"Epoch {epoch + 1} end")
 
-            val_did_run = epoch % 4 == 3 or epoch == t.num_epochs - 1
+            val_did_run = _val_due
             if val_did_run:
                 if dg.log_activations:
                     _sample_activations(net, state, iteration, epoch + 1, _global_step, writer)
@@ -1102,15 +1303,24 @@ def train(net, dataset, iteration=0, cfg=None):
                     best_val_loss = ema_val
                     counter = 0
                     print("Early stopping counter reset (EMA smoothed)")
-                    if epoch % 4 == 0 or epoch == t.num_epochs - 1:
+                    if epoch % 4 == 0 or epoch == _epochs - 1:
                         save_model_checkpoint(net, best_checkpoint_path)
+                        save_resume_sidecar(
+                            best_checkpoint_path,
+                            optimizer,
+                            scaler,
+                            scheduler,
+                            global_step=_global_step,
+                            optimizer_steps=_optimizer_steps,
+                            sampler_position=getattr(_train_sampler, "_pass_index", None),
+                        )
                         saved_best = True
                 else:
                     counter += 1
                     print(f"Early stopping counter: {counter} out of {t.patience} (EMA val: {ema_val:.6f})")
                     print(f"Best val loss: {best_val_loss}")
 
-            if counter >= t.patience:
+            if not hr.no_validation and counter >= t.patience:
                 print("Early stopping")
                 break
 
@@ -1381,7 +1591,7 @@ def train(net, dataset, iteration=0, cfg=None):
         _param_delta_norm = float((_final_flat - _base_flat).norm().item())
         # Non-finite norms are AMP overflow events, not divergence; exclude
         # them from the summary statistics and count them separately.
-        _finite_grad_norms = [g for g in _grad_norms if math.isfinite(g)]
+        _grad_summary = summarize_grad_norms(_grad_norms)
         train_metrics = {
             "final_train_loss": float(train_losses[-1]) if train_losses else None,
             "best_val_loss": float(best_val_loss) if val_losses else None,
@@ -1402,18 +1612,22 @@ def train(net, dataset, iteration=0, cfg=None):
             # Gradient/update stats: clip_grad_norm_ returns the pre-clip
             # total norm (cheap, no extra computation).
             "grad_norm_mean": (
-                round(float(np.mean(_finite_grad_norms)), 4) if _finite_grad_norms else None
+                round(_grad_summary["mean"], 4) if _grad_summary["mean"] is not None else None
             ),
             "grad_norm_max": (
-                round(float(np.max(_finite_grad_norms)), 4) if _finite_grad_norms else None
+                round(_grad_summary["max"], 4) if _grad_summary["max"] is not None else None
             ),
-            "grad_norm_nonfinite": int(
-                sum(1 for g in _grad_norms if not math.isfinite(g))
-            ),
+            "grad_norm_nonfinite": int(_grad_summary["nonfinite"]),
             "clip_fraction": round(float(_clip_count) / max(1, _optimizer_steps), 6),
             "amp_skips": int(_amp_skips),
             "unweighted_policy_ce_mean": (
                 round(_uw_policy_sum / max(1, _uw_policy_count), 6)
+            ),
+            "epoch_policy_ce_all_rows": (
+                round(_ep_policy_masked_sum / max(1, _ep_policy_masked_count), 6)
+            ),
+            "epoch_policy_ce_decision": (
+                round(_ep_policy_decision_sum / max(1, _ep_policy_decision_count), 6)
             ),
             # Data composition: unique-state count and per-source rows.
             "total_rows_before_dedup": total_rows_before_dedup,
@@ -1492,6 +1706,25 @@ def train(net, dataset, iteration=0, cfg=None):
             if writer is not None:
                 writer.close()
             return best_checkpoint_path, train_metrics
+        if _lazy_pool and hr.save_last:
+            # D2: save last only. Sidecar carries optimizer/GradScaler/
+            # scheduler/sampler state; the model file format is unchanged.
+            last_checkpoint_path = f"model_data/{ckpt_prefix}_iter{iteration + 1}.pth.tar"
+            save_model_checkpoint(net, last_checkpoint_path)
+            _sidecar = save_resume_sidecar(
+                last_checkpoint_path,
+                optimizer,
+                scaler,
+                scheduler,
+                global_step=_global_step,
+                optimizer_steps=_optimizer_steps,
+                sampler_position=getattr(_train_sampler, "_pass_index", None),
+            )
+            train_metrics["last_checkpoint_path"] = last_checkpoint_path
+            train_metrics["resume_sidecar_path"] = _sidecar
+            if writer is not None:
+                writer.close()
+            return last_checkpoint_path, train_metrics
         if writer is not None:
             writer.close()
         return None, train_metrics

@@ -24,6 +24,11 @@ from beta_chess.memory_guard import (  # noqa: E402
     pool_byte_sums,
     preflight_pool_check,
 )
+from beta_chess.trainer import (  # noqa: E402
+    ProbeTracker,
+    build_probe_indices,
+    summarize_grad_norms,
+)
 
 
 def _write_shard(path: Path, rows: int, *, value_offset: float = 0.0) -> Path:
@@ -86,6 +91,34 @@ def test_uniform_pass_sampler_covers_all_rows_without_replacement():
     assert second == np.random.default_rng(236).permutation(17).tolist()
     assert first != second
     assert len(first) == len(set(first)) == 17
+
+
+def test_summarize_grad_norms_uses_finite_only_and_counts_nonfinite():
+    out = summarize_grad_norms([1.0, float("inf"), 3.0, float("nan")])
+    assert out["mean"] == 2.0
+    assert out["max"] == 3.0
+    assert out["nonfinite"] == 2
+
+
+def test_probe_tracker_aborts_only_two_rises_after_step_5000():
+    tracker = ProbeTracker(1.0, abort_after_step=5_000, consecutive=2)
+    assert tracker.observe(5_000, 2.0) is False
+    assert tracker.observe(10_000, 2.0) is False
+    assert tracker.observe(15_000, 2.0) is True
+    tracker = ProbeTracker(1.0)
+    assert tracker.observe(10_000, 2.0) is False
+    assert tracker.observe(15_000, 0.5) is False
+    assert tracker.observe(20_000, 2.0) is False
+
+
+def test_build_probe_indices_selects_seeded_decision_rows(tmp_path):
+    shard = _write_shard(tmp_path / "v1", 5)
+    np.save(shard / "legal_row_ptr.npy", np.array([0, 1, 2, 4, 6, 8], dtype=np.int64))
+    first = build_probe_indices(shard, rows=2, seed=235)
+    second = build_probe_indices(shard, rows=2, seed=235)
+    assert first == second
+    assert len(first) == 2
+    assert set(first).issubset({2, 3, 4})
 
 
 def test_open_pool_memmaps_legal_csr_and_metadata(tmp_path):
