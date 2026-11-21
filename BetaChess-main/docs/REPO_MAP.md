@@ -49,6 +49,19 @@ output; DATA = protected inputs; CONCURRENT-DO-NOT-TOUCH = other work in progres
 | `pyproject.toml`, `requirements.txt`, `README.md` | Build/test config and overview | ACTIVE | READ |
 | `training_checkpoint.json.stage2_backup` | Backup pointer | LEGACY | ASK |
 
+## P1 provenance / KEEP (unreferenced by import scan)
+
+AST scan found no importers. Keep; do not delete or move.
+
+| Path | Purpose | Status | Agents |
+|---|---|---|---|
+| `tools/human_preflight/monthly/parse_month.py` | Parse monthly Lichess PGN to `games_meta.jsonl` (P1 selection input) | P1 provenance / KEEP | READ |
+| `tools/human_preflight/monthly/p1_select.py` | Select and split monthly P1 games (option B) | P1 provenance / KEEP | READ |
+| `tools/human_preflight/monthly/analyze_month.py` | Audit selected monthly P1 games | P1 provenance / KEEP | READ |
+| `evaluation/noninferiority.py` | Decisive-pair non-inferiority SPRT engine (Phase-3 contract) | P1 provenance / KEEP | READ |
+| `REPORTS/tt_clock_fix/wsl_diag/gpu_microbench.py` | WSL GPU forward/D2H microbenchmark | KEEP: unknown purpose | ASK |
+| `REPORTS/tt_clock_fix/wsl_diag/net_shape_diag.py` | WSL network-shape/search diagnostic | KEEP: unknown purpose | ASK |
+
 ## Where do I look for X
 
 | Need | Path |
