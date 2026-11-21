@@ -25,6 +25,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 import random
 import shutil
 import time
@@ -246,8 +247,8 @@ def finalize_shard_dir(out_dir) -> dict:
     return marker
 
 
-def open_pool(out_dir, *, max_rows: int | None = None) -> ColumnarData:
-    """Open a built shard directory as a memmap-backed ColumnarData."""
+def _shard_rows(out_dir, *, max_rows: int | None = None) -> tuple[Path, int]:
+    """Validate a built shard dir and return ``(path, rows)``."""
     out = Path(out_dir)
     marker_path = out / "_COMPLETE.json"
     if not marker_path.exists():
@@ -266,22 +267,131 @@ def open_pool(out_dir, *, max_rows: int | None = None) -> ColumnarData:
         raise RuntimeError(
             f"shard dir {out} has {marker.get('all_zero_rows')} all-zero rows"
         )
-    rows = manifest["rows"] if max_rows is None else min(manifest["rows"], max_rows)
-    states = np.load(out / "states.npy", mmap_mode="r")
-    states = states[:rows]
-    legal_indices = np.load(out / "legal_indices.npy")
-    legal_row_ptr = np.load(out / "legal_row_ptr.npy")[: rows + 1]
+    rows = int(manifest["rows"])
+    if max_rows is not None:
+        rows = min(rows, int(max_rows))
+    return out, rows
+
+
+def open_pool(
+    out_dir,
+    *,
+    max_rows: int | None = None,
+    memmap_arrays: bool = False,
+) -> ColumnarData:
+    """Open a built shard directory as a ColumnarData.
+
+    ``states`` is always a read-only memmap. With ``memmap_arrays=True`` the
+    legal CSR and per-row metadata are memmapped too, so constructing the
+    object does not read them into RAM; ``BoardData`` then keeps the views.
+    """
+    out, rows = _shard_rows(out_dir, max_rows=max_rows)
+    mode = "r" if memmap_arrays else None
+
+    def _load(name):
+        return np.load(out / f"{name}.npy", mmap_mode=mode)
+
+    states = _load("states")[:rows]
+    legal_row_ptr = _load("legal_row_ptr")[: rows + 1]
+    legal_indices = _load("legal_indices")
     return ColumnarData(
         states=states,
-        policy_indices=np.load(out / "moves.npy")[:rows].astype(np.int64),
+        policy_indices=np.asarray(_load("moves")[:rows], dtype=np.int64),
         policy_probs=np.ones(rows, dtype=np.float32),
         policy_row_ptr=np.arange(rows + 1, dtype=np.int64),
-        values=np.load(out / "values.npy")[:rows],
-        q_values=np.load(out / "values.npy")[:rows],
-        policy_weights=np.load(out / "policy_weights.npy")[:rows],
-        value_weights=np.load(out / "value_weights.npy")[:rows],
-        sources=np.load(out / "sources.npy")[:rows],
+        values=_load("values")[:rows],
+        q_values=_load("values")[:rows],
+        policy_weights=_load("policy_weights")[:rows],
+        value_weights=_load("value_weights")[:rows],
+        sources=_load("sources")[:rows],
         moves_left=np.full(rows, np.nan, dtype=np.float32),
         legal_indices=legal_indices[: legal_row_ptr[-1]],
         legal_row_ptr=legal_row_ptr,
     )
+
+
+class HumanPoolDataset:
+    """Multi-directory, memmap-only human pool for DataLoader workers.
+
+    The object itself stores only shard paths and row counts, so spawning
+    DataLoader workers pickles a few hundred bytes instead of the corpus.
+    Each process opens the memmaps on first item access and keeps them for
+    that process. ``open_pool(..., memmap_arrays=True)`` means the legal CSR
+    and metadata stay file-backed too.
+    """
+
+    is_lazy_human_pool = True
+
+    def __init__(self, shard_dirs, *, max_rows: int | None = None):
+        if isinstance(shard_dirs, (str, os.PathLike)):
+            shard_dirs = [shard_dirs]
+        specs = []
+        remaining = None if max_rows is None else int(max_rows)
+        for shard_dir in shard_dirs:
+            if remaining is not None and remaining <= 0:
+                break
+            out, rows = _shard_rows(shard_dir, max_rows=remaining)
+            specs.append({"dir": str(out), "rows": rows})
+            if remaining is not None:
+                remaining -= rows
+        if not specs:
+            raise RuntimeError("HumanPoolDataset needs at least one shard dir")
+        self._specs = tuple(specs)
+        self._offsets = np.cumsum([0] + [s["rows"] for s in specs]).astype(np.int64)
+        self._rows = int(self._offsets[-1])
+        self._cache = None
+        self._cache_pid = None
+
+    def __len__(self):
+        return self._rows
+
+    @property
+    def shard_dirs(self):
+        return tuple(s["dir"] for s in self._specs)
+
+    @property
+    def shard_rows(self):
+        return tuple(int(s["rows"]) for s in self._specs)
+
+    def source_histogram(self) -> dict[int, int]:
+        """Per-source row counts without building a Python string list."""
+        counts: dict[int, int] = {}
+        for spec in self._specs:
+            codes = np.load(Path(spec["dir"]) / "sources.npy", mmap_mode="r")[: spec["rows"]]
+            values, n = np.unique(np.asarray(codes), return_counts=True)
+            for code, count in zip(values, n, strict=False):
+                counts[int(code)] = counts.get(int(code), 0) + int(count)
+        return counts
+
+    def _ensure_cache(self):
+        pid = os.getpid()
+        if self._cache is not None and self._cache_pid == pid:
+            return self._cache
+        from torch.utils.data import ConcatDataset
+
+        from beta_chess.data_loader import BoardData
+
+        datasets = []
+        for spec in self._specs:
+            cd = open_pool(spec["dir"], max_rows=spec["rows"], memmap_arrays=True)
+            datasets.append(BoardData.from_columns(cd))
+        self._cache = ConcatDataset(datasets) if len(datasets) > 1 else datasets[0]
+        self._cache_pid = pid
+        return self._cache
+
+    def __getitem__(self, idx):
+        return self._ensure_cache()[idx]
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["_cache"] = None
+        state["_cache_pid"] = None
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+
+
+def open_pool_dataset(shard_dirs, *, max_rows: int | None = None) -> HumanPoolDataset:
+    """Open one or more shard dirs as a memmap-only multi-directory dataset."""
+    return HumanPoolDataset(shard_dirs, max_rows=max_rows)

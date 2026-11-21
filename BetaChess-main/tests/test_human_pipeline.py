@@ -4,15 +4,36 @@ No training. Synthetic shard directories are built under tmp_path.
 """
 from __future__ import annotations
 
+import json
+import pickle
 import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
 
 from beta_chess.data_loader import UniformPassSampler  # noqa: E402
+from beta_chess.human_shards import open_pool, open_pool_dataset  # noqa: E402
+
+
+def _write_shard(path: Path, rows: int, *, value_offset: float = 0.0) -> Path:
+    path.mkdir(parents=True)
+    states = np.zeros((rows, 16, 8, 8), dtype=np.uint8)
+    legal_ptr = np.arange(rows + 1, dtype=np.int64) * 2
+    np.save(path / "states.npy", states)
+    np.save(path / "legal_indices.npy", np.zeros(rows * 2, dtype=np.int64))
+    np.save(path / "legal_row_ptr.npy", legal_ptr)
+    np.save(path / "moves.npy", np.zeros(rows, dtype=np.int64))
+    np.save(path / "values.npy", np.arange(rows, dtype=np.float32) + value_offset)
+    np.save(path / "policy_weights.npy", np.ones(rows, dtype=np.float32))
+    np.save(path / "value_weights.npy", np.ones(rows, dtype=np.float32))
+    np.save(path / "sources.npy", np.ones(rows, dtype=np.int8))
+    (path / "manifest.json").write_text(json.dumps({"rows": rows, "capacity": rows, "seen": rows, "illegal": 0}))
+    (path / "_COMPLETE.json").write_text(json.dumps({"rows": rows, "all_zero_rows": 0}))
+    return path
 
 
 def test_uniform_pass_sampler_covers_all_rows_without_replacement():
@@ -25,3 +46,34 @@ def test_uniform_pass_sampler_covers_all_rows_without_replacement():
     assert second == np.random.default_rng(236).permutation(17).tolist()
     assert first != second
     assert len(first) == len(set(first)) == 17
+
+
+def test_open_pool_memmaps_legal_csr_and_metadata(tmp_path):
+    shard = _write_shard(tmp_path / "s1", 6)
+    cd = open_pool(shard, memmap_arrays=True)
+    assert isinstance(cd.states, np.memmap)
+    assert isinstance(cd.legal_indices, np.memmap)
+    assert isinstance(cd.legal_row_ptr, np.memmap)
+    assert isinstance(cd.values, np.memmap)
+
+
+def test_multi_dir_dataset_holds_paths_only_and_indexes_both(tmp_path):
+    first = _write_shard(tmp_path / "s1", 3, value_offset=10.0)
+    second = _write_shard(tmp_path / "s2", 2, value_offset=100.0)
+    ds = open_pool_dataset([first, second])
+    assert len(ds) == 5
+    assert ds.shard_rows == (3, 2)
+    assert ds._cache is None
+    assert len(pickle.dumps(ds)) < 10_000, "dataset pickles the corpus instead of paths"
+    item = ds[4]
+    assert float(item[4]) == pytest.approx(101.0)
+    assert item[0].shape == (16, 8, 8)
+    assert ds.source_histogram() == {1: 5}
+
+
+def test_dataset_can_limit_rows_across_dirs(tmp_path):
+    first = _write_shard(tmp_path / "s1", 3)
+    second = _write_shard(tmp_path / "s2", 4)
+    ds = open_pool_dataset([first, second], max_rows=5)
+    assert len(ds) == 5
+    assert ds.shard_rows == (3, 2)
