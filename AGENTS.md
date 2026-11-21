@@ -1,6 +1,7 @@
 # BetaChess agent brief (stable prefix)
 
 State: `BetaChess-main/docs/AGENT_STATE.md` (phase, decisions D1-D14, artifact register).
+Repo map: `BetaChess-main/docs/REPO_MAP.md`.
 
 ## Paths
 

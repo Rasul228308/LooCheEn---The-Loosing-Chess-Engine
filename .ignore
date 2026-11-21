@@ -1,0 +1,44 @@
+# Agent search hygiene. Hides generated/data paths from tools that honor .ignore.
+# Git, pytest, and ruff do not read this file. No files are deleted or moved.
+
+# Local tool dependencies
+.opencode/node_modules/
+
+# Build and packaging output
+BetaChess-main/native_core/target/
+BetaChess-main/betachess.egg-info/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Data and checkpoints. Manifests stay searchable:
+# BetaChess-main/datasets/human_antichess_preflight/manifests/
+BetaChess-main/model_data/
+BetaChess-main/datasets/human_antichess_preflight/monthly/
+BetaChess-main/datasets/human_antichess_preflight/prepared/
+BetaChess-main/datasets/human_antichess_preflight/pool/
+BetaChess-main/datasets/human_antichess_preflight/pool_v2/
+BetaChess-main/datasets/human_antichess_preflight/pool_v3/
+BetaChess-main/datasets/human_antichess_preflight/pool_v4/
+BetaChess-main/datasets/human_antichess_preflight/raw/
+BetaChess-main/datasets/human_antichess_preflight/tmp/
+BetaChess-main/datasets/opening_book/
+*.pth.tar
+*.npz
+*.bin
+*.zst
+*.memmap
+*.stage2_backup
+
+# Run and diagnostic output
+BetaChess-main/runs/
+BetaChess-main/test_results/
+BetaChess-main/logs/
+BetaChess-main/diagnostics/archive/
+BetaChess-main/diagnostics/ckpt_test/
+BetaChess-main/diagnostics/iter*/
+BetaChess-main/diagnostics/replay_*/
+BetaChess-main/diagnostics/runs/
+BetaChess-main/diagnostics/logs/
+BetaChess-main/diagnostics/visuals/
