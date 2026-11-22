@@ -11,6 +11,11 @@ import hashlib
 import json
 from pathlib import Path
 
+try:
+    from .account_norm import account_in, normalize_accounts
+except ImportError:  # direct script execution
+    from account_norm import account_in, normalize_accounts
+
 ROOT = Path('/home/youpiter/work/betachess/BetaChess-main/datasets/human_antichess_preflight')
 DEFAULT_MONTH = '2026-10'
 SEL = 'dump-select-v1-20261120'
@@ -53,12 +58,13 @@ def select_games(
     api_ids=(),
     api_accounts=(),
     targets=None,
+    legacy_exact_accounts=False,
 ):
     """Return (summary, selected, hvb_manifest) without writing files."""
     targets = TARGETS if targets is None else targets
     exclude_gids = set(exclude_gids)
     api_ids = set(api_ids)
-    api_accounts = set(api_accounts)
+    api_accounts = normalize_accounts(api_accounts, legacy_exact=legacy_exact_accounts)
     counts = collections.Counter()
     speeds = collections.Counter()
     results = collections.Counter()
@@ -133,7 +139,11 @@ def select_games(
     api_excluded = 0
     p1_dedupe_excluded = 0
     for g in accepted:
-        if g['gid'] in api_ids or g['w'] in api_accounts or g['b'] in api_accounts:
+        if (
+            g['gid'] in api_ids
+            or account_in(g['w'], api_accounts, legacy_exact=legacy_exact_accounts)
+            or account_in(g['b'], api_accounts, legacy_exact=legacy_exact_accounts)
+        ):
             api_excluded += 1
             continue
         if g['gid'] in exclude_gids:
@@ -234,6 +244,7 @@ def select_games(
         'termination_band': {b: dict(term_band[b]) for b in ('1500-1999', '2000-2199', '2200+')},
         'api_excluded': api_excluded,
         'p1_dedupe_excluded': p1_dedupe_excluded,
+        'legacy_exact_accounts': bool(legacy_exact_accounts),
         'exclude_human_vs_bot': bool(exclude_human_vs_bot),
         'hvb_excluded_from_pool': len(hvb_manifest) if exclude_human_vs_bot else 0,
         'train_only': bool(train_only),
@@ -257,6 +268,11 @@ def main(argv=None):
     ap.add_argument('--out', type=Path, default=None)
     ap.add_argument('--exclude-human-vs-bot', action='store_true')
     ap.add_argument('--train-only', action='store_true')
+    ap.add_argument(
+        '--legacy-exact-accounts',
+        action='store_true',
+        help='reproduce the historical exact-case account rule (audits only; default is casefold)',
+    )
     ap.add_argument('--exclude-gids-from', type=Path, default=None)
     args = ap.parse_args(argv)
 
@@ -286,6 +302,7 @@ def main(argv=None):
         exclude_gids=exclude_gids,
         api_ids=api_ids,
         api_accounts=api_accounts,
+        legacy_exact_accounts=args.legacy_exact_accounts,
     )
     version = f'monthly-p1-{args.month}-optionB-v1'
     selection = {'version': version, 'salt': SEL, **summary, 'games': sel_out}
