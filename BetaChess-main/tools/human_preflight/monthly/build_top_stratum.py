@@ -57,6 +57,15 @@ def hid(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def rel_path(path: Path) -> str:
+    """Pool-relative path when inside ROOT, absolute string otherwise."""
+    p = Path(path).expanduser().resolve()
+    try:
+        return str(p.relative_to(ROOT.expanduser().resolve()))
+    except ValueError:
+        return str(p)
+
+
 def fkey(fen: str) -> str:
     return ' '.join(fen.split()[:4])
 
@@ -146,6 +155,7 @@ def speed(initial: int, increment: int) -> str:
 def build(months, out: Path, *, legacy_exact_accounts: bool = False,
           exclude_gids=(), version: str | None = None,
           drop_frozen_eval: bool = False) -> int:
+    out = Path(out).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
     report_path = ROOT / 'prepared' / 'human-antichess-prefight-v2-20261102.prepare_report.json'
     report = json.loads(report_path.read_text())
@@ -275,7 +285,7 @@ def build(months, out: Path, *, legacy_exact_accounts: bool = False,
                         'game_length_fullmoves': fullmoves,
                         'clock_seconds': node.clock(),
                         'analysis_available': False,
-                        'source_file': str(source.relative_to(ROOT)),
+                        'source_file': rel_path(source),
                         'rating_factor': rf,
                         'length_factor': length_factor,
                         'speed_factor': sf,
@@ -349,8 +359,9 @@ def mask_only(out: Path, *, legacy_exact_accounts: bool = False,
     accounts = json.loads((ROOT / 'raw' / 'acquisition_meta.json').read_text())['accounts']
     top = normalize_accounts((a.get('username') or a['id'] for a in accounts),
                              legacy_exact=legacy_exact_accounts)
-    srcs = [Path(p) for p in sources] if sources else [out / 'train.jsonl.gz']
-    dest_dir = Path(mask_out) if mask_out is not None else out
+    out = Path(out).expanduser().resolve()
+    srcs = [Path(p).expanduser().resolve() for p in sources] if sources else [out / 'train.jsonl.gz']
+    dest_dir = Path(mask_out).expanduser().resolve() if mask_out is not None else out
     dest_dir.mkdir(parents=True, exist_ok=True)
     rows = 0
     top_rows = 0

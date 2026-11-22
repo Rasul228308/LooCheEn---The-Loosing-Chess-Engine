@@ -277,7 +277,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     month_dir = ROOT / 'monthly' / args.month
-    out = args.out or ROOT / 'prepared' / f'monthly_p1_{args.month}_optionB'
+    out = (args.out or ROOT / 'prepared' / f'monthly_p1_{args.month}_optionB').expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
     with open(ROOT / 'prepared/human-antichess-prefight-v2-20261102.prepare_report.json') as f:
         rep = json.load(f)

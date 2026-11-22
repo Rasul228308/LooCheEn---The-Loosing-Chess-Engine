@@ -25,6 +25,15 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def rel_path(path: Path) -> str:
+    """Pool-relative path when inside ROOT, absolute string otherwise."""
+    p = Path(path).expanduser().resolve()
+    try:
+        return str(p.relative_to(ROOT.expanduser().resolve()))
+    except ValueError:
+        return str(p)
+
+
 def fkey(fen: str) -> str:
     return ' '.join(fen.split()[:4])
 
@@ -53,7 +62,7 @@ def main(argv=None) -> int:
     ap.add_argument('--month', default='2026-10')
     ap.add_argument('--out', type=Path, default=None)
     args = ap.parse_args(argv)
-    OUT = args.out or ROOT / 'prepared' / f'monthly_p1_{args.month}_optionB'
+    OUT = (args.out or ROOT / 'prepared' / f'monthly_p1_{args.month}_optionB').expanduser().resolve()
     VERSION = f'monthly-p1-{args.month}-optionB-v1'
     frozen = frozen_keys()
     train = OUT / 'train.jsonl.gz'
@@ -61,7 +70,8 @@ def main(argv=None) -> int:
     dropped = 0
     kept = 0
     dropped_games = set()
-    with gzip.open(train, 'rt', encoding='utf-8') as src, gzip.open(tmp, 'wt', encoding='utf-8', compresslevel=3) as dst:
+    with (gzip.open(train, 'rt', encoding='utf-8') as src,
+          gzip.open(tmp, 'wt', encoding='utf-8', compresslevel=3) as dst):
         for line in src:
             row = json.loads(line)
             if row['input_key'] in frozen:
@@ -88,7 +98,8 @@ def main(argv=None) -> int:
     gid_files = defaultdict(set)
     bad = Counter()
     api_accounts = {a['id'] for a in json.loads((ROOT / 'raw' / 'acquisition_meta.json').read_text())['accounts']}
-    api_report = json.loads((ROOT / 'prepared' / 'human-antichess-prefight-v2-20261102.prepare_report.json').read_text())
+    api_report = json.loads((
+        ROOT / 'prepared' / 'human-antichess-prefight-v2-20261102.prepare_report.json').read_text())
     api_ids = set(api_report['train_game_ids']) | set(api_report['validation_game_ids'])
 
     for split in ('train', 'validation', 'account_validation', 'both_heldout'):
@@ -131,7 +142,8 @@ def main(argv=None) -> int:
                     bad['bullet_speed_factor'] += 1
                 if r['speed'] == 'blitz' and r['speed_factor'] != 1.00:
                     bad['blitz_speed_factor'] += 1
-                expected_band = '1500-1999' if r['player_rating'] < 2000 else ('2000-2199' if r['player_rating'] < 2200 else '2200+')
+                expected_band = ('1500-1999' if r['player_rating'] < 2000
+                                 else ('2000-2199' if r['player_rating'] < 2200 else '2200+'))
                 if r['rating_band'] != expected_band:
                     bad['rating_band_mismatch'] += 1
                 expected_key = ikey(r['fen'])
@@ -150,7 +162,11 @@ def main(argv=None) -> int:
     cross_split = {g: sorted(v) for g, v in gid_files.items() if len(v) > 1}
     out = {
         'version': VERSION,
-        'postfilter': {'frozen_train_rows_dropped': dropped, 'frozen_train_games_affected': len(dropped_games), 'train_rows_kept': kept},
+        'postfilter': {
+            'frozen_train_rows_dropped': dropped,
+            'frozen_train_games_affected': len(dropped_games),
+            'train_rows_kept': kept,
+        },
         'rows_by_file': dict(rows_by_file),
         'games_by_file': dict(games_by_file),
         'total_rows': sum(rows_by_file.values()),
@@ -165,7 +181,11 @@ def main(argv=None) -> int:
         'frozen_eval': {'keys': len(frozen), 'hits_by_file': {k: len(v) for k, v in frozen_hits.items()}},
         'cross_split_games': {'count': len(cross_split), 'sample': dict(list(cross_split.items())[:10])},
         'bad': dict(bad),
-        'files': {s: {'path': f'prepared/{OUT.name}/{s}.jsonl.gz', 'bytes': (OUT / f'{s}.jsonl.gz').stat().st_size, 'sha256': sha256_file(OUT / f'{s}.jsonl.gz')} for s in ('train', 'validation', 'account_validation', 'both_heldout')},
+        'files': {s: {
+            'path': rel_path(OUT / f'{s}.jsonl.gz'),
+            'bytes': (OUT / f'{s}.jsonl.gz').stat().st_size,
+            'sha256': sha256_file(OUT / f'{s}.jsonl.gz'),
+        } for s in ('train', 'validation', 'account_validation', 'both_heldout')},
     }
     (OUT / 'verification.json').write_text(json.dumps(out, indent=2) + '\n')
 
@@ -181,9 +201,17 @@ def main(argv=None) -> int:
     report['terminations'] = out['terminations']
     report['distinct_accounts'] = len(accounts)
     report['distinct_movers_by_file'] = out['distinct_movers_by_file']
-    report['frozen_eval'] = {'keys': len(frozen), 'hits_by_file': out['frozen_eval']['hits_by_file'], 'train_dropped': dropped, 'note': 'exact frozen input keys removed from train; hits remain in evaluation splits'}
+    report['frozen_eval'] = {
+        'keys': len(frozen),
+        'hits_by_file': out['frozen_eval']['hits_by_file'],
+        'train_dropped': dropped,
+        'note': 'exact frozen input keys removed from train; hits remain in evaluation splits',
+    }
     report['files'] = out['files']
-    report['row_counts_check'] = {s: {'rows': rows_by_file[s], 'file': out['files'][s]} for s in ('train', 'validation', 'account_validation', 'both_heldout')}
+    report['row_counts_check'] = {
+        s: {'rows': rows_by_file[s], 'file': out['files'][s]}
+        for s in ('train', 'validation', 'account_validation', 'both_heldout')
+    }
     (OUT / 'build_report.json').write_text(json.dumps(report, indent=2) + '\n')
     (OUT / 'build_report.json.sha256').write_text(sha256_file(OUT / 'build_report.json') + '  build_report.json\n')
     manifest = json.loads((OUT / 'manifest.json').read_text())

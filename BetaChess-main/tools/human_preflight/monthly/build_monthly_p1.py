@@ -50,6 +50,15 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def rel_path(path: Path) -> str:
+    """Repo-relative path when inside ROOT, absolute string otherwise."""
+    p = Path(path).expanduser().resolve()
+    try:
+        return str(p.relative_to(ROOT.expanduser().resolve()))
+    except ValueError:
+        return str(p)
+
+
 def hid(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -185,7 +194,7 @@ def main(argv=None) -> int:
                     help='match API accounts by exact case instead of casefold')
     args = ap.parse_args(argv)
     month = args.month
-    OUT = args.out or ROOT / 'prepared' / f'monthly_p1_{month}_optionB'
+    OUT = (args.out or ROOT / 'prepared' / f'monthly_p1_{month}_optionB').expanduser().resolve()
     OUT.mkdir(parents=True, exist_ok=True)
     SOURCE = ROOT / 'monthly' / month / f'lichess_db_antichess_rated_{month}.pgn.zst'
     VERSION = f'monthly-p1-{month}-optionB-v1'
@@ -346,7 +355,7 @@ def main(argv=None) -> int:
                     'game_length_fullmoves': fullmoves,
                     'clock_seconds': node.clock(),
                     'analysis_available': False,
-                    'source_file': str(SOURCE.relative_to(ROOT)),
+                    'source_file': rel_path(SOURCE),
                     'rating_factor': rf,
                     'length_factor': length_factor,
                     'speed_factor': sf,
@@ -393,16 +402,16 @@ def main(argv=None) -> int:
     file_info = {}
     for split in files:
         p = OUT / f'{split}.jsonl.gz'
-        file_info[split] = {'path': str(p.relative_to(ROOT)), 'bytes': p.stat().st_size, 'sha256': sha256_file(p)}
+        file_info[split] = {'path': rel_path(p), 'bytes': p.stat().st_size, 'sha256': sha256_file(p)}
 
     out = {
         'version': VERSION,
         'source': {
-            'path': str(SOURCE.relative_to(ROOT)),
+            'path': rel_path(SOURCE),
             'bytes': SOURCE.stat().st_size,
             'sha256': sha256_file(SOURCE),
         },
-        'selection': {'path': str(selection_path.relative_to(ROOT)), 'sha256': sha256_file(selection_path)},
+        'selection': {'path': rel_path(selection_path), 'sha256': sha256_file(selection_path)},
         'admission': selection['admission'],
         'parser': 'legacy_full' if args.legacy_parser else 'header_first',
         'account_matching': 'legacy_exact' if args.legacy_exact_accounts else 'casefold',
