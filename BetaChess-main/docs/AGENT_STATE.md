@@ -14,7 +14,15 @@ This file replaces long chat memory. Update it at the end of every phase.
   Download gate still closed: wait for exact phrase `APPROVE DOWNLOADS <months>`.
 - Phase 5 (T1 lazy memmap loader + guard): DONE 2026-11-22, commits `207eaba`, `4094a08`, `fc26d68`, `b4df5aa`.
   T1 loader measurement repeated; T3 top-account design read-only. No training.
-- Next: T3 design report; then STOP until exact phrase `GO PILOT BUILD`.
+- Phase 6 (T3 top stratum + pilot pools): DONE 2026-11-22, no training.
+  Top stratum 2025-11 + 2026-10 built: 13,671 games / 670,447 pre-postfilter rows
+  (T3 exact), 5,822 frozen rows dropped -> 664,625 rows, 336,569 top-mover rows.
+  Mask sidecar `top_mover_mask.u8`. API-gid eval shards 1,154,254 rows + `EVAL_ONLY.json`.
+  Integrity PASS (0 dup legal, 0 API overlap, 0 held-out leak, 0 bots, 0 gid overlap
+  with the regular pools, rows == manifest == JSONL == mask). Dry run 9,046,437 rows,
+  70,000 steps, 32.6 batches/s, RSS peak 22.2 GB, PSS peak 12.1 GB.
+  Next: STOP until `APPROVE SMOKE` (1,000 steps), then `APPROVE TRAIN pilot A` /
+  `APPROVE TRAIN pilot B`. Eval list proposed in `docs/PILOT_EVAL_PROPOSAL.md`.
 - Training: forbidden until separate explicit approval. No training has run.
 
 ## Hard-rule reminders

@@ -152,6 +152,24 @@ def test_dataset_can_limit_rows_across_dirs(tmp_path):
     assert ds.shard_rows == (3, 2)
 
 
+def test_top_mover_mask_multiplier_applied_at_load(tmp_path):
+    shard = _write_shard(tmp_path / "s1", 4)
+    (shard / "top_mover_mask.u8").write_bytes(bytes([0, 1, 0, 1]))
+    ds = open_pool_dataset([shard], top_mover_multiplier=2.0)
+    weights = ds._ensure_cache().policy_weights
+    assert weights.tolist() == [1.0, 2.0, 1.0, 2.0]
+    plain = open_pool_dataset([shard], top_mover_multiplier=1.0)
+    assert plain._ensure_cache().policy_weights.tolist() == [1.0, 1.0, 1.0, 1.0]
+
+
+def test_eval_only_shard_dir_rejected_by_training_pool(tmp_path):
+    shard = _write_shard(tmp_path / "s1", 2)
+    (shard / "EVAL_ONLY.json").write_text(json.dumps({"eval_only": True}))
+    with pytest.raises(RuntimeError, match="eval-only"):
+        open_pool_dataset([shard])
+    assert len(open_pool_dataset([shard], allow_eval_only=True)) == 2
+
+
 def test_pool_guard_uses_manifest_bytes_and_loader_copies(tmp_path):
     shard = _write_shard(tmp_path / "s1", 6)
     sums = pool_byte_sums([shard])

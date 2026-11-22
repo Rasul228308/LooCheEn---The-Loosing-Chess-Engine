@@ -40,6 +40,9 @@ class HumanRunConfig:
     # Multi-directory human pool (D6). Empty keeps the legacy single-dir path.
     pool_shard_dirs: tuple = ()
     prepared_shard_dir: str | None = None
+    # T3 top-mover loss multiplier, applied lazily from top_mover_mask.u8.
+    # 1.0 = pilot A (no change), 2.0 = pilot B. PROPOSED, not approved.
+    top_mover_multiplier: float = 1.0
     # D2: train on every row, keep the held-out split unused.
     train_fraction: float = 1.0
     no_validation: bool = True
@@ -126,6 +129,7 @@ def get_human_run(cfg=None) -> HumanRunConfig:
             warmup_start_factor=float(_pick(hr, "warmup_start_factor")),
             lambda_h=float(_pick(hr, "lambda_h")),
             pool_shard_dirs=tuple(_pick(hr, "pool_shard_dirs")),
+            top_mover_multiplier=float(_pick(hr, "top_mover_multiplier")),
             train_fraction=float(_pick(hr, "train_fraction")),
             no_validation=bool(_pick(hr, "no_validation")),
             save_last=bool(_pick(hr, "save_last")),

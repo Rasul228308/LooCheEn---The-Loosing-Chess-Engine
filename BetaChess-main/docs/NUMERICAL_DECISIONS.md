@@ -278,3 +278,24 @@ below are **proposed** unless marked approved. Defaults live in
 | Top-account stratum | separate stratum outside the regular band caps; same 120-ply cap | T3 design, not implemented | proposed |
 | Top-account weight storage | build-time sidecar row mask/multiplier plus manifest entries; no shard format change and no new source id | T3 design, not implemented | proposed |
 | Top-account set | 50 IDs from `raw/acquisition_meta.json`; 10-16 active per month; 12-month 105,597 games / 5,255,287 rows | `diagnostics/logs/t3_top_accounts.json` | executed |
+
+## T3 top stratum build + pilot pools — 2026-11-22 (build approved)
+
+Approved scope: top stratum for 2025-11 and 2026-10 only, API-gid eval-only
+shards if missing, regular pool for the other 10 months NOT built. Single
+writer, no training, no downloads, no push.
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Top stratum months | 2025-11 + 2026-10 only | user approval 2026-11-22 | approved |
+| Top stratum selection | admitted; API gid removed; held-out bucket removed; human-vs-bot removed; >=1 of 50 top accounts | `tools/human_preflight/monthly/build_top_stratum.py` | approved |
+| Top stratum band caps | none (outside the 50,000/36,293/13,707 caps) | same builder | approved |
+| Top stratum rows | 120 human plies/game cap; both movers kept | same builder | approved |
+| Frozen-row postfilter | same `frozen_keys()` set as the regular pool, applied before shards | `postfilter_monthly_p1.py` | approved |
+| Top-mover mask | uint8 per row, 1 = mover is a top account; `top_mover_mask.u8` + `.json` beside shards | builder `--mask-only` | approved |
+| Top-mover loss multiplier | config `HumanRunConfig.top_mover_multiplier`, applied lazily to policy weight at load; shards unchanged; pilot A x1.0, pilot B x2.0 | `human_run_config.py`, `human_shards.py` | proposed |
+| API-gid eval shards | eval-only, marker `EVAL_ONLY.json`; trainer pool refuses them; eval loaders pass `allow_eval_only=True` | `human_shards.py` + test | approved (guard) |
+| Regular pool other months | legacy account exclusion kept; disjoint from top stratum; NOT built | user approval 2026-11-22 | approved |
+| Pilot pool rows (post-postfilter) | P1 3,866,847 + 2025-11 4,514,965 + top stratum 664,625 = 9,046,437 | built manifests | executed |
+| Pilot pool rows (pre-postfilter) | 9,052,259 (top stratum 670,447 before frozen-row drop of 5,822) | T3 counts + build report | executed |
+| Pilot steps | floor(2*9,046,437/256/1000)*1000 = 70,000 | D8 formula | approved |

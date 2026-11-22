@@ -322,15 +322,27 @@ class HumanPoolDataset:
 
     is_lazy_human_pool = True
 
-    def __init__(self, shard_dirs, *, max_rows: int | None = None):
+    def __init__(
+        self,
+        shard_dirs,
+        *,
+        max_rows: int | None = None,
+        top_mover_multiplier: float = 1.0,
+        allow_eval_only: bool = False,
+    ):
         if isinstance(shard_dirs, (str, os.PathLike)):
             shard_dirs = [shard_dirs]
+        self._top_mover_multiplier = float(top_mover_multiplier)
         specs = []
         remaining = None if max_rows is None else int(max_rows)
         for shard_dir in shard_dirs:
             if remaining is not None and remaining <= 0:
                 break
             out, rows = _shard_rows(shard_dir, max_rows=remaining)
+            # Eval-only shards (API-gid set) carry a marker; the trainer must
+            # never open them. Evaluation loaders pass allow_eval_only=True.
+            if (out / "EVAL_ONLY.json").exists() and not allow_eval_only:
+                raise RuntimeError(f"refusing eval-only shard dir in training pool: {out}")
             specs.append({"dir": str(out), "rows": rows})
             if remaining is not None:
                 remaining -= rows
@@ -374,6 +386,16 @@ class HumanPoolDataset:
         datasets = []
         for spec in self._specs:
             cd = open_pool(spec["dir"], max_rows=spec["rows"], memmap_arrays=True)
+            mask_path = Path(spec["dir"]) / "top_mover_mask.u8"
+            if mask_path.exists():
+                mask = np.fromfile(mask_path, dtype=np.uint8)
+                if mask.size != int(spec["rows"]):
+                    raise RuntimeError(
+                        f"top-mover mask rows {mask.size} != shard rows {spec['rows']} ({mask_path})"
+                    )
+                if self._top_mover_multiplier != 1.0:
+                    scale = 1.0 + (self._top_mover_multiplier - 1.0) * mask.astype(np.float32)
+                    cd.policy_weights = np.asarray(cd.policy_weights, dtype=np.float32) * scale
             datasets.append(BoardData.from_columns(cd))
         self._cache = ConcatDataset(datasets) if len(datasets) > 1 else datasets[0]
         self._cache_pid = pid
@@ -392,6 +414,12 @@ class HumanPoolDataset:
         self.__dict__.update(state)
 
 
-def open_pool_dataset(shard_dirs, *, max_rows: int | None = None) -> HumanPoolDataset:
+def open_pool_dataset(shard_dirs, *, max_rows: int | None = None, top_mover_multiplier: float = 1.0,
+                      allow_eval_only: bool = False) -> HumanPoolDataset:
     """Open one or more shard dirs as a memmap-only multi-directory dataset."""
-    return HumanPoolDataset(shard_dirs, max_rows=max_rows)
+    return HumanPoolDataset(
+        shard_dirs,
+        max_rows=max_rows,
+        top_mover_multiplier=top_mover_multiplier,
+        allow_eval_only=allow_eval_only,
+    )
