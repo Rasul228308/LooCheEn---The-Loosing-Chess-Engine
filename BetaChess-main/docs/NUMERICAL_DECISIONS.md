@@ -325,3 +325,27 @@ Executed results (`diagnostics/logs/pilot_eval_full.json`,
 | Win threshold `CE_A - spread_B` | 1.542925 | executed |
 | Guard, validation CE A -> B | 1.504742 -> 1.507039 (+0.002298, limit +0.010000) | executed |
 | Rule result | TIE; keep x1.0 | executed |
+
+## Phase IV capped parse optimization — 2026-11-22
+
+Registered caps from the user approval: 120 min agent wall clock total, every
+command under `timeout 900`, profiling and tests only, no full-month builds, no
+downloads, no deletions, and no weight/shard changes. Status values below are
+measurement outcomes, not production changes.
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Profile slice | first 20,000 game blocks of 2025-11 | `diagnostics/p4_profile.py` | executed |
+| 20k baseline parse | 91.901 s (tokenize all 51.368 + replay 40.533) | `phase4_profile_20000.log` | executed |
+| 20k header-first estimate | 56.181 s, 1.64x | same | executed |
+| 5k exactness subset | 2025-11 first 5,000 blocks; 1,541 selected, 1,538 games, 75,511 rows | `phase4_exact_2025-11.json` | executed |
+| 5k wall time | 62.139 s -> 37.417 s, 1.661x | same | executed |
+| 5k output equality | four gzip files byte-identical SHA-256 | same | executed |
+| P1 2026-10 selection | 99,969; gid hash `433092b1428908d11622894037e16ba4431091c2c5a8b9c3f10a35b29172d90a` | `phase4_select_2026-10.json` | executed |
+| P1 2025-11 selection | 90,975; gid hash `12b725dbce6fcb3e31c2bc92ea55a64ac3c3f7a3e65f112270a6aebc9b7eec63` | `phase4_select_2025-11.json` | executed |
+| Full P1 rebuild | not run; 99,887 games / 4,964,230 rows remain the build-report reference | `monthly_p1_2026-10_optionB/build_report.json` | deferred by cap |
+| Estimated 2025-11 build | 26m28s -> 15m56s | extrapolation from 1.661x | proposed |
+| Estimated build + shards | 44m23s -> 33m51s, about 1.31x | same, shard step unchanged | proposed |
+| Stop-loss | gain below 2x; keep current parser | user Phase IV rule | executed |
+| Shared header route | 20k blocks in 0.806 s: P1 5,577; top 644 (642 expected, 2 rowless extras); API gid 0 | `phase4_route_2025-11.json` | executed |
+| Native replay | none found; python-chess remains the replay path | `cProfile` top costs | executed |

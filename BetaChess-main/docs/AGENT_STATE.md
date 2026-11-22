@@ -25,6 +25,10 @@ This file replaces long chat memory. Update it at the end of every phase.
 - Phase 7 (pilot smoke + A/B + eval): DONE 2026-11-22. Smoke/resume passed;
   pilots A (x1.0) and B (x2.0) ran 70,000 steps each from iter235. Pre-registered
   rule outcome TIE; keep x1.0. Report `docs/PILOT_AB_REPORT.md`.
+- Phase 8 (capped parse optimization): DONE 2026-11-22, profiling/prototype only.
+  Header-first exact on P1 selection and 5k byte-identical subset; parser gain
+  1.66x, end-to-end ~1.31x, below the 2x stop-loss. **Keep current parser.**
+  Report `docs/PHASE4_PARSE_OPTIMIZATION.md`.
 - Training: only the approved Phase 7 smoke and pilot A/B runs have executed.
   No other training is approved.
 
@@ -214,6 +218,23 @@ Eval (`diagnostics/logs/pilot_eval_full.json`) primary API top-mover decision
 CE: A 1.559690, B 1.559653 (B gain 0.000037); B 60k/65k/70k spread 0.016765;
 validation guard +0.002298 (passes). Rule result TIE -> keep
 `top_mover_multiplier=1.0`. No promotion. Details `docs/PILOT_AB_REPORT.md`.
+
+## Phase 8 capped parse optimization (2026-11-22)
+
+Caps: 120 min agent wall, every command under `timeout 900`, no full-month
+build, no downloads, no deletions. Profiled first 20,000 blocks of 2025-11
+(`phase4_profile_20000.log`, `phase4_profile.prof`) and prototyped header-first
+routing in scratch `diagnostics/p4_header_first.py`.
+
+P1 selection reproduced exactly: 2026-10 99,969 with gid hash
+`433092b1428908d1...172d90a`; 2025-11 90,975 with hash
+`12b725dbce6fcb3e...7eec63`. A 5,000-block 2025-11 subset produced
+byte-identical four gzip outputs (1,538 games / 75,511 rows), 62.139 s -> 37.417 s
+(1.661x). Full 4,964,230-row P1 rebuild was not run under the cap.
+
+Stop-loss reached: 1.66x parser, about 1.31x including the unchanged 17m55s shard
+step, both below 2x. Current parser kept; no shard or production data changed.
+Details `docs/PHASE4_PARSE_OPTIMIZATION.md`.
 
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
