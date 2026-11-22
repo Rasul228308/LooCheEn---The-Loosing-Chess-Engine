@@ -33,10 +33,16 @@ import chess.pgn
 import chess.variant
 from compression import zstd
 
+try:
+    from .account_norm import account_in, normalize_account, normalize_accounts
+except ImportError:
+    from account_norm import account_in, normalize_account, normalize_accounts
+
 REPO = Path('/home/youpiter/work/betachess/BetaChess-main')
 ROOT = REPO / 'datasets' / 'human_antichess_preflight'
 CAP = 120
 VERSION = 'top-stratum-t3-optionB-v1'
+VERSION_CASEFOLD = 'top-stratum-t3-optionB-v2'
 
 
 def sha256_file(path: Path) -> str:
@@ -81,7 +87,14 @@ def result_wdl(result: str, side_white: bool):
 
 def bucket(account: str) -> bool:
     salt = 'heldout-account-v2-20261120'
-    return int(hashlib.sha256((salt + ':' + account.casefold()).encode()).hexdigest()[:8], 16) % 20 == 0
+    return int(hashlib.sha256((salt + ':' + normalize_account(account)).encode()).hexdigest()[:8], 16) % 20 == 0
+
+
+def load_gid_file(path: Path) -> set[str]:
+    """Read game ids from a monthly selection JSON (`{"games": [{"gid": ...}]}`)."""
+    doc = json.loads(path.read_text())
+    games = doc.get('games', doc) if isinstance(doc, dict) else doc
+    return {g['gid'] for g in games}
 
 
 def game_id(headers) -> str:
@@ -116,12 +129,17 @@ def speed(initial: int, increment: int) -> str:
     return 'rapid' if seconds <= 1499 else 'classical'
 
 
-def build(months, out: Path) -> int:
+def build(months, out: Path, *, legacy_exact_accounts: bool = False,
+          exclude_gids=(), version: str | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     report_path = ROOT / 'prepared' / 'human-antichess-prefight-v2-20261102.prepare_report.json'
     report = json.loads(report_path.read_text())
     api_ids = set(report['train_game_ids']) | set(report['validation_game_ids'])
-    top = {a['id'] for a in json.loads((ROOT / 'raw' / 'acquisition_meta.json').read_text())['accounts']}
+    accounts = json.loads((ROOT / 'raw' / 'acquisition_meta.json').read_text())['accounts']
+    top = normalize_accounts((a.get('username') or a['id'] for a in accounts),
+                             legacy_exact=legacy_exact_accounts)
+    exclude_gids = set(exclude_gids)
+    version = version or (VERSION if legacy_exact_accounts else VERSION_CASEFOLD)
 
     counters = Counter()
     rows_by_month = Counter()
@@ -179,9 +197,14 @@ def build(months, out: Path) -> int:
                 if wb or bb:
                     counters['human_vs_bot'] += 1
                     continue
-                wt, bt = white in top, black in top
+                wt = account_in(white, top, legacy_exact=legacy_exact_accounts)
+                bt = account_in(black, top, legacy_exact=legacy_exact_accounts)
                 if not (wt or bt):
                     counters['non_top'] += 1
+                    continue
+                counters['top_games_before_regular_dedupe'] += 1
+                if gid in exclude_gids:
+                    counters['regular_pool_gid'] += 1
                     continue
                 counters['top_games'] += 1
                 plies = list(game.mainline())
@@ -210,7 +233,7 @@ def build(months, out: Path) -> int:
                     outcome_rel = 1.0 if term == 'Normal' else 0.5
                     row = {
                         'source': 'human',
-                        'version': VERSION,
+                        'version': version,
                         'game_id': gid,
                         'split': 'train',
                         'ply': len(ucis) + 1,
@@ -261,8 +284,10 @@ def build(months, out: Path) -> int:
                     game_rows = even_sample(game_rows, CAP)
                 for row in game_rows:
                     fh.write(json.dumps(row, sort_keys=True) + '\n')
-                    top_rows_by_month[month] += int(row['player'] in top)
-                    per_account[row['player']] += 1
+                    top_rows_by_month[month] += int(
+                        account_in(row['player'], top, legacy_exact=legacy_exact_accounts))
+                    per_account[normalize_account(row['player'],
+                                                  legacy_exact=legacy_exact_accounts)] += 1
                 counters['rows_written'] += len(game_rows)
                 rows_by_month[month] += len(game_rows)
                 games_by_month[month] += 1
@@ -270,10 +295,12 @@ def build(months, out: Path) -> int:
     counters['top_mover_rows'] = sum(top_rows_by_month.values())
     counters['distinct_games'] = len(set(gids))
     out_report = {
-        'version': VERSION,
+        'version': version,
         'months': list(months),
         'selection': ('t3_top_accounts: admitted, api gid excluded, heldout bucket excluded, '
-                      'hvb excluded, >=1 top account'),
+                      'hvb excluded, >=1 top account, regular-pool gids excluded'),
+        'account_matching': 'legacy_exact' if legacy_exact_accounts else 'casefold',
+        'exclude_gids': len(exclude_gids),
         'cap_rows_per_game': CAP,
         'counters': dict(counters),
         'games_by_month': dict(games_by_month),
@@ -290,32 +317,44 @@ def build(months, out: Path) -> int:
     return 0
 
 
-def mask_only(out: Path) -> int:
-    top = {a['id'] for a in json.loads((ROOT / 'raw' / 'acquisition_meta.json').read_text())['accounts']}
-    src = out / 'train.jsonl.gz'
+def mask_only(out: Path, *, legacy_exact_accounts: bool = False,
+              sources=(), mask_out: Path | None = None,
+              mask_name: str = 'top_mover_mask') -> int:
+    accounts = json.loads((ROOT / 'raw' / 'acquisition_meta.json').read_text())['accounts']
+    top = normalize_accounts((a.get('username') or a['id'] for a in accounts),
+                             legacy_exact=legacy_exact_accounts)
+    srcs = [Path(p) for p in sources] if sources else [out / 'train.jsonl.gz']
+    dest_dir = Path(mask_out) if mask_out is not None else out
+    dest_dir.mkdir(parents=True, exist_ok=True)
     rows = 0
     top_rows = 0
     payload = bytearray()
-    with gzip.open(src, 'rt', encoding='utf-8') as fh:
-        for line in fh:
-            row = json.loads(line)
-            flag = 1 if row['player'] in top else 0
-            payload.append(flag)
-            rows += 1
-            top_rows += flag
-    path = out / 'top_mover_mask.u8'
+    source_sha = {}
+    for src in srcs:
+        source_sha[src.name] = sha256_file(src)
+        with gzip.open(src, 'rt', encoding='utf-8') as fh:
+            for line in fh:
+                row = json.loads(line)
+                flag = 1 if account_in(row['player'], top,
+                                       legacy_exact=legacy_exact_accounts) else 0
+                payload.append(flag)
+                rows += 1
+                top_rows += flag
+    path = dest_dir / f'{mask_name}.u8'
     path.write_bytes(bytes(payload))
     meta = {
         'dtype': 'uint8',
         'rows': rows,
         'top_mover_rows': top_rows,
         'definition': '1 = row mover is one of the 50 top accounts',
-        'source': 'train.jsonl.gz',
-        'source_sha256': sha256_file(src),
+        'account_matching': 'legacy_exact' if legacy_exact_accounts else 'casefold',
+        'source': srcs[0].name if len(srcs) == 1 else [str(s) for s in srcs],
+        'source_sha256': source_sha[srcs[0].name] if len(srcs) == 1 else source_sha,
+        'sources_sha256': source_sha,
         'mask_sha256': sha256_file(path),
         'training': False,
     }
-    (out / 'top_mover_mask.json').write_text(json.dumps(meta, indent=2) + '\n')
+    (dest_dir / f'{mask_name}.json').write_text(json.dumps(meta, indent=2) + '\n')
     print(json.dumps(meta, indent=2))
     return 0
 
@@ -325,10 +364,26 @@ def main(argv=None) -> int:
     ap.add_argument('--months', nargs='+', default=['2025-11', '2026-10'])
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--mask-only', action='store_true')
+    ap.add_argument('--legacy-exact-accounts', action='store_true',
+                    help='match account names case-sensitively (pre-casefold builds only)')
+    ap.add_argument('--exclude-gids-from', type=Path, action='append', default=[],
+                    help='selection JSON whose game ids must be excluded (repeatable)')
+    ap.add_argument('--mask-source', type=Path, action='append', default=[],
+                    help='JSONL row source for --mask-only (default: OUT/train.jsonl.gz)')
+    ap.add_argument('--mask-out', type=Path, default=None,
+                    help='directory for --mask-only output (default: --out)')
+    ap.add_argument('--mask-name', default='top_mover_mask')
+    ap.add_argument('--version', default=None)
     args = ap.parse_args(argv)
     if args.mask_only:
-        return mask_only(args.out)
-    return build(args.months, args.out)
+        return mask_only(args.out, legacy_exact_accounts=args.legacy_exact_accounts,
+                         sources=args.mask_source, mask_out=args.mask_out,
+                         mask_name=args.mask_name)
+    exclude_gids = set()
+    for path in args.exclude_gids_from:
+        exclude_gids |= load_gid_file(path)
+    return build(args.months, args.out, legacy_exact_accounts=args.legacy_exact_accounts,
+                 exclude_gids=exclude_gids, version=args.version)
 
 
 if __name__ == '__main__':
