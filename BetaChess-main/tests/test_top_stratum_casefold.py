@@ -57,3 +57,7 @@ def test_load_gid_file_selection(tmp_path):
     path = tmp_path / 'selection.json'
     path.write_text(json.dumps({'games': [{'gid': 'aaa'}, {'gid': 'bbb'}]}))
     assert bts.load_gid_file(path) == {'aaa', 'bbb'}
+
+
+def test_bucket_same_for_case_variants():
+    assert len({bts.bucket(n) for n in ('NehaBetea', 'nehabetea', 'NEHABETEA')}) == 1
