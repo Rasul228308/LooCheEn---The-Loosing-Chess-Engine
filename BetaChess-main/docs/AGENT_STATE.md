@@ -283,6 +283,14 @@ identical (`36556988...bcf080`), 2025-11 13,089 identical
 `diagnostics/logs/p4_guard_2026-10.log`, `p4_guard_2025-11.log`,
 `p4_exact_legacy_2026-10.log`, `p4_exact_legacy_2025-11.log`.
 
+Step G batch (2026-09, 2026-08, 2026-07): launched 3 parallel under
+`nice -n 10`, `timeout 7200`; selection wrote 87,661 / 89,259 / 88,445 games.
+All three exited at the build-report step (`ValueError: ... is not in the
+subpath`) because `--out` was passed relative while `ROOT` is absolute.
+`train.jsonl.gz` was written (453-460 MB each); postfilter, shards and mask
+sidecars did not run. No restart was attempted. Batch did not include top
+stratum v2; that remains approved but blocked until the regular pools finish.
+
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
 2. Non-D10 test failures need a per-file fix decision.

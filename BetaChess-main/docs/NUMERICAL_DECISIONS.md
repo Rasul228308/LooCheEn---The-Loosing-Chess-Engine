@@ -385,4 +385,7 @@ E approval: header-first is now the default for new monthly builds.
 | Per-month guard | first 20,000 blocks; legacy full-parse selector vs header-first selector; both casefold; gid sets identical | `p4_guard_{2026-10,2025-11}.log` | PASS |
 | Guard 2026-10 | 13,849 selected; `3655698860e92daf6811077ad2c9f491cdd9113cebf9382adca11a2ac7bcf080`; 0 missing/extra | same | executed |
 | Guard 2025-11 | 13,089 selected; `f4909e4ed89841b35aab393a6a224dfe0491ea43ec98865442c25bfa91100437`; 0 missing/extra | same | executed |
+| New-build output path | pass an absolute `--out`; relative paths fail the report `relative_to(ROOT)` check after JSONL write | `build_monthly_p1.py` batch 2026-09/08/07 | approved |
+| Per-month top v2 | header-first, casefold, disjoint from that month's regular pool, same integrity gates, `timeout 3600` each | user approval 2026-11-23 | approved, pending |
+
 
