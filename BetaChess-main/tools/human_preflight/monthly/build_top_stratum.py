@@ -97,6 +97,20 @@ def load_gid_file(path: Path) -> set[str]:
     return {g['gid'] for g in games}
 
 
+def frozen_eval_keys() -> set[str]:
+    """Input keys used by the frozen search-quality and opening evaluation sets."""
+    keys = set()
+    suite = json.loads((REPO / 'search_quality_suite.json').read_text())
+    for pos in suite.get('positions', []):
+        keys.add(ikey(pos['fen']))
+    for name in ('mini_suite.fen', 'mini_suite_v1.fen'):
+        for line in (REPO / 'evaluation' / 'openings' / name).read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith('#'):
+                keys.add(ikey(line))
+    return keys
+
+
 def game_id(headers) -> str:
     raw = headers.get('GameId')
     if raw:
@@ -130,7 +144,8 @@ def speed(initial: int, increment: int) -> str:
 
 
 def build(months, out: Path, *, legacy_exact_accounts: bool = False,
-          exclude_gids=(), version: str | None = None) -> int:
+          exclude_gids=(), version: str | None = None,
+          drop_frozen_eval: bool = False) -> int:
     out.mkdir(parents=True, exist_ok=True)
     report_path = ROOT / 'prepared' / 'human-antichess-prefight-v2-20261102.prepare_report.json'
     report = json.loads(report_path.read_text())
@@ -139,6 +154,7 @@ def build(months, out: Path, *, legacy_exact_accounts: bool = False,
     top = normalize_accounts((a.get('username') or a['id'] for a in accounts),
                              legacy_exact=legacy_exact_accounts)
     exclude_gids = set(exclude_gids)
+    frozen = frozen_eval_keys() if drop_frozen_eval else set()
     version = version or (VERSION if legacy_exact_accounts else VERSION_CASEFOLD)
 
     counters = Counter()
@@ -282,14 +298,22 @@ def build(months, out: Path, *, legacy_exact_accounts: bool = False,
                 if len(game_rows) > CAP:
                     counters['rows_capped'] += len(game_rows) - CAP
                     game_rows = even_sample(game_rows, CAP)
+                written = 0
                 for row in game_rows:
+                    if frozen and row['input_key'] in frozen:
+                        counters['frozen_eval_rows'] += 1
+                        continue
                     fh.write(json.dumps(row, sort_keys=True) + '\n')
                     top_rows_by_month[month] += int(
                         account_in(row['player'], top, legacy_exact=legacy_exact_accounts))
                     per_account[normalize_account(row['player'],
                                                   legacy_exact=legacy_exact_accounts)] += 1
-                counters['rows_written'] += len(game_rows)
-                rows_by_month[month] += len(game_rows)
+                    written += 1
+                if not written:
+                    counters['frozen_eval_games'] += 1
+                    continue
+                counters['rows_written'] += written
+                rows_by_month[month] += written
                 games_by_month[month] += 1
                 gids.append(gid)
     counters['top_mover_rows'] = sum(top_rows_by_month.values())
@@ -301,6 +325,8 @@ def build(months, out: Path, *, legacy_exact_accounts: bool = False,
                       'hvb excluded, >=1 top account, regular-pool gids excluded'),
         'account_matching': 'legacy_exact' if legacy_exact_accounts else 'casefold',
         'exclude_gids': len(exclude_gids),
+        'drop_frozen_eval': drop_frozen_eval,
+        'frozen_eval_keys': len(frozen),
         'cap_rows_per_game': CAP,
         'counters': dict(counters),
         'games_by_month': dict(games_by_month),
@@ -374,6 +400,8 @@ def main(argv=None) -> int:
                     help='directory for --mask-only output (default: --out)')
     ap.add_argument('--mask-name', default='top_mover_mask')
     ap.add_argument('--version', default=None)
+    ap.add_argument('--drop-frozen-eval', action='store_true',
+                    help='drop rows whose input key is in the frozen evaluation suites')
     args = ap.parse_args(argv)
     if args.mask_only:
         return mask_only(args.out, legacy_exact_accounts=args.legacy_exact_accounts,
@@ -383,7 +411,8 @@ def main(argv=None) -> int:
     for path in args.exclude_gids_from:
         exclude_gids |= load_gid_file(path)
     return build(args.months, args.out, legacy_exact_accounts=args.legacy_exact_accounts,
-                 exclude_gids=exclude_gids, version=args.version)
+                 exclude_gids=exclude_gids, version=args.version,
+                 drop_frozen_eval=args.drop_frozen_eval)
 
 
 if __name__ == '__main__':
