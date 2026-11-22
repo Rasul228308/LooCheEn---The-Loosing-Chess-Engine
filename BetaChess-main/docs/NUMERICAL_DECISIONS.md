@@ -24,6 +24,7 @@ promoted to defaults.
 | Minimum average rating | 1500 | `prepare_human*.py` `CONFIG`; not repo config | implemented | user requirement | user-facing admission |
 | Speed definition | initial-clock `<60` -> estimated `initial + 40*increment` | `prepare_human_v2.py`; `speed_definition.py` | implemented | external rule: Lichess FAQ (https://lichess.org/faq#time-controls), retrieved 2026-11-02 | restored 14,260 Bullet games; 20 Blitz->Rapid |
 | Speed boundaries (s) | 29 / 179 / 479 / 1499 | `speed_definition.py` | implemented | external rule | Ultra / Bullet / Blitz / Rapid / Classical |
+| Account-name matching | exact case -> Unicode `casefold()` for all new builds | `tools/human_preflight/monthly/account_norm.py`; used by P1 selector, top-stratum builder/masks | approved 2026-11-23 | Lichess usernames are case-insensitive; exact matching hit only 17/50 accounts (238,904 rows vs 699,231 casefold rows) | `--legacy-exact-accounts` reproduces pre-fix builds; mixed-case names now match |
 | Admitted speeds | bullet, blitz | `prepare_human_v2.py` | implemented | user requirement + external definitions | 22,846 accepted games |
 | UltraBullet | exclude | `exclude_speeds=['ultra']` | implemented | user requirement | 5,068 old ultra reclassified by estimate |
 | Rapid/classical | quarantine | `quarantine_speeds` | implemented | user requirement | 22 rapid quarantined |
@@ -299,6 +300,21 @@ writer, no training, no downloads, no push.
 | Pilot pool rows (post-postfilter) | P1 3,866,847 + 2025-11 4,514,965 + top stratum 664,625 = 9,046,437 | built manifests | executed |
 | Pilot pool rows (pre-postfilter) | 9,052,259 (top stratum 670,447 before frozen-row drop of 5,822) | T3 counts + build report | executed |
 | Pilot steps | floor(2*9,046,437/256/1000)*1000 = 70,000 | D8 formula; run in pilot A/B | executed |
+
+## T3 top stratum v2 — 2026-11-23 (casefold fix, approved)
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Account matching | `casefold()`; `--legacy-exact-accounts` reproduces old builds | `account_norm.py`, `build_top_stratum.py` | approved |
+| Regular-pool dedupe | exclude every gid in P1 2026-10 and 2025-11 `selection.json` | `--exclude-gids-from` | approved |
+| Frozen-eval rows | drop `frozen_eval_keys()` input keys before shards | `--drop-frozen-eval` | approved |
+| Top v2 games | 29,149 before regular-pool dedupe -> 18,361 after (18,329 distinct) | `prepared/top_stratum_v2_2025-11_2026-10_casefold/build_report.json` | executed |
+| Top v2 rows | 890,074 rows; 474,463 top-mover rows | shard manifest + mask | executed |
+| Top v2 mask sidecars | pool root and `train_shards_u8/` | `top_mover_mask.u8` + `.json` | executed |
+| Regular-pool mask sidecars | P1 3,866,847 rows (83,824 top); 2025-11 4,514,965 rows (192,729 top) | `train_shards_u8/top_mover_mask.u8` | executed |
+| API eval mask sidecar | 1,154,254 rows; 699,231 top-mover rows | `api_gid_eval_shards_u8/top_mover_mask.u8` | executed |
+| Integrity | 0 duplicate legal indices; rows == manifest == JSONL == mask; all gid overlaps 0; 0 held-out rows; 0 bot rows | `diagnostics/logs/top_v2_integrity.log` | PASS |
+| Superseded artifact | old top stratum `top_stratum_2025-11_2026-10` | `SUPERSEDED.json` (not deleted) | superseded |
 
 ## Pilot A/B pre-registered decision rule — 2026-11-22
 

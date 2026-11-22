@@ -29,6 +29,10 @@ This file replaces long chat memory. Update it at the end of every phase.
   Header-first exact on P1 selection and 5k byte-identical subset; parser gain
   1.66x, end-to-end ~1.31x, below the 2x stop-loss. **Keep current parser.**
   Report `docs/PHASE4_PARSE_OPTIMIZATION.md`.
+- Phase 9 (casefold accounts + top stratum v2): IN PROGRESS 2026-11-23.
+  Step A commits `118dfeb`, `b2c484f`, `c2fb9d1`, `a17bd0d`; Step B v2 built
+  18,361 games / 890,074 rows / 474,463 top-mover rows, all integrity gates PASS.
+  No training. Steps C-G in progress.
 - Training: only the approved Phase 7 smoke and pilot A/B runs have executed.
   No other training is approved.
 
@@ -218,6 +222,10 @@ Eval (`diagnostics/logs/pilot_eval_full.json`) primary API top-mover decision
 CE: A 1.559690, B 1.559653 (B gain 0.000037); B 60k/65k/70k spread 0.016765;
 validation guard +0.002298 (passes). Rule result TIE -> keep
 `top_mover_multiplier=1.0`. No promotion. Details `docs/PILOT_AB_REPORT.md`.
+Erratum 2026-11-23: exact-case mask matched 17/50 accounts; corrected
+casefold eval gives primary A 1.590283 / B 1.590279, still TIE, keep 1.0.
+Historical top mask was at pool root, not the shard dir; pilot B's multiplier
+did not reach those rows. V2 sidecars are beside shards.
 
 ## Phase 8 capped parse optimization (2026-11-22)
 
@@ -235,6 +243,28 @@ byte-identical four gzip outputs (1,538 games / 75,511 rows), 62.139 s -> 37.417
 Stop-loss reached: 1.66x parser, about 1.31x including the unchanged 17m55s shard
 step, both below 2x. Current parser kept; no shard or production data changed.
 Details `docs/PHASE4_PARSE_OPTIMIZATION.md`.
+
+## Phase 9 casefold accounts + top stratum v2 (2026-11-23)
+
+Step A: `tools/human_preflight/monthly/account_norm.py` (`normalize_account`,
+`normalize_accounts`, `account_in`; `casefold()` unless `legacy_exact`). Used by
+`p1_select.py` and `build_top_stratum.py` (selection + `--mask-only`). New
+`--legacy-exact-accounts` defaults OFF. Tests: `tests/test_account_casefold.py`,
+`tests/test_top_stratum_casefold.py`. Legacy reproduces 13,671 top games and P1
+hashes `433092b1...172d90a` / `12b725db...7eec63`; bucket case variants equal.
+
+Step B: `prepared/top_stratum_v2_2025-11_2026-10_casefold/`
+- casefold top games before regular-pool dedupe: 29,149; excluded P1/M11
+  regular-pool gids: 10,788 -> 18,361 games (18,329 distinct).
+- 890,074 rows after 7,103 frozen-eval rows dropped; 474,463 top-mover rows.
+- Shards `train_shards_u8/`; mask at pool root and beside shards.
+- Masks beside shards: P1 3,866,847 rows / 83,824 top; 2025-11 4,514,965 /
+  192,729; API eval 1,154,254 / 699,231 (matches `pilot_eval.py` casefold).
+- Gates PASS: 0 duplicate legal indices; rows == manifest == JSONL == mask;
+  all gid overlaps 0 (top/P1/M11/API/validation); 0 held-out; 0 bot.
+- Old `top_stratum_2025-11_2026-10/` marked `SUPERSEDED.json`; not deleted.
+- Logs `diagnostics/logs/top_stratum_v2_build.log`, `top_stratum_v2_shards.log`,
+  `top_v2_integrity.log`, `top_mask_{v2,p1,m11,api}.log`.
 
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.

@@ -4,6 +4,32 @@ Status: executed 2026-11-22. Inference/evaluation only; no promotion, no
 pointer change, no shard mutation. Decision follows the rule pre-registered in
 `docs/NUMERICAL_DECISIONS.md` before any pilot checkpoint existed.
 
+## Erratum (2026-11-23): case-insensitive account mask
+
+The original primary evaluation used an exact-case match against the 50 Lichess
+accounts. Lichess usernames are case-insensitive, so the mask matched only 17/50
+accounts and covered 238,904 rows. The corrected mask uses `casefold()` on both
+sides and covers 699,231 API top-mover rows.
+
+Corrected primary decision CE (same checkpoints, corrected eval mask):
+
+| Quantity | Corrected value |
+|---|---|
+| Pilot A | 1.590283 |
+| Pilot B | 1.590279 |
+| Rule result | TIE |
+| Decision | keep `top_mover_multiplier=1.0` |
+
+The TIE and the multiplier decision are unchanged. The row counts and CE values
+in the tables below are the original exact-case evaluation and are superseded
+for the primary API set only; validation and top-stratum tables are unchanged.
+
+Also corrected for future runs: the historical top-stratum mask lived at the
+pool root while the loader reads `top_mover_mask.u8` from the shard directory,
+so pilot B's x2.0 multiplier did not reach those rows. V2 sidecars are written
+beside the shards (`prepared/top_stratum_v2_2025-11_2026-10_casefold/` and the
+regular pool shard dirs). The registered TIE/keep-x1.0 outcome stands.
+
 ## Outcome
 
 **TIE. Keep `top_mover_multiplier=1.0`.**
