@@ -10,6 +10,7 @@ import hashlib
 import math
 import os
 import random
+import subprocess
 import time
 from pathlib import Path
 
@@ -76,6 +77,26 @@ def _snapshot_rng_state():
         state["torch_cuda"] = torch.cuda.get_rng_state_all()
     state["numpy"] = np.random.get_state()
     return state
+
+
+def _gpu_snapshot() -> str:
+    """One-line nvidia-smi util/clock sample; never raises, never aborts a run."""
+    try:
+        proc = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=utilization.gpu,clocks.sm,clocks.mem,temperature.gpu,power.draw",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        text = (proc.stdout or "").strip().replace("\n", " | ")
+        return text if text else f"rc={proc.returncode} stderr={(proc.stderr or '').strip()[:120]}"
+    except Exception as exc:  # noqa: BLE001 - telemetry must never stop training
+        return f"unavailable: {type(exc).__name__}: {exc}"
 
 
 def _read_rss_bytes():
@@ -832,6 +853,13 @@ def train(net, dataset, iteration=0, cfg=None):
         _batches_consumed = _resumed_batches_consumed
 
         _train_loop_t0 = time.perf_counter()
+        # Log-only throughput telemetry (Step D): optimizer-step intervals.
+        # Baseline = median of the first 1,000 intervals; warn below 60% of
+        # that rate, at most once per 1,000 steps. Never aborts.
+        _opt_step_dts = []
+        _last_opt_step_t = None
+        _baseline_steps_s = None
+        _next_throughput_warn = 0
 
         _val_curve = []  # (train_loss, val_loss) at val-check epochs, for overfit detection
         state = None  # last training batch, reused by the activation sampler
@@ -1052,6 +1080,32 @@ def train(net, dataset, iteration=0, cfg=None):
                         )
                     optimizer.zero_grad(set_to_none=True)
                     _optimizer_steps += 1
+                    _now_opt = time.perf_counter()
+                    if _last_opt_step_t is not None:
+                        _opt_step_dts.append(_now_opt - _last_opt_step_t)
+                    _last_opt_step_t = _now_opt
+                    if _baseline_steps_s is None and len(_opt_step_dts) >= 1_000:
+                        _first_1000 = _opt_step_dts[:1_000]
+                        _baseline_steps_s = 1_000.0 / max(1e-9, float(np.median(_first_1000)))
+                    if (
+                        _baseline_steps_s is not None
+                        and _optimizer_steps % 100 == 0
+                        and _optimizer_steps >= _next_throughput_warn
+                    ):
+                        _recent = _opt_step_dts[-100:]
+                        _rolling_steps_s = len(_recent) / max(1e-9, float(sum(_recent)))
+                        if _rolling_steps_s < 0.60 * _baseline_steps_s:
+                            print(
+                                f"[throughput] step={_optimizer_steps} "
+                                f"rolling_steps_s={_rolling_steps_s:.3f} "
+                                f"baseline_steps_s={_baseline_steps_s:.3f} "
+                                f"ratio={_rolling_steps_s / _baseline_steps_s:.3f} "
+                                f"(log-only, no abort)",
+                                flush=True,
+                            )
+                            _next_throughput_warn = _optimizer_steps + 1_000
+                    if _optimizer_steps % 5_000 == 0:
+                        print(f"[gpu] step={_optimizer_steps} {_gpu_snapshot()}", flush=True)
                     if hr.constant_lr:
                         scheduler.step()
                     if (

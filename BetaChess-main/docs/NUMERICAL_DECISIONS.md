@@ -273,6 +273,8 @@ below are **proposed** unless marked approved. Defaults live in
 | Probe seed | 235 | `human_run_config.py:probe_seed` | proposed |
 | Probe batch size | 256 | `human_run_config.py:probe_batch_size` | proposed |
 | Probe abort | only NaN loss or probe CE > step-0 twice consecutively after step 5,000 | D3 / `trainer.py:ProbeTracker` | approved |
+| Throughput warning | log when rolling 100-step optimizer rate < 60% of the first 1,000-step median rate; at most once per 1,000 steps; no abort | `trainer.py` Step D | approved |
+| GPU snapshot cadence | every 5,000 optimizer steps, one `nvidia-smi` util/SM clock/mem clock/temp/power line; log-only | `trainer.py` Step D | approved |
 | Pilot max steps | 0 in code (uncapped); 70,000 used for pilot A/B (D8) | `human_run_config.py:max_steps` | executed |
 | Top-account row weight | x2.0 mover rows, normal opponent rows, applied lazily; pilot A x1.0 vs B x2.0 | `human_run_config.py`, `human_shards.py` | executed |
 | Top-account exclusion mode | new builds exclude API gids only; drop the "either of 50 accounts" clause; legacy behavior remains default behind a flag | T3 design, not implemented | proposed |
