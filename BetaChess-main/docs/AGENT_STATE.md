@@ -21,9 +21,12 @@ This file replaces long chat memory. Update it at the end of every phase.
   Integrity PASS (0 dup legal, 0 API overlap, 0 held-out leak, 0 bots, 0 gid overlap
   with the regular pools, rows == manifest == JSONL == mask). Dry run 9,046,437 rows,
   70,000 steps, 32.6 batches/s, RSS peak 22.2 GB, PSS peak 12.1 GB.
-  Next: STOP until `APPROVE SMOKE` (1,000 steps), then `APPROVE TRAIN pilot A` /
-  `APPROVE TRAIN pilot B`. Eval list proposed in `docs/PILOT_EVAL_PROPOSAL.md`.
-- Training: forbidden until separate explicit approval. No training has run.
+  Later approved and executed as Phase 7 (smoke, pilot A/B, eval).
+- Phase 7 (pilot smoke + A/B + eval): DONE 2026-11-22. Smoke/resume passed;
+  pilots A (x1.0) and B (x2.0) ran 70,000 steps each from iter235. Pre-registered
+  rule outcome TIE; keep x1.0. Report `docs/PILOT_AB_REPORT.md`.
+- Training: only the approved Phase 7 smoke and pilot A/B runs have executed.
+  No other training is approved.
 
 ## Hard-rule reminders
 A1 no run/push/delete/promotion without written approval. A2 files stay in repo. A3
@@ -198,6 +201,19 @@ rows at x1.0/1.5/2.0: P1+2025-11 4.6824/6.8630/8.9460%; 12-month
 account or rating per row; attach x1.5 via sidecar row mask/multiplier.
 Proposed: new builds exclude API gids only, keep held-out bucket rule, top games
 outside band caps. All proposed entries recorded in `NUMERICAL_DECISIONS.md`.
+
+## Phase 7 pilot A/B (2026-11-22)
+
+Smoke 600 steps and 500 -> 1,000 resume test passed. Pilots used iter235
+(`b20d78c1...a49d88`) over 9,046,437 rows, batch 256, 2 passes, seed 235,
+LR 3e-4, 70,000 steps. A x1.0: sha256 `b2af8d52...62de66`, 7,148 s. B x2.0:
+sha256 `268ac079...e79af3`, 3,580 s. Both no NaN; probe CE A 1.513630,
+B 1.516825 (base 2.381924). Milestones 60k/65k/70k under each `model_data/`.
+
+Eval (`diagnostics/logs/pilot_eval_full.json`) primary API top-mover decision
+CE: A 1.559690, B 1.559653 (B gain 0.000037); B 60k/65k/70k spread 0.016765;
+validation guard +0.002298 (passes). Rule result TIE -> keep
+`top_mover_multiplier=1.0`. No promotion. Details `docs/PILOT_AB_REPORT.md`.
 
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.

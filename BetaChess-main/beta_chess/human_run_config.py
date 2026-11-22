@@ -86,6 +86,13 @@ class HumanRunConfig:
     # Intra-iteration crash-checkpoint cadence in optimizer steps (0 disables).
     checkpoint_every_n_steps: int = 500
 
+    # Optional pilot naming. Empty keeps the historical current_net_b*c* name.
+    checkpoint_prefix: str = ""
+    # Extra model-only checkpoints at exact optimizer steps (pilot spread rule).
+    milestone_steps: tuple = ()
+    # Smoke test only: keep the final crash checkpoint so a resume can be tested.
+    keep_crash_checkpoint: bool = False
+
     # Tripwires.
     tripwire_nonfinite: bool = True
     tripwire_device_mismatch: bool = True
@@ -150,6 +157,9 @@ def get_human_run(cfg=None) -> HumanRunConfig:
             telemetry_every_n_steps=int(_pick(hr, "telemetry_every_n_steps")),
             checkpoint_every_iteration=bool(_pick(hr, "checkpoint_every_iteration")),
             checkpoint_every_n_steps=int(_pick(hr, "checkpoint_every_n_steps")),
+            checkpoint_prefix=str(_pick(hr, "checkpoint_prefix")),
+            milestone_steps=tuple(_pick(hr, "milestone_steps")),
+            keep_crash_checkpoint=bool(_pick(hr, "keep_crash_checkpoint")),
             tripwire_nonfinite=bool(_pick(hr, "tripwire_nonfinite")),
             tripwire_device_mismatch=bool(_pick(hr, "tripwire_device_mismatch")),
             tripwire_forbidden_source=bool(_pick(hr, "tripwire_forbidden_source")),

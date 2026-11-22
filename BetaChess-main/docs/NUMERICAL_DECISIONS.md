@@ -272,8 +272,8 @@ below are **proposed** unless marked approved. Defaults live in
 | Probe seed | 235 | `human_run_config.py:probe_seed` | proposed |
 | Probe batch size | 256 | `human_run_config.py:probe_batch_size` | proposed |
 | Probe abort | only NaN loss or probe CE > step-0 twice consecutively after step 5,000 | D3 / `trainer.py:ProbeTracker` | approved |
-| Pilot max steps | 0 in code (uncapped); 65,000 proposed for T2 | `human_run_config.py:max_steps` | proposed |
-| Top-account row weight | x1.5 mover rows, normal opponent rows; x1.0/1.5/2.0 analysis only | T3 design, not implemented | proposed |
+| Pilot max steps | 0 in code (uncapped); 70,000 used for pilot A/B (D8) | `human_run_config.py:max_steps` | executed |
+| Top-account row weight | x2.0 mover rows, normal opponent rows, applied lazily; pilot A x1.0 vs B x2.0 | `human_run_config.py`, `human_shards.py` | executed |
 | Top-account exclusion mode | new builds exclude API gids only; drop the "either of 50 accounts" clause; legacy behavior remains default behind a flag | T3 design, not implemented | proposed |
 | Top-account stratum | separate stratum outside the regular band caps; same 120-ply cap | T3 design, not implemented | proposed |
 | Top-account weight storage | build-time sidecar row mask/multiplier plus manifest entries; no shard format change and no new source id | T3 design, not implemented | proposed |
@@ -293,9 +293,35 @@ writer, no training, no downloads, no push.
 | Top stratum rows | 120 human plies/game cap; both movers kept | same builder | approved |
 | Frozen-row postfilter | same `frozen_keys()` set as the regular pool, applied before shards | `postfilter_monthly_p1.py` | approved |
 | Top-mover mask | uint8 per row, 1 = mover is a top account; `top_mover_mask.u8` + `.json` beside shards | builder `--mask-only` | approved |
-| Top-mover loss multiplier | config `HumanRunConfig.top_mover_multiplier`, applied lazily to policy weight at load; shards unchanged; pilot A x1.0, pilot B x2.0 | `human_run_config.py`, `human_shards.py` | proposed |
+| Top-mover loss multiplier | config `HumanRunConfig.top_mover_multiplier`, applied lazily to policy weight at load; shards unchanged; pilot A x1.0, pilot B x2.0; outcome TIE, keep x1.0 | `human_run_config.py`, `human_shards.py` | executed |
 | API-gid eval shards | eval-only, marker `EVAL_ONLY.json`; trainer pool refuses them; eval loaders pass `allow_eval_only=True` | `human_shards.py` + test | approved (guard) |
 | Regular pool other months | legacy account exclusion kept; disjoint from top stratum; NOT built | user approval 2026-11-22 | approved |
 | Pilot pool rows (post-postfilter) | P1 3,866,847 + 2025-11 4,514,965 + top stratum 664,625 = 9,046,437 | built manifests | executed |
 | Pilot pool rows (pre-postfilter) | 9,052,259 (top stratum 670,447 before frozen-row drop of 5,822) | T3 counts + build report | executed |
-| Pilot steps | floor(2*9,046,437/256/1000)*1000 = 70,000 | D8 formula | approved |
+| Pilot steps | floor(2*9,046,437/256/1000)*1000 = 70,000 | D8 formula; run in pilot A/B | executed |
+
+## Pilot A/B pre-registered decision rule — 2026-11-22
+
+Registered before any pilot A/B checkpoint exists. Pilot A uses
+`top_mover_multiplier=1.0`; pilot B uses `2.0`; both use iter235 as base, the
+same seed and sampler, 70,000 steps, and the three training shard dirs.
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Primary metric | decision-only policy CE (`legal_count > 1`) on top-mover rows of the API-gid eval set | `docs/PILOT_EVAL_PROPOSAL.md` | executed |
+| Guard metric | validation decision-only policy CE; B must not regress by more than 0.01 versus A | same | executed |
+| B checkpoint spread | max minus min of B's decision-only primary CE at steps 60,000 / 65,000 / 70,000 | rule below | executed |
+| Decision | B wins only if `CE_B < CE_A - spread_B` on the primary metric and the guard holds; otherwise TIE and choose x1.0 | rule below | executed |
+| Tie outcome | keep `top_mover_multiplier=1.0`; do not declare a winner beyond this rule | rule below | executed |
+
+Executed results (`diagnostics/logs/pilot_eval_full.json`,
+`pilot_eval_B_milestones.json`):
+
+| Name (unit) | Value | Status |
+|---|---|---|
+| Primary CE, pilot A | 1.559690 | executed |
+| Primary CE, pilot B | 1.559653 (gain 0.000037) | executed |
+| B spread, 60k/65k/70k | 0.016765 | executed |
+| Win threshold `CE_A - spread_B` | 1.542925 | executed |
+| Guard, validation CE A -> B | 1.504742 -> 1.507039 (+0.002298, limit +0.010000) | executed |
+| Rule result | TIE; keep x1.0 | executed |

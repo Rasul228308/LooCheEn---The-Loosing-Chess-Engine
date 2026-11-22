@@ -289,7 +289,7 @@ def train(net, dataset, iteration=0, cfg=None):
     augment_symmetry = rt.augment_symmetry if rt.augment_symmetry is not None else d.augment_symmetry
     force_num_workers = rt.force_num_workers if rt.force_num_workers is not None else t._force_num_workers
     batch_quotas = d._phase_batch_quotas if d._phase_batch_quotas else d.source_batch_quotas
-    ckpt_prefix = f"current_net_b{t.num_residual_blocks}c{t.conv_channels}"
+    ckpt_prefix = getattr(hr, "checkpoint_prefix", "") or f"current_net_b{t.num_residual_blocks}c{t.conv_channels}"
 
     # Behavior-neutral realized-minibatch provenance (default off). When on it
     # tags origins, records draw/reuse/loss attribution, and changes NO sampling,
@@ -435,7 +435,10 @@ def train(net, dataset, iteration=0, cfg=None):
     _replay_rows_loaded = len(previous_games) if previous_games is not None else 0
     del previous_games, external_cd
 
-    describe_columnar(cd, "combined training data")
+    if _lazy_pool:
+        print(f"combined training data: {len(cd)} lazy rows")
+    else:
+        describe_columnar(cd, "combined training data")
 
     # Deduplicate by exact state bytes, vectorized (np.unique over a uint8
     # view) — replaces the per-row tobytes() hashing loop (~26 s at 165k).
@@ -834,6 +837,7 @@ def train(net, dataset, iteration=0, cfg=None):
         state = None  # last training batch, reused by the activation sampler
         _epochs = int(hr.passes) if _lazy_pool else int(t.num_epochs)
         _hit_max_steps = False
+        _milestones = {int(s) for s in (getattr(hr, "milestone_steps", ()) or ())}
 
         for epoch in range(start_epoch, _epochs):
             net.train()
@@ -1093,6 +1097,10 @@ def train(net, dataset, iteration=0, cfg=None):
                             batches_consumed=_batches_consumed,
                             optimizer_steps=_optimizer_steps,
                         )
+                    if _optimizer_steps in _milestones:
+                        _ms_path = f"model_data/{ckpt_prefix}_step{_optimizer_steps:06d}.pth.tar"
+                        save_model_checkpoint(net, _ms_path)
+                        print(f"[milestone] step={_optimizer_steps} ckpt={_ms_path}", flush=True)
                 if _probe_loader is not None and _optimizer_steps % hr.probe_every_steps == 0:
                     _probe_ce = evaluate_policy_probe(net, _probe_loader, DEVICE)
                     print(
@@ -1571,7 +1579,8 @@ def train(net, dataset, iteration=0, cfg=None):
             )
             plt.close(fig)
 
-        _delete_crash_checkpoint(iteration)
+        if not getattr(hr, "keep_crash_checkpoint", False):
+            _delete_crash_checkpoint(iteration)
 
         overfit = False
         if t.overfit_val_rise_streak > 0 and len(_val_curve) >= t.overfit_val_rise_streak + 1:
