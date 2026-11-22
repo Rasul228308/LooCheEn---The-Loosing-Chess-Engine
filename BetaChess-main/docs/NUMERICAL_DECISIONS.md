@@ -367,3 +367,22 @@ measurement outcomes, not production changes.
 | Stop-loss | gain below 2x; keep current parser | user Phase IV rule | executed |
 | Shared header route | 20k blocks in 0.806 s: P1 5,577; top 644 (642 expected, 2 rowless extras); API gid 0 | `phase4_route_2025-11.json` | executed |
 | Native replay | none found; python-chess remains the replay path | `cProfile` top costs | executed |
+
+## Header-first default — 2026-11-23 (Step E, approved)
+
+The Phase IV stop-loss (keep the full parser) is superseded by the user's Step
+E approval: header-first is now the default for new monthly builds.
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Monthly P1 parser default | header-first: header gid decides selection; movetext parsed only for selected games | `build_monthly_p1.py:iter_selected_games` | approved |
+| Legacy parser switch | `--legacy-parser` restores full `chess.pgn` parse of every block | same CLI | approved |
+| Monthly API account mode | `casefold()` by default; `--legacy-exact-accounts` keeps historical exact case | `build_monthly_p1.py` | approved |
+| Exactness gate account mode | run with `--legacy-exact-accounts` so registered counts/hashes reproduce | `diagnostics/p4_header_first.py` | executed |
+| 2026-10 selection gate | 99,969; `433092b1428908d11622894037e16ba4431091c2c5a8b9c3f10a35b29172d90a` | `diagnostics/logs/p4_guard_2026-10.log` | PASS |
+| 2025-11 selection gate | 90,975; `12b725dbce6fcb3e31c2bc92ea55a64ac3c3f7a3e65f112270a6aebc9b7eec63` | `diagnostics/logs/p4_guard_2025-11.log` | PASS |
+| 5k parser exactness | 2026-10 byte-identical, 1.69x; 2025-11 byte-identical, 1.39x | `p4_exact_legacy_2026-10.log`, `p4_exact_legacy_2025-11.log` | PASS |
+| Per-month guard | first 20,000 blocks; legacy full-parse selector vs header-first selector; both casefold; gid sets identical | `p4_guard_{2026-10,2025-11}.log` | PASS |
+| Guard 2026-10 | 13,849 selected; `3655698860e92daf6811077ad2c9f491cdd9113cebf9382adca11a2ac7bcf080`; 0 missing/extra | same | executed |
+| Guard 2025-11 | 13,089 selected; `f4909e4ed89841b35aab393a6a224dfe0491ea43ec98865442c25bfa91100437`; 0 missing/extra | same | executed |
+

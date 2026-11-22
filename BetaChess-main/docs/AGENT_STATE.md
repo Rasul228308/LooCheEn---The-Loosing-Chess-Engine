@@ -266,6 +266,23 @@ Step B: `prepared/top_stratum_v2_2025-11_2026-10_casefold/`
 - Logs `diagnostics/logs/top_stratum_v2_build.log`, `top_stratum_v2_shards.log`,
   `top_v2_integrity.log`, `top_mask_{v2,p1,m11,api}.log`.
 
+Step D: `trainer.py` log-only throughput warning (rolling 100-step rate below
+60% of the first 1,000-step median; at most once per 1,000 steps) and an
+`nvidia-smi` util/clock/temp/power line every 5,000 steps. No abort.
+
+Step E: `build_monthly_p1.py` now defaults to header-first selection: headers
+pick selected gids and movetext is parsed only for those games;
+`--legacy-parser` restores the full `chess.pgn` scan of every block. API
+account matching uses the casefold helper; `--legacy-exact-accounts` keeps the
+historical exact comparison. Exactness gates in legacy-exact mode reproduce
+2026-10 99,969 / `433092b1...172d90a` and 2025-11 90,975 /
+`12b725db...7eec63`; 5k parser outputs are byte-identical (1.69x / 1.39x).
+Per-month 20k-block guard, both casefold: 2026-10 13,849 selected gids
+identical (`36556988...bcf080`), 2025-11 13,089 identical
+(`f4909e4e...100437`), zero missing/extra. Logs
+`diagnostics/logs/p4_guard_2026-10.log`, `p4_guard_2025-11.log`,
+`p4_exact_legacy_2026-10.log`, `p4_exact_legacy_2025-11.log`.
+
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
 2. Non-D10 test failures need a per-file fix decision.
