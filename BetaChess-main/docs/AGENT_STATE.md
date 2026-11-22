@@ -290,6 +290,29 @@ subpath`) because `--out` was passed relative while `ROOT` is absolute.
 `train.jsonl.gz` was written (453-460 MB each); postfilter, shards and mask
 sidecars did not run. No restart was attempted. Batch did not include top
 stratum v2; that remains approved but blocked until the regular pools finish.
+Build log births 2026-11-23 03:04:13 +0800 (all three); deaths
+03:44:24 / 03:44:37 / 03:44:21 +0800 (19:44:24 / 19:44:37 / 19:44:21 UTC
+2026-11-22). Wall 40m11s / 40m24s / 40m08s.
+Recovery Step 1 (commit `8c245e2`): `build_monthly_p1.py`,
+`postfilter_monthly_p1.py`, `build_top_stratum.py`, `p1_select.py` now
+`resolve()` `--out`; report/sidecar paths fall back to absolute strings when
+outside ROOT. `tests/test_monthly_pipeline_paths.py` covers relative and
+absolute `--out` plus a 200-game build -> postfilter -> shards -> mask smoke
+run (3 passed; related suites 15 passed). `tools/human_shard_builder.py`
+(untracked) also resolves `--source`/`--out`.
+Recovery Step 2 (read-only): all three `train.jsonl.gz` pass `gzip -t`, 0 bad
+JSON lines, final line complete, 0 `*.tmp`. Rows 4,385,887 / 4,440,227 /
+4,398,638; games with rows 87,587 / 89,188 / 88,390. The 74 / 71 / 55
+selection minus JSONL games are all zero-move games present in the dump
+(not corruption), matching the 2025-11 build's 82 zero-row games. Logs
+`p4_gzip_t_batch1.log`, `p4_jsonl_verify_batch1.log`,
+`p4_missing_gids_batch1.log`.
+Blocker: `postfilter_monthly_p1.py` cannot run alone from an existing JSONL.
+It unconditionally loads `build_report.json` and `manifest.json` after
+rewriting `train.jsonl.gz` (lines 192 and 217), and neither file exists for
+these months, so it would drop frozen rows then crash. Shards and mask can
+run alone. Step 3 was not launched; data integrity is clean, tooling is not.
+
 
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
