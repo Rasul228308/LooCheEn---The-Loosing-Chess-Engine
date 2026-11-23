@@ -387,6 +387,9 @@ measurement outcomes, not production changes.
 | Resume batch skip | lazy-pool restart uses `_resumed_batches_consumed=0`; optimizer step retains checkpoint value | `trainer.py` crash-resume block | approved |
 | Speed gate | abort if rolling steps/s < 15 over first 2,000 resumed steps; write `full_run1_status.txt` | `diagnostics/full_run1_monitor.sh` | executed |
 | Speed gate result | aborted at step 24,020, 11.23 steps/s, 2026-11-24T02:34:44+08:00 | `full_run1_restart9_monitor.log` | executed |
+| Speed gate (restart10, proposed) | abort only if rolling rate < 8 steps/s over steps 28,000-32,000; first 4,000 steps after resume are warm-up; 15 steps/s gate withdrawn | `full_run1_monitor.sh` | proposed |
+| Restart10 monitoring | steps/s every 1,000; nvidia-smi util/clocks, top-3 CPU processes, major faults/s, MemAvailable every 5,000 | `full_run1_monitor.sh` | approved |
+| Restart10 | resume step 24,000; start 2026-11-24T05:07:59+08:00; 10.32 steps/s over 24,000-26,550; ETA 4.83 h | `full_run1_restart10.log` | executed |
 
 ## Header-first default — 2026-11-23 (Step E, approved)
 

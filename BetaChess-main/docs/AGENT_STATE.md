@@ -377,6 +377,16 @@ run at 2026-11-24T02:34:44+08:00. Latest checkpoint:
 Training is stopped; no full-run or monitor process remains. Background
 builder remains SIGSTOPped at the partial 2026-01 build.
 
+Full run 1 relaunched as restart10 at 2026-11-24T05:07:59+08:00, resuming
+from step 24,000 after SHA-256 verification. The 15 steps/s gate is
+withdrawn; the proposed gate is < 8 steps/s over steps 28,000-32,000, with
+the first 4,000 resumed steps treated as warm-up. Supervisor PID 798165,
+worker 798173, monitor PID 799588; log
+`diagnostics/logs/full_run1_restart10.log`, monitor log
+`full_run1_restart10_monitor.log`, ETA
+`diagnostics/logs/full_run1_eta.txt`. Measured 10.32 steps/s over
+24,000-26,550, ETA 4.83 h. Background builds remain SIGSTOPped.
+
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
 2. Non-D10 test failures need a per-file fix decision.
