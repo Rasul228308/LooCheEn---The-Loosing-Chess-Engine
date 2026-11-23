@@ -368,6 +368,18 @@ measurement outcomes, not production changes.
 | Shared header route | 20k blocks in 0.806 s: P1 5,577; top 644 (642 expected, 2 rowless extras); API gid 0 | `phase4_route_2025-11.json` | executed |
 | Native replay | none found; python-chess remains the replay path | `cProfile` top costs | executed |
 
+## Full run 1 — 2026-11-23 (approved, launched)
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Pool rows | 26,417,420 = 3,866,847 P1 2026-10 + 4,514,965 2025-11 + 13,146,506 new regular 07/08/09 + 890,074 old top v2 + 3,999,028 new top v2 07/08/09 | full-run dry run log | executed |
+| Optimizer steps | 206,000 = floor(2 * 26,417,420 / 256 / 1000) * 1000; sanity band 150,000-250,000 | `diagnostics/full_run1_driver.py` | approved |
+| Base | iter235, SHA-256 verified before launch | `model_data/current_net_b8c128_iter235.pth.tar` | executed |
+| Passes / order | 2 uniform passes without replacement, same seed as the pilots | `HumanRunConfig` | approved |
+| Optimizer | AdamW wd 0.01, LR 3e-4 constant after one 250-step warmup, clip 1.0, batch 256, AMP | driver + trainer | approved |
+| Milestones | every 10,000 steps, all kept; final `full1_iter1.pth.tar` + resume sidecar | trainer | approved |
+| Live abort floors | MemAvailable < 4 GB or `/mnt/c` free < 25 GB | sampler + batch scripts | approved |
+
 ## Header-first default — 2026-11-23 (Step E, approved)
 
 The Phase IV stop-loss (keep the full parser) is superseded by the user's Step

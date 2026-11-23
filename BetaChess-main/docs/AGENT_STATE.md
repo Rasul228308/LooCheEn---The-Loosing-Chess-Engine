@@ -314,6 +314,49 @@ these months, so it would drop frozen rows then crash. Shards and mask can
 run alone. Step 3 was not launched; data integrity is clean, tooling is not.
 
 
+Recovery Step 3-4 (2026-11-23): `postfilter_monthly_p1.py --rebuild-report`
+(commit `8aed436`) copies the original to `train.jsonl.gz.orig`, filters
+atomically, and regenerates `build_report.json` / `manifest.json` from the
+JSONL plus `selection.json`; invariant `selected == games_with_rows +
+zero_move_games` holds. Canary 2026-09 then 2026-08/07 in parallel produced
+4,359,164 / 4,414,574 / 4,372,768 filtered rows (games 87,587 / 89,188 /
+88,390; zero-move 74 / 71 / 55); frozen rows dropped 26,723 / 25,653 /
+25,870; `bad {}` each. Shards: 4,463,784,064 / 4,520,523,904 /
+4,477,714,560 state bytes, 0 illegal. Masks written. Logs
+`p4_{postfilter,shards,mask}_<month>.log`.
+Top stratum v2 for 2026-07/08/09 (header-first, casefold, disjoint from the
+month's regular selection, `--drop-frozen-eval`): 22,318 / 27,229 / 30,196
+games, 1,117,328 / 1,357,325 / 1,524,375 rows; top-mover rows 628,738 /
+781,887 / 904,639. Shards/masks built; logs `p5_build_top_v2_<m>.log`,
+`p5_shards_top_v2_<m>.log`, `p5_mask_top_v2_<m>.log`.
+Integrity verifier `tools/human_preflight/monthly/verify_pool.py` (originally
+commit `d6b79f3`; commit `38c2601` adds `--top-pool`, which allows the 50
+acquisition-meta accounts in top-stratum rows while still enforcing API-gid,
+held-out, bot and frozen gates). Final six-pool run PASS:
+`diagnostics/logs/p4_integrity_gates.json`. Rows == shard manifest ==
+`_COMPLETE` == mask == build report == verification for every pool; duplicate
+legal indices 0; all 15 cross-pool gid overlaps 0; held-out 0; bot 0;
+frozen 0.
+
+Full run 1 launched 2026-11-23 22:43 +0800 under `nice -n 10`
+(`diagnostics/full_run1_driver.py`, supervisor PID 724651, worker 724652;
+log `diagnostics/logs/full_run1.log`). Base iter235 SHA-256 verified. Pool =
+P1 2026-10 + 2025-11 + 2026-07/08/09 regular + top v2 2025-11/2026-10 +
+2026-07/08/09 = 26,417,420 rows; dry run PSS 1.20 GB. Steps 206,000
+(`floor(2*rows/256/1000)*1000`, inside 150k-250k); 2 passes, batch 256,
+LR 3e-4 with 250-step warmup, `legal_mass_lambda=1.0`, multiplier 1.0,
+milestones every 10,000 (kept), crash checkpoint every 500, probe every
+5,000, prefix `full1_`. Supervisor retries at most twice. Memory sampler PID
+642292 appends to `diagnostics/logs/p4_mem_batch1.log`; abort thresholds
+MemAvailable < 4 GB or `/mnt/c` free < 25 GB.
+Background builder PID 725026 (`diagnostics/build_remaining_months.sh`, log
+`diagnostics/logs/p6_remaining_months.log`, status
+`p4_remaining_months_status.txt`) builds the seven remaining regular P1
+pools: 2025-12, 2026-01..06. Those dump dirs had no `games_meta.jsonl`, so
+the script runs `parse_month.py` first, then select/build/postfilter
+(`--rebuild-report`)/shards/mask, sequentially at nice 10 with
+`timeout 5400` per stage. Top strata for those months are deferred.
+
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
 2. Non-D10 test failures need a per-file fix decision.
