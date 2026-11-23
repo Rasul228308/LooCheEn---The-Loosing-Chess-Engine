@@ -22,9 +22,11 @@ quantization step is 1/255 ~= 0.0039 and is recorded in the numerical register.
 
 from __future__ import annotations
 
+import ctypes
 import gzip
 import hashlib
 import json
+import mmap
 import os
 import random
 import shutil
@@ -273,6 +275,31 @@ def _shard_rows(out_dir, *, max_rows: int | None = None) -> tuple[Path, int]:
     return out, rows
 
 
+_MADV_RANDOM = 1
+_libc = ctypes.CDLL(None, use_errno=True)
+_libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+_libc.madvise.restype = ctypes.c_int
+
+
+def _advise_random(arr) -> None:
+    """Disable kernel readahead for a memmap accessed in random row order.
+
+    Without this, each 1 KB row touched at a random offset faults in a large
+    readahead window; on a pool larger than page cache that multiplies disk
+    traffic by ~100x and stalls the loader.
+    """
+    if not isinstance(arr, np.memmap):
+        return
+    try:
+        addr = int(arr.ctypes.data)
+        start = addr - (addr % mmap.PAGESIZE)
+        _libc.madvise(ctypes.c_void_p(start),
+                      ctypes.c_size_t(int(arr.nbytes) + addr - start),
+                      _MADV_RANDOM)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def open_pool(
     out_dir,
     *,
@@ -294,6 +321,8 @@ def open_pool(
     states = _load("states")[:rows]
     legal_row_ptr = _load("legal_row_ptr")[: rows + 1]
     legal_indices = _load("legal_indices")
+    _advise_random(states)
+    _advise_random(legal_indices)
     return ColumnarData(
         states=states,
         policy_indices=np.asarray(_load("moves")[:rows], dtype=np.int64),
