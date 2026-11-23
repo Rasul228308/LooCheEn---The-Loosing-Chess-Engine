@@ -876,6 +876,9 @@ def train(net, dataset, iteration=0, cfg=None):
             # a fresh one, so the saved epoch cursor must not skip the loop.
             print("[Crash] lazy pool: restarting block-shuffle pass order", flush=True)
             start_epoch = 0
+            # The old stream position does not apply to the fresh block order;
+            # skipping 21,998 batches here delayed step 1 by nine minutes.
+            _resumed_batches_consumed = 0
         _hit_max_steps = False
         _milestones = {int(s) for s in (getattr(hr, "milestone_steps", ()) or ())}
 
