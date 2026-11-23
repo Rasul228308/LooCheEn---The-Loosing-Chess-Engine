@@ -1,5 +1,6 @@
 """BetaChess data loading — NPZ/pickle shards, Lichess state, dataset classes."""
 
+import contextlib
 import json
 import os
 import random
@@ -1549,6 +1550,19 @@ def _array_view(array):
     return np.ascontiguousarray(array)
 
 
+def _pread_source(array):
+    """Exact-offset reader for a memmap, with kernel read-ahead disabled."""
+    if not isinstance(array, np.memmap):
+        return None
+    path = getattr(array, "filename", None)
+    if not path:
+        return None
+    fd = os.open(path, os.O_RDONLY)
+    with contextlib.suppress(AttributeError, OSError):
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+    return fd, int(getattr(array, "offset", 0)), int(array.strides[0])
+
+
 class UniformPassSampler(torch.utils.data.Sampler[int]):
     """Uniform permutation per pass, seed = base_seed + pass_index.
 
@@ -1724,6 +1738,10 @@ class BoardData:
         self._chunk_rows = 512
         self._chunk_cache_limit = 64
         self._chunk_cache = {} if self.X_u8 is not None and isinstance(states, np.memmap) else None
+        self._states_pread = _pread_source(states) if self._chunk_cache is not None else None
+        self._states_tail = tuple(int(x) for x in states.shape[1:])
+        self._legal_pread = _pread_source(cd.legal_indices)
+        self._legal_dtype = np.dtype(cd.legal_indices.dtype) if self._legal_pread else None
         return self
 
     def _chunk_for(self, idx):
@@ -1732,10 +1750,24 @@ class BoardData:
         if hit is not None:
             return hit
         end = min(start + self._chunk_rows, len(self))
-        x_chunk = self.X_u8[start:end].clone()
+        if self._states_pread is not None:
+            fd, offset, row_bytes = self._states_pread
+            raw = os.pread(fd, (end - start) * row_bytes, offset + start * row_bytes)
+            x_chunk = torch.from_numpy(
+                np.frombuffer(raw, dtype=np.uint8).reshape((end - start,) + self._states_tail)
+            ).clone()
+        else:
+            x_chunk = self.X_u8[start:end].clone()
         if self.legal_indices is not None:
             ls, le = int(self.legal_row_ptr[start]), int(self.legal_row_ptr[end])
-            legal_chunk = self.legal_indices[ls:le].clone()
+            if self._legal_pread is not None:
+                fd, offset, item_bytes = self._legal_pread
+                raw = os.pread(fd, (le - ls) * item_bytes, offset + ls * item_bytes)
+                legal_chunk = torch.from_numpy(
+                    np.frombuffer(raw, dtype=self._legal_dtype).copy()
+                )
+            else:
+                legal_chunk = self.legal_indices[ls:le].clone()
             ptr_chunk = self.legal_row_ptr[start : end + 1].clone() - ls
         else:
             legal_chunk = None

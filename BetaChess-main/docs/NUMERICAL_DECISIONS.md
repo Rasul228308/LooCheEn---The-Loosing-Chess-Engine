@@ -378,6 +378,7 @@ measurement outcomes, not production changes.
 | Passes / order | 2 passes; per pass shuffle 512-row chunk order with seed = base + pass, shuffle rows inside each chunk; each row exactly once per pass. Deviates from D6 exact-uniform order; approved 2026-11-24 | `data_loader.py:BlockShuffleSampler` | approved |
 | Chunk size | 512 contiguous rows; matching states, legal CSR, and row_ptr loaded together, zero-based, released after use | `data_loader.py:BoardData._chunk_for`, `human_shards.py:chunk_spans` | approved |
 | Chunk buffer | 512 chunks shuffled per buffer (~262,144 rows); at most 64 cached chunks per shard directory | `BlockShuffleSampler`, `BoardData._chunk_cache_limit` | approved |
+| Chunk I/O | exact `os.pread` of each 512-row chunk with `POSIX_FADV_RANDOM`; no mmap fault path, so kernel `read_ahead_kb=8192` cannot over-read | `data_loader.py:_pread_source`, `BoardData._chunk_for` | approved 2026-11-24 |
 | Optimizer | AdamW wd 0.01, LR 3e-4 constant after one 250-step warmup, clip 1.0, batch 256, AMP | driver + trainer | approved |
 | Milestones | every 10,000 steps, all kept; final `full1_iter1.pth.tar` + resume sidecar | trainer | approved |
 | Live abort floors | MemAvailable < 4 GB or `/mnt/c` free < 25 GB | sampler + batch scripts | approved |
