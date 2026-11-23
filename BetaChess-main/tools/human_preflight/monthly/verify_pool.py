@@ -69,7 +69,7 @@ def jsonl_files(pool: Path) -> list[Path]:
 
 
 def scan_rows(path: Path, frozen: set[str], api_accounts: set[str], api_ids: set[str],
-              train_gates: bool) -> tuple[int, set[str]]:
+              train_gates: bool, check_api_accounts: bool = True) -> tuple[int, set[str]]:
     rows = 0
     gids: set[str] = set()
     bad = {'api_account': 0, 'api_gid': 0, 'heldout': 0, 'bot': 0, 'frozen': 0}
@@ -82,7 +82,8 @@ def scan_rows(path: Path, frozen: set[str], api_accounts: set[str], api_ids: set
                 continue
             player = str(r['player'])
             opponent = str(r['opponent'])
-            if player.casefold() in api_accounts or opponent.casefold() in api_accounts:
+            if check_api_accounts and (player.casefold() in api_accounts
+                                       or opponent.casefold() in api_accounts):
                 bad['api_account'] += 1
             if r['game_id'] in api_ids:
                 bad['api_gid'] += 1
@@ -149,7 +150,7 @@ def check_shards(pool: Path, label: str, jsonl_rows: int) -> dict:
 
 
 def check_pool(pool: Path, label: str, frozen: set[str], api_accounts: set[str],
-               api_ids: set[str]) -> dict:
+               api_ids: set[str], check_api_accounts: bool = True) -> dict:
     train = pool / 'train.jsonl.gz'
     shard = pool / 'train_shards_u8'
     mask_p = shard / 'top_mover_mask.u8'
@@ -159,7 +160,8 @@ def check_pool(pool: Path, label: str, frozen: set[str], api_accounts: set[str],
             fail('missing', f'{label}:{p}')
             return {'label': label, 'error': 'missing'}
 
-    rows, gids = scan_rows(train, frozen, api_accounts, api_ids, train_gates=True)
+    rows, gids = scan_rows(train, frozen, api_accounts, api_ids, train_gates=True,
+                           check_api_accounts=check_api_accounts)
     shard_info = check_shards(pool, label, rows)
 
     mask = np.fromfile(mask_p, dtype=np.uint8)
@@ -219,6 +221,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--pool', action='append', required=True,
                     help='label=path (repeatable)')
+    ap.add_argument('--top-pool', action='append', default=[],
+                    help='label whose rows may involve API accounts, e.g. top_v2_2026-09; '
+                         'API gid/heldout/bot/frozen gates still apply')
     ap.add_argument('--out', type=Path, default=REPO / 'diagnostics/logs/p4_integrity_gates.json')
     args = ap.parse_args(argv)
 
@@ -236,7 +241,8 @@ def main(argv=None) -> int:
     results = []
     for label, pool in specs:
         print(f'[gate] {label} rows/mask/legal/api/heldout/bot/frozen')
-        results.append(check_pool(pool, label, frozen, api_accounts, api_ids))
+        results.append(check_pool(pool, label, frozen, api_accounts, api_ids,
+                                  check_api_accounts=label not in set(args.top_pool)))
 
     for i, a in enumerate(results):
         for b in results[i + 1:]:
