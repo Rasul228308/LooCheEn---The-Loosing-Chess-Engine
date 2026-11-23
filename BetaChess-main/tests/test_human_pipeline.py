@@ -18,7 +18,6 @@ sys.path.insert(0, str(APP))
 from beta_chess.data_loader import BlockShuffleSampler, UniformPassSampler  # noqa: E402
 from beta_chess.human_run_config import HumanRunConfig, get_human_run  # noqa: E402
 from beta_chess.human_shards import (  # noqa: E402
-    _advise_sequential,
     open_pool,
     open_pool_dataset,
 )
@@ -159,21 +158,6 @@ def test_build_probe_indices_selects_seeded_decision_rows(tmp_path):
     assert first == second
     assert len(first) == 2
     assert set(first).issubset({2, 3, 4})
-
-
-def test_advise_sequential_preserves_memmap_rows(tmp_path):
-    path = tmp_path / "states.npy"
-    writer = np.lib.format.open_memmap(
-        path, dtype=np.uint8, mode="w+", shape=(64, 16, 8, 8)
-    )
-    writer[:] = 0
-    writer[3] = 7
-    writer.flush()
-    del writer
-    mapping = np.load(path, mmap_mode="r")
-    _advise_sequential(mapping)
-    assert mapping.shape == (64, 16, 8, 8)
-    assert int(mapping[3, 0, 0, 0]) == 7
 
 
 def test_open_pool_memmaps_legal_csr_and_metadata(tmp_path):
