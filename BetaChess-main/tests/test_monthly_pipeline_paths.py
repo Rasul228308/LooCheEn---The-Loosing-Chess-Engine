@@ -22,7 +22,8 @@ MONTH = '2026-10'
 MOVES = '1. e4 e5 2. Nf3 Nc6'
 
 
-def _block(gid: str, white: str, black: str) -> str:
+def _block(gid: str, white: str, black: str, moves: str = MOVES) -> str:
+    body = f'{moves}\n' if moves else ''
     return (
         '[Event "Rated Antichess game"]\n'
         f'[Site "https://lichess.org/{gid}"]\n'
@@ -35,12 +36,12 @@ def _block(gid: str, white: str, black: str) -> str:
         '[WhiteElo "1900"]\n'
         '[BlackElo "1900"]\n'
         '\n'
-        f'{MOVES}\n'
+        f'{body}'
         '\n'
     )
 
 
-def _fixture(tmp_path: Path, games: int):
+def _fixture(tmp_path: Path, games: int, zero_move_last: bool = False):
     repo = tmp_path / 'repo'
     repo.mkdir()
     (repo / 'search_quality_suite.json').write_text(json.dumps({'positions': []}))
@@ -52,7 +53,11 @@ def _fixture(tmp_path: Path, games: int):
     root = tmp_path / 'datasets' / 'human_antichess_preflight'
     month_dir = root / 'monthly' / MONTH
     month_dir.mkdir(parents=True)
-    pgn = ''.join(_block(f'{i:08d}', f'user{i}', f'rival{i}') for i in range(games))
+    blocks = []
+    for i in range(games):
+        moves = '' if zero_move_last and i == games - 1 else MOVES
+        blocks.append(_block(f'{i:08d}', f'user{i}', f'rival{i}', moves))
+    pgn = ''.join(blocks)
     (month_dir / f'lichess_db_antichess_rated_{MONTH}.pgn.zst').write_bytes(zstd.compress(pgn.encode()))
 
     prepared = root / 'prepared'
@@ -87,8 +92,9 @@ def _patch(monkeypatch, repo: Path, root: Path) -> None:
     monkeypatch.setattr(bts, 'ROOT', root)
 
 
-def _build(monkeypatch, tmp_path: Path, games: int, out_arg: str) -> Path:
-    repo, root = _fixture(tmp_path, games)
+def _build(monkeypatch, tmp_path: Path, games: int, out_arg: str,
+           zero_move_last: bool = False) -> Path:
+    repo, root = _fixture(tmp_path, games, zero_move_last=zero_move_last)
     _patch(monkeypatch, repo, root)
     out = (tmp_path / out_arg).resolve()
     _write_selection(out, games)
@@ -151,3 +157,42 @@ def test_smoke_all_stages_200_games(tmp_path, monkeypatch):
     assert (out / 'selection.json').is_file()
     with gzip.open(out / 'train.jsonl.gz', 'rt') as fh:
         assert sum(1 for _ in fh) == verification['total_rows']
+
+
+def test_rebuild_report_fallback_zero_move(tmp_path, monkeypatch):
+    games = 200
+    out = _build(monkeypatch, tmp_path, games, 'fallback_pool', zero_move_last=True)
+    before = (out / 'train.jsonl.gz').read_bytes()
+    (out / 'build_report.json').replace(out / 'build_report.json.bak')
+    (out / 'manifest.json').replace(out / 'manifest.json.bak')
+
+    monkeypatch.chdir(tmp_path)
+    assert pfm.main(['--month', MONTH, '--out', 'fallback_pool', '--rebuild-report']) == 0
+
+    assert (out / 'train.jsonl.gz.orig').read_bytes() == before
+    verification = json.loads((out / 'verification.json').read_text())
+    assert verification['total_games'] == games - 1
+    assert verification['total_rows'] == (games - 1) * 4
+    assert verification['games_with_rows'] == games - 1
+    assert verification['zero_move_games'] == 1
+    assert verification['bad'] == {}
+
+    report = json.loads((out / 'build_report.json').read_text())
+    assert report['report_rebuilt_from_jsonl'] is True
+    assert report['selected_games'] == games
+    assert report['zero_move_games'] == 1
+    assert report['counters']['games_written'] == games - 1
+    assert report['counters']['no_human_rows'] == 1
+    assert report['row_counts_check']['train']['rows'] == (games - 1) * 4
+
+    manifest = json.loads((out / 'manifest.json').read_text())
+    assert manifest['counts'] == {'games': games - 1, 'rows': (games - 1) * 4}
+    assert manifest['report_rebuilt_from_jsonl'] is True
+    for name in ('build_report.json.sha256', 'manifest.json.sha256', 'verification.json.sha256'):
+        assert (out / name).is_file()
+
+    assert hsb.main(['--source', 'fallback_pool/train.jsonl.gz',
+                     '--out', 'fallback_pool/train_shards_u8']) == 0
+    bts.mask_only(Path('fallback_pool'), sources=[Path('fallback_pool/train.jsonl.gz')],
+                  mask_out=Path('fallback_pool/train_shards_u8'))
+    assert len((out / 'train_shards_u8' / 'top_mover_mask.u8').read_bytes()) == (games - 1) * 4

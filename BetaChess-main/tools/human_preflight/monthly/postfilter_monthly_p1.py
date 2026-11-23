@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import json
 import os
+import shutil
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -61,12 +62,17 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--month', default='2026-10')
     ap.add_argument('--out', type=Path, default=None)
+    ap.add_argument('--rebuild-report', action='store_true',
+                    help='rebuild build_report.json and manifest.json from the row JSONL')
     args = ap.parse_args(argv)
     OUT = (args.out or ROOT / 'prepared' / f'monthly_p1_{args.month}_optionB').expanduser().resolve()
     VERSION = f'monthly-p1-{args.month}-optionB-v1'
     frozen = frozen_keys()
     train = OUT / 'train.jsonl.gz'
+    orig = OUT / 'train.jsonl.gz.orig'
     tmp = OUT / 'train.jsonl.gz.tmp'
+    if args.rebuild_report and not orig.exists():
+        shutil.copy2(train, orig)
     dropped = 0
     kept = 0
     dropped_games = set()
@@ -96,6 +102,8 @@ def main(argv=None) -> int:
     seen_rows = set()
     games_seen = defaultdict(set)
     gid_files = defaultdict(set)
+    game_rows = Counter()
+    game_first = {}
     bad = Counter()
     api_accounts = {a['id'] for a in json.loads((ROOT / 'raw' / 'acquisition_meta.json').read_text())['accounts']}
     api_report = json.loads((
@@ -120,6 +128,8 @@ def main(argv=None) -> int:
                 seen_rows.add(r['row_id'])
                 gid = r['game_id']
                 gid_files[gid].add(split)
+                game_rows[gid] += 1
+                game_first.setdefault(gid, r)
                 if gid not in games_seen[split]:
                     games_seen[split].add(gid)
                     games_by_file[split] += 1
@@ -160,6 +170,18 @@ def main(argv=None) -> int:
                     bad['wdl_mismatch'] += 1
 
     cross_split = {g: sorted(v) for g, v in gid_files.items() if len(v) > 1}
+    selection = json.loads((OUT / 'selection.json').read_text())
+    sel_gids = {g['gid'] for g in selection['games']}
+    row_gids = set(gid_files)
+    if selection['selected'] != len(sel_gids):
+        raise SystemExit(f'selection count mismatch: selected={selection["selected"]} '
+                         f'unique={len(sel_gids)}')
+    if not row_gids <= sel_gids:
+        raise SystemExit(f'row gids outside selection: {len(row_gids - sel_gids)}')
+    zero_move = len(sel_gids - row_gids)
+    if selection['selected'] != len(row_gids) + zero_move:
+        raise SystemExit(f'games_selected != games_with_rows + zero_move_games: '
+                         f'{selection["selected"]} != {len(row_gids)} + {zero_move}')
     out = {
         'version': VERSION,
         'postfilter': {
@@ -171,6 +193,8 @@ def main(argv=None) -> int:
         'games_by_file': dict(games_by_file),
         'total_rows': sum(rows_by_file.values()),
         'total_games': sum(games_by_file.values()),
+        'games_with_rows': len(row_gids),
+        'zero_move_games': zero_move,
         'rows_by_band': {f'{k[0]}:{k[1]}': v for k, v in sorted(rows_by_band.items())},
         'games_by_band': {f'{k[0]}:{k[1]}': v for k, v in sorted(games_by_band.items())},
         'rows_by_speed': {f'{k[0]}:{k[1]}': v for k, v in sorted(rows_by_speed.items())},
@@ -189,37 +213,135 @@ def main(argv=None) -> int:
     }
     (OUT / 'verification.json').write_text(json.dumps(out, indent=2) + '\n')
 
-    report = json.loads((OUT / 'build_report.json').read_text())
-    report['counters']['frozen_train_rows_dropped'] = dropped
-    report['counters']['games_written'] = sum(games_by_file.values())
-    report['rows_by_file'] = dict(rows_by_file)
-    report['games_by_file'] = dict(games_by_file)
-    report['rows_by_band'] = out['rows_by_band']
-    report['games_by_band'] = out['games_by_band']
-    report['rows_by_speed'] = out['rows_by_speed']
-    report['games_by_speed'] = out['games_by_speed']
-    report['terminations'] = out['terminations']
-    report['distinct_accounts'] = len(accounts)
-    report['distinct_movers_by_file'] = out['distinct_movers_by_file']
-    report['frozen_eval'] = {
-        'keys': len(frozen),
-        'hits_by_file': out['frozen_eval']['hits_by_file'],
-        'train_dropped': dropped,
-        'note': 'exact frozen input keys removed from train; hits remain in evaluation splits',
-    }
-    report['files'] = out['files']
-    report['row_counts_check'] = {
-        s: {'rows': rows_by_file[s], 'file': out['files'][s]}
-        for s in ('train', 'validation', 'account_validation', 'both_heldout')
-    }
-    (OUT / 'build_report.json').write_text(json.dumps(report, indent=2) + '\n')
-    (OUT / 'build_report.json.sha256').write_text(sha256_file(OUT / 'build_report.json') + '  build_report.json\n')
-    manifest = json.loads((OUT / 'manifest.json').read_text())
-    manifest['files'] = out['files']
-    manifest['counts'] = {'games': sum(games_by_file.values()), 'rows': sum(rows_by_file.values())}
-    (OUT / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    (OUT / 'manifest.json.sha256').write_text(sha256_file(OUT / 'manifest.json') + '  manifest.json\n')
-    (OUT / 'verification.json.sha256').write_text(sha256_file(OUT / 'verification.json') + '  verification.json\n')
+    if args.rebuild_report:
+        sel_by_gid = {g['gid']: g for g in selection['games']}
+        accepted = []
+        for gid in sorted(game_rows):
+            r = game_first[gid]
+            meta = sel_by_gid[gid]
+            accepted.append({
+                'game_id': gid,
+                'split': r['split'],
+                'class': meta['class'],
+                'rows': game_rows[gid],
+                'speed': meta['speed'],
+                'termination': r['termination'],
+                'opponent_is_bot': bool(r['opponent_is_bot']),
+            })
+        accepted_sha = hashlib.sha256(
+            json.dumps(sorted(accepted, key=lambda x: x['game_id']), sort_keys=True).encode()
+        ).hexdigest()
+        source = ROOT / 'monthly' / args.month / f'lichess_db_antichess_rated_{args.month}.pgn.zst'
+        row_counts = {
+            s: {'rows': rows_by_file[s], 'file': out['files'][s]}
+            for s in ('train', 'validation', 'account_validation', 'both_heldout')
+        }
+        report = {
+            'version': VERSION,
+            'source': {
+                'path': rel_path(source),
+                'bytes': source.stat().st_size,
+                'sha256': sha256_file(source),
+            },
+            'selection': {
+                'path': rel_path(OUT / 'selection.json'),
+                'sha256': sha256_file(OUT / 'selection.json'),
+            },
+            'admission': selection.get('admission', ''),
+            'row_schema': 'move_index omitted; action encoded at load from move_uci; cap 120 human rows/game',
+            'counters': {
+                'games_written': len(row_gids),
+                'no_human_rows': zero_move,
+                'frozen_train_rows_dropped': dropped,
+                'frozen_train_games_affected': len(dropped_games),
+            },
+            'selected_games': selection['selected'],
+            'selection_missing': 0,
+            'zero_move_games': zero_move,
+            'games_by_file': out['games_by_file'],
+            'rows_by_file': out['rows_by_file'],
+            'games_by_band': out['games_by_band'],
+            'rows_by_band': out['rows_by_band'],
+            'games_by_speed': out['games_by_speed'],
+            'rows_by_speed': out['rows_by_speed'],
+            'terminations': out['terminations'],
+            'distinct_accounts': len(accounts),
+            'distinct_movers_by_file': out['distinct_movers_by_file'],
+            'frozen_eval': {
+                'keys': len(frozen),
+                'hits_by_file': out['frozen_eval']['hits_by_file'],
+                'train_dropped': dropped,
+                'note': 'exact frozen input keys removed from train; hits remain in evaluation splits',
+            },
+            'files': out['files'],
+            'row_counts_check': row_counts,
+            'accepted_games_sha256': accepted_sha,
+            'accepted_games_sha256_basis': 'postfiltered_row_files',
+            'row_files_reselected': True,
+            'report_rebuilt_from_jsonl': True,
+            'training': False,
+            'smoke': False,
+            'production_changes': False,
+        }
+        (OUT / 'build_report.json').write_text(json.dumps(report, indent=2) + '\n')
+        (OUT / 'build_report.json.sha256').write_text(
+            sha256_file(OUT / 'build_report.json') + '  build_report.json\n')
+        manifest = {
+            'manifest_version': VERSION,
+            'status': 'P1_ROW_FILES_BUILT_NOT_TRAINED',
+            'source_month': args.month,
+            'selection_sha256': sha256_file(OUT / 'selection.json'),
+            'files': out['files'],
+            'counts': {'games': len(row_gids), 'rows': sum(rows_by_file.values())},
+            'splits': {
+                'train': 'T_train + game_split=train',
+                'validation': 'T_train + game_split=validation',
+                'account_validation': 'V1_one held-out accounts',
+                'both_heldout': 'V2_both held-out accounts',
+            },
+            'row_id_format': 'sha256(game_id|ply|input_key|move_uci)',
+            'zero_move_games': zero_move,
+            'report_rebuilt_from_jsonl': True,
+            'training': False,
+        }
+        (OUT / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        (OUT / 'manifest.json.sha256').write_text(
+            sha256_file(OUT / 'manifest.json') + '  manifest.json\n')
+    else:
+        report = json.loads((OUT / 'build_report.json').read_text())
+        report['counters']['frozen_train_rows_dropped'] = dropped
+        report['counters']['games_written'] = sum(games_by_file.values())
+        report['rows_by_file'] = dict(rows_by_file)
+        report['games_by_file'] = dict(games_by_file)
+        report['rows_by_band'] = out['rows_by_band']
+        report['games_by_band'] = out['games_by_band']
+        report['rows_by_speed'] = out['rows_by_speed']
+        report['games_by_speed'] = out['games_by_speed']
+        report['terminations'] = out['terminations']
+        report['distinct_accounts'] = len(accounts)
+        report['distinct_movers_by_file'] = out['distinct_movers_by_file']
+        report['frozen_eval'] = {
+            'keys': len(frozen),
+            'hits_by_file': out['frozen_eval']['hits_by_file'],
+            'train_dropped': dropped,
+            'note': 'exact frozen input keys removed from train; hits remain in evaluation splits',
+        }
+        report['files'] = out['files']
+        report['row_counts_check'] = {
+            s: {'rows': rows_by_file[s], 'file': out['files'][s]}
+            for s in ('train', 'validation', 'account_validation', 'both_heldout')
+        }
+        (OUT / 'build_report.json').write_text(json.dumps(report, indent=2) + '\n')
+        (OUT / 'build_report.json.sha256').write_text(
+            sha256_file(OUT / 'build_report.json') + '  build_report.json\n')
+        manifest = json.loads((OUT / 'manifest.json').read_text())
+        manifest['files'] = out['files']
+        manifest['counts'] = {'games': sum(games_by_file.values()), 'rows': sum(rows_by_file.values())}
+        (OUT / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        (OUT / 'manifest.json.sha256').write_text(
+            sha256_file(OUT / 'manifest.json') + '  manifest.json\n')
+    (OUT / 'verification.json.sha256').write_text(
+        sha256_file(OUT / 'verification.json') + '  verification.json\n')
     print(json.dumps(out, indent=2))
     return 0
 
