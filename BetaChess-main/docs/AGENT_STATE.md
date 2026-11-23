@@ -357,6 +357,26 @@ the script runs `parse_month.py` first, then select/build/postfilter
 (`--rebuild-report`)/shards/mask, sequentially at nice 10 with
 `timeout 5400` per stage. Top strata for those months are deferred.
 
+Full run 1 was stopped twice for slow data loading and restarted from the
+newest crash checkpoint. Changes landed on 2026-11-24:
+`BlockShuffleSampler` (512-row chunks, 512-chunk shuffle buffer; replaces
+exact-uniform D6 order), `BoardData` 512-row chunk cache, exact `pread` of
+chunk bytes with `POSIX_FADV_RANDOM` (kernel read-ahead on this 8 MB
+read-ahead device caused 100x amplification), and a lazy-pool resume fix
+that no longer skips 21,998 batches when the block-shuffle order restarts.
+Commits `f102215`, `6dd86ed`, `bcc3978`, `d54ed03`, `f829416`, `41bd213`.
+Loader benchmark: 37.86 batches/s, 9,691 rows/s, PSS 3.5 GB, 3 major
+faults/s over 2,000 batches.
+
+Restart9 resumed at 22,000 and reached 24,020 at 11.23 steps/s (rolling),
+below the user's 15 steps/s gate. Monitor wrote
+`diagnostics/logs/full_run1_status.txt` (`ABORT speed_gate`) and stopped the
+run at 2026-11-24T02:34:44+08:00. Latest checkpoint:
+`model_data/crash_resume_iter1.pth.tar`, optimizer step 24,000, sha256
+`359bb7e8277d4b311ebc7dc456fae7d8a66ae7017714f05169c509bc27de9569`.
+Training is stopped; no full-run or monitor process remains. Background
+builder remains SIGSTOPped at the partial 2026-01 build.
+
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
 2. Non-D10 test failures need a per-file fix decision.

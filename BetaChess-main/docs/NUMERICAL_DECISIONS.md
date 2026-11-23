@@ -382,6 +382,11 @@ measurement outcomes, not production changes.
 | Optimizer | AdamW wd 0.01, LR 3e-4 constant after one 250-step warmup, clip 1.0, batch 256, AMP | driver + trainer | approved |
 | Milestones | every 10,000 steps, all kept; final `full1_iter1.pth.tar` + resume sidecar | trainer | approved |
 | Live abort floors | MemAvailable < 4 GB or `/mnt/c` free < 25 GB | sampler + batch scripts | approved |
+| Loader order (superseded D6 order) | block-shuffle: 512-row contiguous chunks, 512-chunk shuffle buffer, chunk order seed = base + pass, rows shuffled inside each chunk | `data_loader.py:BlockShuffleSampler`; deviation registered 2026-11-24 | approved |
+| Chunk read path | exact 512-row `pread` of states and legal CSR with `POSIX_FADV_RANDOM`; no kernel read-ahead | `data_loader.py:_chunk_for` | approved |
+| Resume batch skip | lazy-pool restart uses `_resumed_batches_consumed=0`; optimizer step retains checkpoint value | `trainer.py` crash-resume block | approved |
+| Speed gate | abort if rolling steps/s < 15 over first 2,000 resumed steps; write `full_run1_status.txt` | `diagnostics/full_run1_monitor.sh` | executed |
+| Speed gate result | aborted at step 24,020, 11.23 steps/s, 2026-11-24T02:34:44+08:00 | `full_run1_restart9_monitor.log` | executed |
 
 ## Header-first default — 2026-11-23 (Step E, approved)
 
