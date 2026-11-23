@@ -127,7 +127,9 @@ def test_build_probe_indices_selects_seeded_decision_rows(tmp_path):
 
 def test_advise_random_preserves_memmap_rows(tmp_path):
     path = tmp_path / "states.npy"
-    writer = np.memmap(path, dtype=np.uint8, mode="w+", shape=(64, 16, 8, 8))
+    writer = np.lib.format.open_memmap(
+        path, dtype=np.uint8, mode="w+", shape=(64, 16, 8, 8)
+    )
     writer[:] = 0
     writer[3] = 7
     writer.flush()
