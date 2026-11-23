@@ -1572,6 +1572,53 @@ class UniformPassSampler(torch.utils.data.Sampler[int]):
         return self.num_rows
 
 
+class BlockShuffleSampler(torch.utils.data.Sampler[int]):
+    """Block-shuffle permutation per pass, seed = base_seed + pass_index.
+
+    Rows are grouped into contiguous chunks (normally 512 rows) that never
+    cross a shard-directory boundary. Each pass shuffles chunk order, fills a
+    buffer of ``buffer_chunks`` chunks, then emits those chunks in random order
+    with rows shuffled inside each chunk. This keeps each 512-row read hot for
+    its two batches and visits every row exactly once per pass (D6 deviation:
+    order is block-shuffled, not a global uniform permutation).
+    """
+
+    def __init__(
+        self,
+        chunk_spans: list[tuple[int, int]],
+        base_seed: int,
+        *,
+        buffer_chunks: int = 512,
+    ):
+        self.chunk_spans = [(int(a), int(b)) for a, b in chunk_spans if int(b) > int(a)]
+        if not self.chunk_spans:
+            raise ValueError("BlockShuffleSampler needs at least one non-empty chunk")
+        self.base_seed = int(base_seed)
+        self.buffer_chunks = int(buffer_chunks)
+        if self.buffer_chunks <= 0:
+            raise ValueError("buffer_chunks must be positive")
+        self.num_rows = sum(b - a for a, b in self.chunk_spans)
+        self._pass_index = 0
+
+    def __iter__(self):
+        seed = self.base_seed + self._pass_index
+        self._pass_index += 1
+        rng = np.random.default_rng(seed)
+        order = rng.permutation(len(self.chunk_spans))
+        for pos in range(0, len(order), self.buffer_chunks):
+            batch = order[pos : pos + self.buffer_chunks]
+            # Emit one chunk at a time so a worker keeps each 512-row read in
+            # RAM for the two batches it produces; row order inside the chunk
+            # is shuffled, chunk order inside the buffer is shuffled.
+            for j in batch:
+                rows = np.arange(*self.chunk_spans[int(j)], dtype=np.int64)
+                rng.shuffle(rows)
+                yield from rows.tolist()
+
+    def __len__(self):
+        return self.num_rows
+
+
 class BoardData:
     """PyTorch Dataset wrapping training positions as contiguous tensors.
 
@@ -1671,7 +1718,33 @@ class BoardData:
             if cd.legal_row_ptr is not None else None
         )
         self.augment_symmetry = augment_symmetry
+        # Block-shuffle loader: keep a small per-shard LRU of contiguous
+        # state/legal chunks so each random row draw hits RAM instead of a
+        # cold 1 KB disk read. Only the uint8 human path uses this.
+        self._chunk_rows = 512
+        self._chunk_cache_limit = 64
+        self._chunk_cache = {} if self.X_u8 is not None and isinstance(states, np.memmap) else None
         return self
+
+    def _chunk_for(self, idx):
+        start = (int(idx) // self._chunk_rows) * self._chunk_rows
+        hit = self._chunk_cache.get(start)
+        if hit is not None:
+            return hit
+        end = min(start + self._chunk_rows, len(self))
+        x_chunk = self.X_u8[start:end].clone()
+        if self.legal_indices is not None:
+            ls, le = int(self.legal_row_ptr[start]), int(self.legal_row_ptr[end])
+            legal_chunk = self.legal_indices[ls:le].clone()
+            ptr_chunk = self.legal_row_ptr[start : end + 1].clone() - ls
+        else:
+            legal_chunk = None
+            ptr_chunk = None
+        hit = (start, end, x_chunk, legal_chunk, ptr_chunk)
+        if len(self._chunk_cache) >= self._chunk_cache_limit:
+            self._chunk_cache.pop(next(iter(self._chunk_cache)))
+        self._chunk_cache[start] = hit
+        return hit
 
     def __len__(self):
         return len(self.X) if self.X is not None else len(self.X_u8)
@@ -1690,17 +1763,37 @@ class BoardData:
                 "(flip_policy_lr is broken); re-enable after implementing the remap"
             )
         if self.X_u8 is not None:
-            x = self.X_u8[idx].float()
-            x[_U8_HALFMOVE_CHANNEL] /= _U8_HALFMOVE_SCALE
+            if self._chunk_cache is not None:
+                start, _end, x_chunk, legal_chunk, ptr_chunk = self._chunk_for(idx)
+                rel = int(idx) - start
+                x = x_chunk[rel].float()
+                x[_U8_HALFMOVE_CHANNEL] /= _U8_HALFMOVE_SCALE
+                if legal_chunk is not None:
+                    ls, le = int(ptr_chunk[rel]), int(ptr_chunk[rel + 1])
+                    legal_idx = legal_chunk[ls:le]
+                    legal_ptr = torch.tensor([0, le - ls], dtype=torch.int64)
+                else:
+                    legal_idx = torch.empty(0, dtype=torch.int64)
+                    legal_ptr = torch.tensor([0, 0], dtype=torch.int64)
+            else:
+                x = self.X_u8[idx].float()
+                x[_U8_HALFMOVE_CHANNEL] /= _U8_HALFMOVE_SCALE
+                if self.legal_indices is not None:
+                    ls, le = int(self.legal_row_ptr[idx]), int(self.legal_row_ptr[idx + 1])
+                    legal_idx = self.legal_indices[ls:le]
+                    legal_ptr = torch.tensor([0, le - ls], dtype=torch.int64)
+                else:
+                    legal_idx = torch.empty(0, dtype=torch.int64)
+                    legal_ptr = torch.tensor([0, 0], dtype=torch.int64)
         else:
             x = self.X[idx]
-        if self.legal_indices is not None:
-            ls, le = int(self.legal_row_ptr[idx]), int(self.legal_row_ptr[idx + 1])
-            legal_idx = self.legal_indices[ls:le]
-            legal_ptr = torch.tensor([0, le - ls], dtype=torch.int64)
-        else:
-            legal_idx = torch.empty(0, dtype=torch.int64)
-            legal_ptr = torch.tensor([0, 0], dtype=torch.int64)
+            if self.legal_indices is not None:
+                ls, le = int(self.legal_row_ptr[idx]), int(self.legal_row_ptr[idx + 1])
+                legal_idx = self.legal_indices[ls:le]
+                legal_ptr = torch.tensor([0, le - ls], dtype=torch.int64)
+            else:
+                legal_idx = torch.empty(0, dtype=torch.int64)
+                legal_ptr = torch.tensor([0, 0], dtype=torch.int64)
         return (
             x,
             self.policy_indices[s:e],

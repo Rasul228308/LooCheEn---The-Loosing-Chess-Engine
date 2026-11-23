@@ -404,6 +404,19 @@ class HumanPoolDataset:
                 counts[int(code)] = counts.get(int(code), 0) + int(count)
         return counts
 
+    def chunk_spans(self, chunk_rows: int = 512) -> list[tuple[int, int]]:
+        """Contiguous chunks in global row space; never cross a dir boundary."""
+        step = int(chunk_rows)
+        if step <= 0:
+            raise ValueError("chunk_rows must be positive")
+        spans = []
+        for spec, offset in zip(self._specs, self._offsets[:-1], strict=False):
+            rows = int(spec["rows"])
+            base = int(offset)
+            for start in range(0, rows, step):
+                spans.append((base + start, base + min(start + step, rows)))
+        return spans
+
     def _ensure_cache(self):
         pid = os.getpid()
         if self._cache is not None and self._cache_pid == pid:

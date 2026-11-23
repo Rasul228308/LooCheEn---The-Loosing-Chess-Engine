@@ -39,10 +39,10 @@ from beta_chess.checkpoint import (
 from beta_chess.curriculum import get_curriculum_fraction_limits
 from beta_chess.data_loader import (
     SOURCE_CODES,
+    BlockShuffleSampler,
     BoardData,
     ColumnarData,
     SourceQuotaBatchSampler,
-    UniformPassSampler,
     _cap_columnar,
     _cap_rows,
     _coerce_dataset_rows,
@@ -714,8 +714,15 @@ def train(net, dataset, iteration=0, cfg=None):
 
     _train_sampler = None
     if _lazy_pool:
-        # D6: uniform without replacement per pass; seed = shuffle_seed + pass.
-        _train_sampler = UniformPassSampler(len(train_set), base_seed=int(hr.shuffle_seed))
+        # Block-shuffled pass: 512-row chunks, 512-chunk shuffle buffer.
+        # Seed = shuffle_seed + pass. Deviation from D6 exact-uniform order;
+        # coverage is still each row exactly once per pass.
+        _chunk_spans = train_set.chunk_spans(512)
+        _train_sampler = BlockShuffleSampler(
+            _chunk_spans,
+            base_seed=int(hr.shuffle_seed),
+            buffer_chunks=512,
+        )
         _batch_sampler = BatchSampler(_train_sampler, batch_size, drop_last=True)
         train_loader = DataLoader(
             train_set,

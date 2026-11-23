@@ -266,7 +266,7 @@ below are **proposed** unless marked approved. Defaults live in
 | Preflight hard floor | 2.0 GiB above resident legal+weights+metadata | `human_run_config.py:preflight_hard_floor_gb` | proposed |
 | Guard byte source | manifest `states_bytes`; actual file sizes for legal CSR, weights, metadata | `memory_guard.py:pool_byte_sums` | executed |
 | Model params | 2,743,821 (existing default retained) | `memory_guard.py:estimate_peak_gb` | proposed |
-| Passes | 2, uniform without replacement, seed = base + pass | D6 / `data_loader.py:UniformPassSampler` | approved |
+| Passes | 2 passes; block-shuffled chunks under Full run 1 (D6 exact-uniform amended 2026-11-24) | D6 / `data_loader.py:BlockShuffleSampler` | approved |
 | Train fraction | 1.0, no validation loader | D2 / `trainer.py` lazy branch | approved |
 | Probe rows | 20,000 seeded decision rows | D3 / `trainer.py:build_probe_indices` | approved |
 | Probe cadence | every 5,000 steps, log-only | D3 / `trainer.py` | approved |
@@ -375,7 +375,9 @@ measurement outcomes, not production changes.
 | Pool rows | 26,417,420 = 3,866,847 P1 2026-10 + 4,514,965 2025-11 + 13,146,506 new regular 07/08/09 + 890,074 old top v2 + 3,999,028 new top v2 07/08/09 | full-run dry run log | executed |
 | Optimizer steps | 206,000 = floor(2 * 26,417,420 / 256 / 1000) * 1000; sanity band 150,000-250,000 | `diagnostics/full_run1_driver.py` | approved |
 | Base | iter235, SHA-256 verified before launch | `model_data/current_net_b8c128_iter235.pth.tar` | executed |
-| Passes / order | 2 uniform passes without replacement, same seed as the pilots | `HumanRunConfig` | approved |
+| Passes / order | 2 passes; per pass shuffle 512-row chunk order with seed = base + pass, shuffle rows inside each chunk; each row exactly once per pass. Deviates from D6 exact-uniform order; approved 2026-11-24 | `data_loader.py:BlockShuffleSampler` | approved |
+| Chunk size | 512 contiguous rows; matching states, legal CSR, and row_ptr loaded together, zero-based, released after use | `data_loader.py:BoardData._chunk_for`, `human_shards.py:chunk_spans` | approved |
+| Chunk buffer | 512 chunks shuffled per buffer (~262,144 rows); at most 64 cached chunks per shard directory | `BlockShuffleSampler`, `BoardData._chunk_cache_limit` | approved |
 | Optimizer | AdamW wd 0.01, LR 3e-4 constant after one 250-step warmup, clip 1.0, batch 256, AMP | driver + trainer | approved |
 | Milestones | every 10,000 steps, all kept; final `full1_iter1.pth.tar` + resume sidecar | trainer | approved |
 | Live abort floors | MemAvailable < 4 GB or `/mnt/c` free < 25 GB | sampler + batch scripts | approved |

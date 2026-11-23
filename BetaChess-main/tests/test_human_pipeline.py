@@ -15,7 +15,7 @@ import pytest
 APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
 
-from beta_chess.data_loader import UniformPassSampler  # noqa: E402
+from beta_chess.data_loader import BlockShuffleSampler, UniformPassSampler  # noqa: E402
 from beta_chess.human_run_config import HumanRunConfig, get_human_run  # noqa: E402
 from beta_chess.human_shards import (  # noqa: E402
     _advise_random,
@@ -95,6 +95,42 @@ def test_uniform_pass_sampler_covers_all_rows_without_replacement():
     assert second == np.random.default_rng(236).permutation(17).tolist()
     assert first != second
     assert len(first) == len(set(first)) == 17
+
+
+def test_block_shuffle_sampler_covers_each_row_once_and_is_deterministic():
+    spans = [(0, 1300), (1300, 2000), (2000, 2900), (2900, 2910)]
+    sampler = BlockShuffleSampler(spans, base_seed=235, buffer_chunks=2)
+    first = list(sampler)
+    second = list(sampler)
+    assert sorted(first) == list(range(2910))
+    assert sorted(second) == list(range(2910))
+    assert len(first) == len(set(first)) == 2910
+    assert first != second
+    replay = list(BlockShuffleSampler(spans, base_seed=235, buffer_chunks=2))
+    assert replay == first
+
+
+def test_chunk_spans_stop_at_each_shard_boundary(tmp_path):
+    _write_shard(tmp_path / "a", 700)
+    _write_shard(tmp_path / "b", 300)
+    pool = open_pool_dataset([tmp_path / "a", tmp_path / "b"])
+    assert pool.chunk_spans(512) == [(0, 512), (512, 700), (700, 1000)]
+    assert sum(b - a for a, b in pool.chunk_spans(512)) == len(pool)
+
+
+def test_boarddata_chunk_cache_matches_direct_rows(tmp_path):
+    from beta_chess.data_loader import BoardData
+
+    _write_shard(tmp_path / "s", 700)
+    cached = BoardData.from_columns(open_pool(tmp_path / "s", memmap_arrays=True))
+    direct = BoardData.from_columns(open_pool(tmp_path / "s", memmap_arrays=False))
+    for idx in (0, 511, 512, 699):
+        got, want = cached[idx], direct[idx]
+        assert got[0].equal(want[0])
+        assert got[4].item() == want[4].item()
+        assert got[12].equal(want[12])
+        assert got[13].tolist() == want[13].tolist()
+    assert len(cached._chunk_cache) == 2
 
 
 def test_summarize_grad_norms_uses_finite_only_and_counts_nonfinite():
