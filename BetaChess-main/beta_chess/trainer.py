@@ -871,6 +871,11 @@ def train(net, dataset, iteration=0, cfg=None):
         _val_curve = []  # (train_loss, val_loss) at val-check epochs, for overfit detection
         state = None  # last training batch, reused by the activation sampler
         _epochs = int(hr.passes) if _lazy_pool else int(t.num_epochs)
+        if _lazy_pool and resume_state is not None:
+            # BlockShuffleSampler owns its pass order; a resumed process starts
+            # a fresh one, so the saved epoch cursor must not skip the loop.
+            print("[Crash] lazy pool: restarting block-shuffle pass order", flush=True)
+            start_epoch = 0
         _hit_max_steps = False
         _milestones = {int(s) for s in (getattr(hr, "milestone_steps", ()) or ())}
 
