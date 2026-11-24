@@ -447,3 +447,18 @@ tournament has not been approved or run.
 | Restricted Elo filter | `king_promotion_available == false` for every game | agent-chosen per user request; 368 games | executed |
 | Full1 coverage method | replay block-shuffle sampler seed 235 with restart segments 8,500 / 13,500 / 2,000 / 182,000 batches | deterministic reconstruction; no per-row counter exists | executed |
 | Full1 coverage buckets | 0: 0; 1: 20.62%; 2: 67.43%; 3+: 11.94% (4+: 6.80%) | `diagnostics/logs/full1_coverage_hist.json` | executed |
+
+## Full run 3 execution — 2026-11-25 (executed)
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Pool | 2026-03 regular P1 only = 4,512,421 rows | rebuilt shards; gate `p4_integrity_gates_full3.json` | executed |
+| Steps | `floor(4,512,421 / 256 / 1000) * 1000` = 17,000 | driver `--steps 17000`; 4,352,000 samples = 96.44% one pass | executed |
+| Base | full2 final + full2 optimizer sidecar | base sha `da5fd38a...430270`; sidecar optimizer_steps 51,000 | executed |
+| LR schedule | 3e-4 constant, `warmup_steps=0` | trainer `LambdaLR(1.0)` path | executed |
+| Throughput floor | 8 steps/s over steps 6,000-10,000, measured once | user-specified; fixed in `463ac19` after a one-step false abort | executed |
+| Checkpoint | `model_data/full3_iter1.pth.tar`, sha256 `40c6034a8ae8e9282641a0509aa3fb3828f22de01ba5d7f8cd02ff36d9e5b585` | run summary | executed |
+| Arena post-run anchor | full2 = 0 Elo for full3 pairings, because iter235 was not in the arena | agent-chosen for this report only; pair Elo also reported | proposed |
+| Restricted Elo filter | `king_promotion_available == false` for every game | agent-chosen per user request; 324 games | executed |
+| Full2 coverage method | 51,000 batches x 256 rows, one pass, no restarts; consumed rows only | deterministic count; no per-row counter | executed |
+| Full2 coverage buckets | 0: 0.358%; 1: 99.642%; 2: 0; 3+: 0 | `diagnostics/logs/full2_coverage_hist.json` | executed |

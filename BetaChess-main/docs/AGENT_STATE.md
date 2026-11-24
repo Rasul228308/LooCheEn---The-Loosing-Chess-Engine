@@ -1,6 +1,6 @@
 # AGENT_STATE (single source of resumable state)
 
-Updated: 2026-11-22. Git root: `/home/youpiter/work/betachess`.
+Updated: 2026-11-25. Git root: `/home/youpiter/work/betachess`.
 This file replaces long chat memory. Update it at the end of every phase.
 
 ## Current phase
@@ -33,7 +33,8 @@ This file replaces long chat memory. Update it at the end of every phase.
   Step A commits `118dfeb`, `b2c484f`, `c2fb9d1`, `a17bd0d`; Step B v2 built
   18,361 games / 890,074 rows / 474,463 top-mover rows, all integrity gates PASS.
   No training. Steps C-G in progress.
-- Training: only the approved Phase 7 smoke and pilot A/B runs have executed.
+- Training executed: Phase 7 smoke and pilot A/B, full1, full2 and full3.
+  Full3 is complete 2026-11-25. Full4 is in build, not trained.
   No other training is approved.
 
 ## Hard-rule reminders
@@ -514,3 +515,44 @@ unseen. Details and artifacts: `docs/FULL_RUN2_REPORT.md`,
 `diagnostics/logs/full_run2_eval.json`,
 `diagnostics/logs/full1_coverage_hist.json`. No promotion and no pointer
 change. No builder was live to SIGCONT.
+
+## Full run 3 — executed (2026-11-25)
+
+Approved continuation after full2: one pass over 2026-03 only, starting from
+full2 final plus its optimizer sidecar. 2026-03 shards were rebuilt; all pool
+gates passed (rows/report/verification/shard = 4,512,421, duplicate legal 0,
+top-mover rows 0, API/held-out/bot/frozen clean).
+`floor(4,512,421/256/1000)*1000` = 17,000 steps. Base sha
+`da5fd38a...430270`; sidecar sha `c0a5462d...43570f8`, optimizer_steps 51,000.
+Entry probe CE 1.443943 (reference 1.445373, inside +/-0.003).
+
+The first three attempts were killed by a speed-gate bug: after measuring
+16.45 steps/s over 6,000-10,000, the gate restarted a one-step window and
+aborted at 7.98 steps/s. Fixed in commit `463ac19`; the gate now runs once.
+Resumed from crash batch 11,221 and finished. Final checkpoint
+`model_data/full3_iter1.pth.tar` sha
+`40c6034a8ae8e9282641a0509aa3fb3828f22de01ba5d7f8cd02ff36d9e5b585`,
+sidecar sha `7bbe67ca...23501d`. Final segment step 11,221 -> 17,000 in
+593.204 s; steady rate 16.45 steps/s; final loss 0.5514; peak VRAM 261.9 MB;
+total wall all attempts 1,927 s.
+
+Evaluation vs full2: CE improved on validation (-0.003399),
+account_validation (-0.003181) and both_heldout (-0.008773); regressed on
+api_exact (+0.005948), api_casefold (+0.008712) and top_mover (+0.001926).
+Legal mass ~0.9965. King-promotion top-1 fell sharply on every set, e.g.
+validation 0.668731 -> 0.575288 and api_exact 0.700803 -> 0.604418.
+
+Arena, 150 openings / 300 games per pairing: full3 vs full2 140/34/126,
+0.5233, +16.2 Elo (95% CI -39.2 to +71.7), LLR +0.243, inconclusive; full3 vs
+iter236 195/27/78, 0.6950, +143.1 Elo (+83.0 to +203.2), LLR +2.615,
+inconclusive. BT anchored full2: full3 +16.2 (-22.0 to +50.1), iter236 -126.8
+(-179.5 to -71.5). Restricted to the 324 games with no king promotion
+available: full3 +31.7 Elo (-22.3 to +87.1) over full2; pair 76/16/62. Unlike
+full2, the no-king point estimate is positive, but the CI still includes zero.
+
+Full2 coverage: 51,000 batches of 256 = 13,056,000 of 13,102,897 rows seen
+once (99.642%); 46,897 unseen (0.358%); no row seen twice. Artifacts:
+`docs/FULL_RUN3_REPORT.md`, `diagnostics/logs/full_run3_eval.json`,
+`diagnostics/logs/arena_full3_tournament.json`,
+`diagnostics/logs/full2_coverage_hist.json`. No promotion, no pointer change,
+no push.
