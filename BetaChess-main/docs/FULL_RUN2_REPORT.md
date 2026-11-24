@@ -146,14 +146,22 @@ was not part of this requested arena:
 | full2 | 600 | 347/55/198 | 0.6242 | +27.9 | -5.8 to +66.8 |
 | iter236 | 300 | 77/21/202 | 0.2917 | -126.3 | -179.3 to -74.2 |
 
-Restricted to games where **no king promotion was available at any point**:
+Restricted to games where **no king promotion was available at any point**
+(368 of 600 games), with the same Bradley-Terry fit anchored at full1 = 0:
 
-| Pairing | W/D/L | Score | Model Elo (95% CI) |
-|---|---|---:|---|
-| full2 vs full1 | 75/24/76 | 0.4971 | full2 -2.0 (-46.7 to +45.0); full1 0 |
-| full2 vs iter236 | 137/10/46 | 0.7358 | iter236 -179.9 (-249.6 to -113.0) |
+| Model | Games | W/D/L | Score | Elo | 95% CI |
+|---|---:|---|---:|---:|---|
+| full1 | 175 | 76/24/75 | 0.5029 | 0 (anchor) | - |
+| full2 | 368 | 212/34/122 | 0.6223 | -2.0 | -46.7 to +45.0 |
+| iter236 | 193 | 46/10/137 | 0.2642 | -179.9 | -249.6 to -113.0 |
 
-There were 368 such games in total (175 against full1, 193 against iter236).
+Pair scores in this subset:
+
+| Pairing | W/D/L | Score |
+|---|---|---:|
+| full2 vs full1 | 75/24/76 | 0.4971 |
+| full2 vs iter236 | 137/10/46 | 0.7358 |
+
 The full arena's +27.9 Elo for full2 comes from games where a king promotion
 was available: full2 scored 70/10/45 (0.600) in those games against full1.
 When no king promotion is available, full2 and full1 are level

@@ -502,10 +502,10 @@ Arena, 150 openings / 300 games per pairing: full2 vs full1 145/34/121,
 0.5400, +27.9 Elo (95% CI -27.7 to +83.4), LLR +0.473, inconclusive; full2 vs
 iter236 202/21/77, 0.7083, +154.1 Elo (+93.3 to +215.0), LLR +2.799,
 inconclusive. Bradley-Terry anchored at full1: full2 +27.9 (-5.8 to +66.8),
-iter236 -126.3 (-179.3 to -74.2). Restricted to games with no king promotion
-available, full2 vs full1 is 75/24/76 (0.4971, -2.0 Elo, CI -46.7 to +45.0), so
-the CE gain does not carry over to general Elo; it is concentrated in
-king-promotion-available games.
+iter236 -126.3 (-179.3 to -74.2). Restricted to the 368 games with no king
+promotion available, the fit gives full2 -2.0 Elo (CI -46.7 to +45.0) anchored
+at full1 (pair full2-full1 75/24/76), so the CE gain does not carry over to
+general Elo; it is concentrated in king-promotion-available games.
 
 Full1 coverage reconstruction (seed 235, four restart segments): 0 times
 0.00%, 1 time 20.62%, 2 times 67.43%, 3+ times 11.94% (4+ 6.80%). No row
