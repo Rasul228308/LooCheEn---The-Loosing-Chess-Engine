@@ -61,6 +61,11 @@ class HumanRunConfig:
     probe_abort_after_step: int = 5_000
     probe_abort_consecutive: int = 2
 
+    # Optional throughput floor over a fixed optimizer-step window. 0 disables.
+    min_steps_per_s: float = 0.0
+    min_steps_per_s_start: int = 6_000
+    min_steps_per_s_end: int = 10_000
+
     preflight_mem_fraction: float = 0.80
     preflight_loader_copies: int = 1
     preflight_state_mode: str = "memmap"
@@ -88,6 +93,10 @@ class HumanRunConfig:
 
     # Optional pilot naming. Empty keeps the historical current_net_b*c* name.
     checkpoint_prefix: str = ""
+    # Optional D5c sidecar whose optimizer/scaler state initializes this run.
+    # Model weights are loaded separately; scheduler state is deliberately not
+    # restored so a constant-LR continuation uses no new warmup.
+    init_optimizer_sidecar: str | None = None
     # Extra model-only checkpoints at exact optimizer steps (pilot spread rule).
     milestone_steps: tuple = ()
     # Smoke test only: keep the final crash checkpoint so a resume can be tested.

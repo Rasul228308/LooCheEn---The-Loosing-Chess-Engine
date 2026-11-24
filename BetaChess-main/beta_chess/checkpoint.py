@@ -399,7 +399,11 @@ def _encoding_version_of(checkpoint):
 
 
 def _crash_path(iteration):
-    return f"model_data/crash_resume_iter{iteration + 1}.pth.tar"
+    # An environment tag isolates concurrent/sequential runs that share the
+    # legacy iteration index (full2 continues full1 but must not load its
+    # stale crash slots).
+    tag = os.environ.get("BETACHESS_CRASH_TAG", "")
+    return f"model_data/crash_resume_iter{iteration + 1}{tag}.pth.tar"
 
 
 def _crash_paths(iteration, keep=3):

@@ -33,6 +33,7 @@ from beta_chess.checkpoint import (
     _load_crash_checkpoint,
     _save_crash_checkpoint,
     load_model_checkpoint,
+    load_resume_sidecar,
     save_model_checkpoint,
     save_resume_sidecar,
 )
@@ -506,15 +507,19 @@ def train(net, dataset, iteration=0, cfg=None):
         amsgrad=t.use_amsgrad,
     )
     if hr.constant_lr:
-        # Human-only run: constant LR with a short step-based warmup ramp.
-        # scheduler.step() is called per optimizer step (not per epoch) for
-        # this path; see the step loop below.
-        scheduler = optim.lr_scheduler.LinearLR(
-            optimizer,
-            start_factor=hr.warmup_start_factor,
-            end_factor=1.0,
-            total_iters=max(1, hr.warmup_steps),
-        )
+        # Human-only run: constant LR. A positive warmup_steps keeps the short
+        # ramp used by full1; zero means no new warmup (full2 continuation).
+        if int(hr.warmup_steps) > 0:
+            scheduler = optim.lr_scheduler.LinearLR(
+                optimizer,
+                start_factor=hr.warmup_start_factor,
+                end_factor=1.0,
+                total_iters=max(1, hr.warmup_steps),
+            )
+        else:
+            scheduler = optim.lr_scheduler.LambdaLR(
+                optimizer, lr_lambda=lambda _step: 1.0
+            )
     elif t.lr_scheduler == "cosine":
         warmup_scheduler = optim.lr_scheduler.LinearLR(
             optimizer, start_factor=0.001, total_iters=max(1, t.warmup_epochs)
@@ -531,6 +536,24 @@ def train(net, dataset, iteration=0, cfg=None):
         scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=t.lr_step_size, gamma=t.lr_gamma)
     scaler = torch.amp.GradScaler("cuda", enabled=torch.cuda.is_available())
 
+    # Full-run continuation: restore optimizer/scaler state from the prior
+    # run's D5c sidecar. The scheduler is not restored (constant-LR run).
+    _init_sidecar = getattr(hr, "init_optimizer_sidecar", None)
+    if _init_sidecar:
+        _sidecar_base = str(_init_sidecar).removesuffix(".resume.pt")
+        _init_state = load_resume_sidecar(
+            _sidecar_base, optimizer=optimizer, scaler=scaler, scheduler=None
+        )
+        if _init_state is None:
+            raise RuntimeError(f"cannot restore optimizer sidecar {_init_sidecar}")
+        for _group in optimizer.param_groups:
+            _group["lr"] = t.learning_rate
+        print(
+            f"[init] restored optimizer/scaler from {_init_sidecar} "
+            f"optimizer_steps={_init_state.get('optimizer_steps')}",
+            flush=True,
+        )
+
     # Training-progress invariant: snapshot the net's flattened parameters at
     # entry so the pipeline can verify the checkpoint ACTUALLY changed after
     # training (the iter20-23 incident: the old gate reverted every trained
@@ -539,6 +562,8 @@ def train(net, dataset, iteration=0, cfg=None):
     _base_flat = torch.cat([p.detach().reshape(-1) for p in net.parameters()]).to(DEVICE)
     _optimizer_steps = 0
     _batches_consumed = 0
+    _speed_gate_t0 = None
+    _speed_gate_s0 = None
     _grad_norms = []
     _nonfinite_grads = 0
     _clip_count = 0
@@ -872,15 +897,26 @@ def train(net, dataset, iteration=0, cfg=None):
         state = None  # last training batch, reused by the activation sampler
         _epochs = int(hr.passes) if _lazy_pool else int(t.num_epochs)
         if _lazy_pool and resume_state is not None:
-            # BlockShuffleSampler owns its pass order; a resumed process starts
-            # a fresh one, so the saved epoch cursor must not skip the loop.
-            print("[Crash] lazy pool: restarting block-shuffle pass order", flush=True)
-            start_epoch = 0
-            # The old stream position does not apply to the fresh block order;
-            # skipping 21,998 batches here delayed step 1 by nine minutes.
-            _resumed_batches_consumed = 0
+            # BlockShuffleSampler is deterministic for a given pass index.
+            # Restore the pass being executed and skip already-consumed
+            # batches, so a restart continues the same pass order instead of
+            # reshuffling (full2 coverage rule).
+            _saved_pass = resume_state.get("sampler_position")
+            start_epoch = 0 if _saved_pass is None else max(0, int(_saved_pass))
+            if _train_sampler is not None:
+                _train_sampler._pass_index = start_epoch
+            print(
+                f"[Crash] lazy pool: continuing block-shuffle pass {start_epoch} "
+                f"after {_resumed_batches_consumed} batches",
+                flush=True,
+            )
         _hit_max_steps = False
         _milestones = {int(s) for s in (getattr(hr, "milestone_steps", ()) or ())}
+
+        def _sampler_pass_position():
+            # BlockShuffleSampler._pass_index is the next pass to run; the
+            # pass being executed is one less.
+            return max(0, int(getattr(_train_sampler, "_pass_index", 1)) - 1)
 
         for epoch in range(start_epoch, _epochs):
             net.train()
@@ -1095,6 +1131,32 @@ def train(net, dataset, iteration=0, cfg=None):
                         )
                     optimizer.zero_grad(set_to_none=True)
                     _optimizer_steps += 1
+
+                    # Optional throughput floor (full2: abort if the 6k-10k
+                    # window runs below 8 optimizer steps/s).
+                    _min_rate = float(getattr(hr, "min_steps_per_s", 0.0) or 0.0)
+                    if _min_rate > 0:
+                        _win_a = int(getattr(hr, "min_steps_per_s_start", 6_000))
+                        _win_b = int(getattr(hr, "min_steps_per_s_end", 10_000))
+                        if _speed_gate_t0 is None and _optimizer_steps >= _win_a:
+                            _speed_gate_t0 = time.perf_counter()
+                            _speed_gate_s0 = _optimizer_steps
+                        elif _speed_gate_t0 is not None and _optimizer_steps >= _win_b:
+                            _rate = (_optimizer_steps - _speed_gate_s0) / max(
+                                1e-9, time.perf_counter() - _speed_gate_t0
+                            )
+                            print(
+                                f"[speed-gate] steps {_speed_gate_s0}-{_optimizer_steps} "
+                                f"rate={_rate:.2f}/s floor={_min_rate:.2f}/s",
+                                flush=True,
+                            )
+                            if _rate < _min_rate:
+                                raise RuntimeError(
+                                    f"throughput {_rate:.2f} steps/s below floor "
+                                    f"{_min_rate:.2f} over "
+                                    f"{_speed_gate_s0}-{_optimizer_steps}"
+                                )
+                            _speed_gate_t0 = None
                     _now_opt = time.perf_counter()
                     if _last_opt_step_t is not None:
                         _opt_step_dts.append(_now_opt - _last_opt_step_t)
@@ -1161,7 +1223,7 @@ def train(net, dataset, iteration=0, cfg=None):
                             val_value_losses, val_moves_left_losses,
                             global_step=_global_step,
                             rng_state=_snapshot_rng_state(),
-                            sampler_position=None,
+                            sampler_position=_sampler_pass_position(),
                             manifest_identity=_manifest_identity,
                             batches_consumed=_batches_consumed,
                             optimizer_steps=_optimizer_steps,
@@ -1389,7 +1451,7 @@ def train(net, dataset, iteration=0, cfg=None):
                             scheduler,
                             global_step=_global_step,
                             optimizer_steps=_optimizer_steps,
-                            sampler_position=getattr(_train_sampler, "_pass_index", None),
+                            sampler_position=_sampler_pass_position(),
                         )
                         saved_best = True
                 else:
@@ -1439,7 +1501,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     val_moves_left_losses,
                     global_step=_global_step,
                     rng_state=_snapshot_rng_state(),
-                    sampler_position=None,
+                    sampler_position=_sampler_pass_position(),
                     manifest_identity=_manifest_identity,
                     batches_consumed=_batches_consumed,
                     optimizer_steps=_optimizer_steps,
@@ -1469,7 +1531,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     val_moves_left_losses,
                     global_step=_global_step,
                     rng_state=_snapshot_rng_state(),
-                    sampler_position=None,
+                    sampler_position=_sampler_pass_position(),
                     manifest_identity=_manifest_identity,
                     batches_consumed=_batches_consumed,
                     optimizer_steps=_optimizer_steps,
@@ -1796,7 +1858,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 scheduler,
                 global_step=_global_step,
                 optimizer_steps=_optimizer_steps,
-                sampler_position=getattr(_train_sampler, "_pass_index", None),
+                sampler_position=_sampler_pass_position(),
             )
             train_metrics["last_checkpoint_path"] = last_checkpoint_path
             train_metrics["resume_sidecar_path"] = _sidecar
@@ -1839,7 +1901,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 val_moves_left_losses,
                 global_step=_global_step,
                 rng_state=_snapshot_rng_state(),
-                sampler_position=None,
+                sampler_position=_sampler_pass_position(),
                 manifest_identity=_manifest_identity,
                 batches_consumed=_batches_consumed,
                 optimizer_steps=_optimizer_steps,
@@ -1883,7 +1945,7 @@ def train(net, dataset, iteration=0, cfg=None):
                 val_moves_left_losses,
                 global_step=_global_step,
                 rng_state=_snapshot_rng_state(),
-                sampler_position=None,
+                sampler_position=_sampler_pass_position(),
                 manifest_identity=_manifest_identity,
                 batches_consumed=_batches_consumed,
                 optimizer_steps=_optimizer_steps,
