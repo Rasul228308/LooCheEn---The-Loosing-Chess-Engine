@@ -84,6 +84,25 @@ def test_get_human_run_picks_overrides_and_keeps_defaults():
     assert hr.no_validation is True
 
 
+def test_get_human_run_picks_continuation_fields():
+    class _Hr:
+        init_optimizer_sidecar = "/models/base.pth.tar.resume.pt"
+        min_steps_per_s = 8.0
+        min_steps_per_s_start = 6_000
+        min_steps_per_s_end = 10_000
+        warmup_steps = 0
+
+    class _Cfg:
+        human_run = _Hr()
+
+    hr = get_human_run(_Cfg())
+    assert hr.init_optimizer_sidecar == "/models/base.pth.tar.resume.pt"
+    assert hr.min_steps_per_s == 8.0
+    assert hr.min_steps_per_s_start == 6_000
+    assert hr.min_steps_per_s_end == 10_000
+    assert hr.warmup_steps == 0
+
+
 def test_uniform_pass_sampler_covers_all_rows_without_replacement():
     sampler = UniformPassSampler(17, base_seed=235)
     first = list(sampler)
