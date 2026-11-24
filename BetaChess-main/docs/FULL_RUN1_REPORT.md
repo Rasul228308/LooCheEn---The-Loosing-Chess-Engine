@@ -196,3 +196,59 @@ games total. Shards are built for 8 months (2025-11, 2025-12, 2026-01,
 Lichess server totals: 143 monthly dumps, 38,277,205 games
 (https://database.lichess.org/antichess/). Games used = 531,838 = **11.23%**
 of the 4,737,025 on disk and **1.39%** of the 38,277,205 on the server.
+
+## Bigger arena, 150 openings (2026-11-25)
+
+The earlier 200-game arena ran at 2.593 s/game (1,389 games/h) against pilot A
+and 2.528 s/game (1,424 games/h) against iter235, measured from the file
+timestamps of `diagnostics/logs/arena_full1_vs_pilotA.{log,json}` and
+`arena_full1_vs_iter235.{log,json}`. That rate is the basis for keeping the
+default at 400 reads; the 120-minute cap did not force a reduction.
+
+`evaluation/arena_tournament.py` now uses 150 seeded, distinct, non-forced
+8-ply openings sampled from the P1 validation positions, each played with both
+colours (300 games per pairing), 400 reads, tau 0.5 for the first 8 plies, and
+4 worker processes. Five pairings took 3,671 s of summed wall time and 1,500
+games (1,471 games/h), below the 120-minute cap. The 300-game SPRT report uses
+the unchanged SPRT bounds (Elo0=0, Elo1=8, alpha=beta=0.05).
+
+Bradley-Terry Elo, anchored at iter235 = 0, with a 1,000-resample bootstrap
+over opening pairs:
+
+| Model | Elo | 95% CI | Games | W/D/L | Score |
+|---|---:|---|---:|---|---:|
+| full1 | +127.4 | +93.3 to +161.2 | 900 | 523/69/308 | 0.6194 |
+| pilot A | +103.4 | +71.2 to +136.0 | 600 | 314/38/248 | 0.5550 |
+| iter3 | +72.9 | +34.9 to +112.7 | 300 | 165/32/103 | 0.6033 |
+| iter236 (production) | +21.1 | -28.6 to +72.5 | 300 | 93/25/182 | 0.3517 |
+| iter235 | 0.0 | anchor | 900 | 290/66/544 | 0.3589 |
+
+Pair results (candidate W/D/L, pair-level Elo CI, SPRT LLR):
+
+| Candidate vs baseline | W/D/L | Score | Elo | 95% CI | LLR | Outcome |
+|---|---|---:|---:|---|---:|---|
+| full1 vs pilot A | 146/24/130 | 0.5267 | +18.5 | -36.9 to +74.0 | +0.289 | inconclusive |
+| full1 vs iter235 | 195/20/85 | 0.6833 | +133.6 | +74.1 to +193.1 | +2.453 | inconclusive |
+| full1 vs iter236 | 182/25/93 | 0.6483 | +106.3 | +48.3 to +164.2 | +1.970 | inconclusive |
+| pilot A vs iter235 | 184/14/102 | 0.6367 | +97.4 | +39.9 to +155.0 | +1.809 | inconclusive |
+| iter3 vs iter235 | 165/32/103 | 0.6033 | +72.9 | +16.3 to +129.4 | +1.348 | inconclusive |
+
+No pairing reached the SPRT boundary, so no promotion and no pointer change.
+The previously quoted +205 for iter3 is not reproduced: this arena measures
++72.9 (95% CI +34.9 to +112.7) against iter235, with the +205 point outside
+the interval. Iter3 is above iter235 but below pilot A and full1.
+
+King-promotion breakdown is in the JSON `king_games_played` and
+`king_games_available` buckets. In the decisive full1 vs iter235 pairing,
+full1 scored 37/7/14 (0.698) when a king promotion was played and 81/12/40
+(0.654) when one was available, over 58 and 133 games respectively.
+
+Artifacts under `diagnostics/logs/`:
+
+- `arena_full1_tournament.json`, SHA-256
+  `75ba07f15a7569a86d326a92084e8423a0dcc4daba02185bf080c1c84e5e0138`
+- `arena_tournament_full1_vs_pilotA.json` `38df2ad3...5608`
+- `arena_tournament_full1_vs_iter235.json` `ea5d2d76...c7e1`
+- `arena_tournament_full1_vs_iter236.json` `c42d243e...6e08`
+- `arena_tournament_pilotA_vs_iter235.json` `7c6789b1...493a2`
+- `arena_tournament_iter3_vs_iter235.json` `33c3c365...e86c`

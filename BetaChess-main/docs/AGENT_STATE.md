@@ -399,6 +399,19 @@ LLR +0.384, inconclusive. No promotion. Builders were resumed after the
 arena; the frozen timeout killed 2026-01 (rc=124), so the builder restarted as
 PID 951018 and is rebuilding 2026-01.
 
+Bigger arena (2026-11-25): `evaluation/arena_tournament.py` defaults to 150
+seeded, distinct, non-forced validation openings, both colours, 400 reads, tau
+0.5 for 8 plies, 4 workers. Five 300-game pairings ran in 3,671 s total
+(1,471 games/h); 1,500 games. Bradley-Terry Elo anchored at iter235 = 0:
+full1 +127.4 (95% CI +93.3 to +161.2), pilot A +103.4 (+71.2 to +136.0), iter3
++72.9 (+34.9 to +112.7), iter236 +21.1 (-28.6 to +72.5), iter235 0. Pair
+scores: full1-pilotA 146/24/130 (0.5267, +18.5); full1-iter235 195/20/85
+(0.6833, +133.6); full1-iter236 182/25/93 (0.6483, +106.3); pilotA-iter235
+184/14/102 (0.6367, +97.4); iter3-iter235 165/32/103 (0.6033, +72.9). All SPRT
+outcomes inconclusive; no promotion, no pointer change. The earlier +205 for
+iter3 is not reproduced. Builders were paused for the arena; after it,
+2025-12, 2026-01 and 2026-02 had completed and 2026-03 was in shards.
+
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
 2. Non-D10 test failures need a per-file fix decision.
@@ -406,3 +419,56 @@ PID 951018 and is rebuilding 2026-01.
 4. P1 keeps 126 human-vs-bot train games / 2,725 rows (0.07%); new months exclude them. Removing P1's would need approval.
 5. D5b sampler-position restore and D11 deletions remain deferred.
 6. 2026-10 human-vs-bot accepted count: 2,967 now; old `ANALYSIS:47` said 2,966 -> earlier number not reproduced.
+
+## Proposed full run 2 — awaiting approval (NOT RUN)
+
+Status: **proposed only**. No training has been started, no scheduler or pointer
+has changed, and no checkpoint has been written. Training starts only after the
+literal approval phrase `APPROVE TRAIN full2`.
+
+Base: `model_data/full1_iter1.pth.tar` (SHA-256
+`ed1655a6a12992ee5c5c38574a5301b6de10f6afc389a25a1bf3738e154918d6`) plus its
+optimizer sidecar `model_data/full1_iter1.pth.tar.resume.pt`. The sidecar is
+restored as-is: no new warmup, no LR schedule reset.
+
+Data: only months unseen by full1, regular P1 pools only (no top strata built
+for these months). Every month must pass the same integrity gates before it is
+included (rows == shard manifest == `_COMPLETE` == mask == build report ==
+verification; duplicate legal indices 0; zero cross-pool gid overlap; heldout,
+bot and frozen rows 0). Current build state:
+
+| Month | Rows | Build | Gate |
+|---|---:|---|---|
+| 2025-12 | 4,405,232 | complete, rc=0 | not yet recorded |
+| 2026-01 | 4,380,315 | complete, rc=0 | not yet recorded |
+| 2026-02 | 4,317,350 | complete, rc=0 | not yet recorded |
+| 2026-03 | 4,512,421 (build report) | shards building when paused | pending |
+| 2026-04/05/06 | unknown | raw only | not built |
+
+Proposed run (four built months, 2026-03 conditional on its gates):
+
+- Rows: 17,615,318.
+- Steps: `floor(17,615,318 / 256 / 1000) * 1000` = **68,000**.
+- Samples: 17,408,000 = 98.82% of one pass; exactly one pass, no second epoch.
+- Time at the measured full1 rate 20.582 steps/s: **3,304 s = 55 min**.
+  At the slower restart10 average 18.09 steps/s: 3,759 s = 63 min.
+- Fallback if 2026-03 fails its gate: 13,102,897 rows, **51,000 steps**,
+  2,478 s = 41 min at 20.582 steps/s.
+
+Fixed settings: batch 256, LR `3e-4` constant (optimizer state restored, no new
+warmup), `legal_mass_lambda=1.0`, multiplier `1.0`, block-shuffle sampler,
+one pass. Outputs: `diagnostics/human_only_run/full_run2/`, checkpoint prefix
+`full2_`; abort rules identical to full1 (MemAvailable < 4 GB or `/mnt/c` free
+< 25 GB; supervisor retries at most twice). No promotion and no pointer change.
+
+Disk: `/mnt/c` currently has 85 GB free (floor 25 GB, so 60 GB usable). Each
+complete prepared month occupies 5.5-5.6 GB. The four built months fit, and
+there is capacity for about 10 further month-builds. The only unseen raw
+months still on disk are 2026-04/05/06; building all three (~16.5 GB) leaves
+about 43.5 GB above the floor, so all seven unseen months fit. No download is
+permitted. If any further month is built and passes its gates before launch,
+recompute rows and steps with the same formula and report the change.
+
+Post-approval sequence: verify base and sidecar hashes, run the pool integrity
+gate for every included month, launch under `nice -n 10` with the full1 abort
+rules, and report checkpoints and the final SHA-256. Do not poll.

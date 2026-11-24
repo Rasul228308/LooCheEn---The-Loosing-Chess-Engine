@@ -383,8 +383,9 @@ def _play_task(task):
     import torch
 
     seed = int(task["seed"])
-    np.random.seed(seed)
-    torch.manual_seed(seed % (2**32))
+    seed32 = seed % (2**32)
+    np.random.seed(seed32)
+    torch.manual_seed(seed32)
     device = get_device()
     white = _get_net(task["white_path"], device)
     black = _get_net(task["black_path"], device)
@@ -500,12 +501,75 @@ def run_tournament(
     return records, wall
 
 
+def _write_result(result, out_path):
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    return _sha256_file(out_path)
+
+
+def combine_outputs(paths, bootstrap=DEFAULT_BOOTSTRAP, seed=DEFAULT_SEED):
+    """Merge per-pairing tournament files and refit the cross-model Elo table."""
+    payloads = [json.loads(Path(p).read_text(encoding="utf-8")) for p in paths]
+    records = []
+    pairing_rows = []
+    models = {}
+    openings = None
+    wall = 0.0
+    for payload in payloads:
+        for name, spec in payload["models"].items():
+            previous = models.get(name)
+            if previous is not None and previous["sha256"] != spec["sha256"]:
+                raise ValueError(f"model {name!r} has different checkpoints across inputs")
+            models[name] = spec
+        if openings is None:
+            openings = payload["openings"]
+        elif payload["openings"] != openings:
+            raise ValueError("inputs used different opening sets")
+        for pairing in payload["pairings"]:
+            pairing_rows.append({k: v for k, v in pairing.items() if k != "game_results"})
+            records.extend(pairing["game_results"])
+        wall += float(payload["meta"]["wall_seconds"])
+    bt = fit_bradley_terry(records)
+    boot = bootstrap_elo(records, n_boot=bootstrap, seed=seed)
+    model_rows = []
+    for model in sorted(bt):
+        row = _model_result(records, model)
+        row["elo"] = bt[model]
+        row["elo_ci95"] = boot.get(model, {}).get("ci95", [None, None])
+        model_rows.append(row)
+    first_meta = payloads[0]["meta"]
+    return {
+        "meta": {
+            "tool": "evaluation/arena_tournament.py --combine",
+            "openings": len(openings),
+            "games_per_pairing": len(openings) * 2,
+            "reads": first_meta["reads"],
+            "workers": first_meta["workers"],
+            "max_fullmoves": first_meta["max_fullmoves"],
+            "temperature_tau": TAU,
+            "temperature_first_n_plies": TEMP_PLIES,
+            "sprt": {"elo0": ELO0, "elo1": ELO1, "alpha": ALPHA, "beta": BETA},
+            "bootstrap_resamples": bootstrap,
+            "seed": seed,
+            "anchor": ANCHOR,
+            "validation": first_meta["validation"],
+            "wall_seconds": wall,
+            "games": len(records),
+            "games_per_hour": len(records) / wall * 3600.0 if wall > 0 else None,
+            "inputs": [str(p) for p in paths],
+        },
+        "models": dict(sorted(models.items())),
+        "openings": openings,
+        "pairings": pairing_rows,
+        "elo_table": model_rows,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", action="append", type=_parse_model, required=True, metavar="NAME=PATH")
-    parser.add_argument(
-        "--pairing", action="append", type=_parse_pairing, required=True, metavar="CAND:BASE"
-    )
+    parser.add_argument("--model", action="append", type=_parse_model, metavar="NAME=PATH")
+    parser.add_argument("--pairing", action="append", type=_parse_pairing, metavar="CAND:BASE")
     parser.add_argument("--openings", type=int, default=DEFAULT_OPENINGS)
     parser.add_argument("--reads", type=int, default=DEFAULT_READS)
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
@@ -513,9 +577,21 @@ def main(argv=None):
     parser.add_argument("--bootstrap", type=int, default=DEFAULT_BOOTSTRAP)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--validation", default=VALIDATION_DEFAULT)
+    parser.add_argument("--combine", action="store_true", help="merge per-pairing outputs, no games")
+    parser.add_argument("--input", action="append", default=[], metavar="JSON")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
 
+    if args.combine:
+        if not args.input:
+            parser.error("--combine needs at least one --input JSON")
+        result = combine_outputs(args.input, bootstrap=args.bootstrap, seed=args.seed)
+        digest = _write_result(result, args.out)
+        print(f"[arena] combined {len(args.input)} inputs into {args.out} sha256={digest}", flush=True)
+        return result
+
+    if not args.model or not args.pairing:
+        parser.error("--model and --pairing are required unless --combine is used")
     models = dict(args.model)
     for name, path in models.items():
         if not os.path.isfile(path):
@@ -551,8 +627,13 @@ def main(argv=None):
             flush=True,
         )
 
-    bt = fit_bradley_terry(records)
-    boot = bootstrap_elo(records, n_boot=args.bootstrap, seed=args.seed)
+    bt = {}
+    boot = {}
+    if ANCHOR in models:
+        bt = fit_bradley_terry(records)
+        boot = bootstrap_elo(records, n_boot=args.bootstrap, seed=args.seed)
+    else:
+        print(f"[arena] no {ANCHOR} in this pairing; cross-model Elo table deferred to --combine", flush=True)
     model_rows = []
     for model in sorted(bt):
         row = _model_result(records, model)
@@ -587,9 +668,7 @@ def main(argv=None):
         "elo_table": model_rows,
     }
     out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    digest = _sha256_file(out_path)
+    digest = _write_result(result, out_path)
     print(f"[arena] wrote {out_path} sha256={digest}", flush=True)
     print(f"[arena] {len(records)} games in {wall:.1f}s = {len(records) / wall * 3600.0:.0f} games/h", flush=True)
     return result
