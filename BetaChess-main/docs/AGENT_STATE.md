@@ -410,7 +410,10 @@ scores: full1-pilotA 146/24/130 (0.5267, +18.5); full1-iter235 195/20/85
 184/14/102 (0.6367, +97.4); iter3-iter235 165/32/103 (0.6033, +72.9). All SPRT
 outcomes inconclusive; no promotion, no pointer change. The earlier +205 for
 iter3 is not reproduced. Builders were paused for the arena; after it,
-2025-12, 2026-01 and 2026-02 had completed and 2026-03 was in shards.
+2025-12, 2026-01 and 2026-02 had completed and 2026-03 was in shards. They
+were resumed on 2026-11-25 as PIDs 951018 (`diagnostics/build_remaining_months.sh`),
+975874 (`timeout 5400`), 975875 (`human_shard_builder.py`); 2026-03 is building.
+`/mnt/c` had 85G free at resume, above the 25G floor.
 
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.
