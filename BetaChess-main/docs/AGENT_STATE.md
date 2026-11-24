@@ -368,24 +368,23 @@ Commits `f102215`, `6dd86ed`, `bcc3978`, `d54ed03`, `f829416`, `41bd213`.
 Loader benchmark: 37.86 batches/s, 9,691 rows/s, PSS 3.5 GB, 3 major
 faults/s over 2,000 batches.
 
-Restart9 resumed at 22,000 and reached 24,020 at 11.23 steps/s (rolling),
-below the user's 15 steps/s gate. Monitor wrote
-`diagnostics/logs/full_run1_status.txt` (`ABORT speed_gate`) and stopped the
-run at 2026-11-24T02:34:44+08:00. Latest checkpoint:
-`model_data/crash_resume_iter1.pth.tar`, optimizer step 24,000, sha256
-`359bb7e8277d4b311ebc7dc456fae7d8a66ae7017714f05169c509bc27de9569`.
-Training is stopped; no full-run or monitor process remains. Background
-builder remains SIGSTOPped at the partial 2026-01 build.
+Restart10 resumed from optimizer step 24,000 at 2026-11-24T05:07:59+08:00
+and completed all 206,000 steps at 2026-11-24T07:55:40+08:00 (2 h 47 m
+41 s, 18.09 steps/s average). The proposed 8 steps/s gate over steps
+28,000-32,000 did not trigger. Final checkpoint
+`model_data/full1_iter1.pth.tar`, 10.5 MB, sha256
+`ed1655a6a12992ee5c5c38574a5301b6de10f6afc389a25a1bf3738e154918d6`;
+20 milestone files `full1_step010000`..`full1_step200000` kept; sidecar
+`full1_iter1.pth.tar.resume.pt`. Probe CE fell from 2.381924 to 1.451075 at
+step 205,000.
 
-Full run 1 relaunched as restart10 at 2026-11-24T05:07:59+08:00, resuming
-from step 24,000 after SHA-256 verification. The 15 steps/s gate is
-withdrawn; the proposed gate is < 8 steps/s over steps 28,000-32,000, with
-the first 4,000 resumed steps treated as warm-up. Supervisor PID 798165,
-worker 798173, monitor PID 799588; log
-`diagnostics/logs/full_run1_restart10.log`, monitor log
-`full_run1_restart10_monitor.log`, ETA
-`diagnostics/logs/full_run1_eta.txt`. Measured 10.32 steps/s over
-24,000-26,550, ETA 4.83 h. Background builds remain SIGSTOPped.
+Inference-only evaluation over validation, account_validation,
+both_heldout, api_eval (casefold) and top_mover: full1 beats iter235 by
+about 0.95 decision CE and pilot A by 0.065-0.090, with top-1 0.497-0.525.
+Pilot A remains better at king-promotion top-1. Full table and artifacts:
+`docs/FULL_RUN1_REPORT.md`, `diagnostics/logs/full_run1_eval.json`. No
+arena, no SPRT, no promotion. Background builder remains SIGSTOPped at the
+partial 2026-01 build.
 
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.

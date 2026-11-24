@@ -373,23 +373,24 @@ measurement outcomes, not production changes.
 | Name (unit) | Value | Location / evidence | Status |
 |---|---|---|---|
 | Pool rows | 26,417,420 = 3,866,847 P1 2026-10 + 4,514,965 2025-11 + 13,146,506 new regular 07/08/09 + 890,074 old top v2 + 3,999,028 new top v2 07/08/09 | full-run dry run log | executed |
-| Optimizer steps | 206,000 = floor(2 * 26,417,420 / 256 / 1000) * 1000; sanity band 150,000-250,000 | `diagnostics/full_run1_driver.py` | approved |
+| Optimizer steps | 206,000 = floor(2 * 26,417,420 / 256 / 1000) * 1000; sanity band 150,000-250,000 | `diagnostics/full_run1_driver.py` | executed |
 | Base | iter235, SHA-256 verified before launch | `model_data/current_net_b8c128_iter235.pth.tar` | executed |
 | Passes / order | 2 passes; per pass shuffle 512-row chunk order with seed = base + pass, shuffle rows inside each chunk; each row exactly once per pass. Deviates from D6 exact-uniform order; approved 2026-11-24 | `data_loader.py:BlockShuffleSampler` | approved |
 | Chunk size | 512 contiguous rows; matching states, legal CSR, and row_ptr loaded together, zero-based, released after use | `data_loader.py:BoardData._chunk_for`, `human_shards.py:chunk_spans` | approved |
 | Chunk buffer | 512 chunks shuffled per buffer (~262,144 rows); at most 64 cached chunks per shard directory | `BlockShuffleSampler`, `BoardData._chunk_cache_limit` | approved |
 | Chunk I/O | exact `os.pread` of each 512-row chunk with `POSIX_FADV_RANDOM`; no mmap fault path, so kernel `read_ahead_kb=8192` cannot over-read | `data_loader.py:_pread_source`, `BoardData._chunk_for` | approved 2026-11-24 |
 | Optimizer | AdamW wd 0.01, LR 3e-4 constant after one 250-step warmup, clip 1.0, batch 256, AMP | driver + trainer | approved |
-| Milestones | every 10,000 steps, all kept; final `full1_iter1.pth.tar` + resume sidecar | trainer | approved |
+| Milestones | every 10,000 steps, all kept; final `full1_iter1.pth.tar` + resume sidecar | trainer | executed |
 | Live abort floors | MemAvailable < 4 GB or `/mnt/c` free < 25 GB | sampler + batch scripts | approved |
 | Loader order (superseded D6 order) | block-shuffle: 512-row contiguous chunks, 512-chunk shuffle buffer, chunk order seed = base + pass, rows shuffled inside each chunk | `data_loader.py:BlockShuffleSampler`; deviation registered 2026-11-24 | approved |
 | Chunk read path | exact 512-row `pread` of states and legal CSR with `POSIX_FADV_RANDOM`; no kernel read-ahead | `data_loader.py:_chunk_for` | approved |
 | Resume batch skip | lazy-pool restart uses `_resumed_batches_consumed=0`; optimizer step retains checkpoint value | `trainer.py` crash-resume block | approved |
-| Speed gate | abort if rolling steps/s < 15 over first 2,000 resumed steps; write `full_run1_status.txt` | `diagnostics/full_run1_monitor.sh` | executed |
-| Speed gate result | aborted at step 24,020, 11.23 steps/s, 2026-11-24T02:34:44+08:00 | `full_run1_restart9_monitor.log` | executed |
-| Speed gate (restart10, proposed) | abort only if rolling rate < 8 steps/s over steps 28,000-32,000; first 4,000 steps after resume are warm-up; 15 steps/s gate withdrawn | `full_run1_monitor.sh` | proposed |
-| Restart10 monitoring | steps/s every 1,000; nvidia-smi util/clocks, top-3 CPU processes, major faults/s, MemAvailable every 5,000 | `full_run1_monitor.sh` | approved |
-| Restart10 | resume step 24,000; start 2026-11-24T05:07:59+08:00; 10.32 steps/s over 24,000-26,550; ETA 4.83 h | `full_run1_restart10.log` | executed |
+| Speed gate (withdrawn) | abort if rolling steps/s < 15 over first 2,000 resumed steps; withdrawn 2026-11-24 before restart10 | `diagnostics/full_run1_monitor.sh` | superseded |
+| Speed gate result (withdrawn gate) | aborted at step 24,020, 11.23 steps/s, 2026-11-24T02:34:44+08:00 | `full_run1_restart9_monitor.log` | executed |
+| Speed gate (restart10, proposed) | abort only if rolling rate < 8 steps/s over steps 28,000-32,000; first 4,000 steps after resume are warm-up; 15 steps/s gate withdrawn | `full_run1_monitor.sh` | executed, not triggered |
+| Restart10 monitoring | steps/s every 1,000; nvidia-smi util/clocks, top-3 CPU processes, major faults/s, MemAvailable every 5,000 | `full_run1_monitor.sh` | executed |
+| Full run 1 completion | 206,000 steps; 2026-11-24T05:07:59 -> 07:55:40 +08:00; 2 h 47 m 41 s; 18.09 steps/s average; final sha256 `ed1655a6...918d6` | `full_run1_restart10.log` | executed |
+| Full run 1 eval | inference only on 5 frozen sets; best decision CE on all sets; pilot A still best king top-1 | `docs/FULL_RUN1_REPORT.md`, `diagnostics/logs/full_run1_eval.json` | executed |
 
 ## Header-first default — 2026-11-23 (Step E, approved)
 
