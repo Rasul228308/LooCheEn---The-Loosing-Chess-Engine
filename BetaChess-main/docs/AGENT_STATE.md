@@ -423,11 +423,12 @@ were resumed on 2026-11-25 as PIDs 951018 (`diagnostics/build_remaining_months.s
 5. D5b sampler-position restore and D11 deletions remain deferred.
 6. 2026-10 human-vs-bot accepted count: 2,967 now; old `ANALYSIS:47` said 2,966 -> earlier number not reproduced.
 
-## Proposed full run 2 — awaiting approval (NOT RUN)
+## Full run 2 — approved and executed (2026-11-25)
 
-Status: **proposed only**. No training has been started, no scheduler or pointer
-has changed, and no checkpoint has been written. Training starts only after the
-literal approval phrase `APPROVE TRAIN full2`.
+Status: **executed 2026-11-25**. The approved three-month fallback ran; the
+proposal text below is retained as the approval record. No scheduler or pointer
+changed and no checkpoint was overwritten. Execution details are in
+`### Execution result` at the end of this section.
 
 Base: `model_data/full1_iter1.pth.tar` (SHA-256
 `ed1655a6a12992ee5c5c38574a5301b6de10f6afc389a25a1bf3738e154918d6`) plus its
@@ -438,14 +439,14 @@ Data: only months unseen by full1, regular P1 pools only (no top strata built
 for these months). Every month must pass the same integrity gates before it is
 included (rows == shard manifest == `_COMPLETE` == mask == build report ==
 verification; duplicate legal indices 0; zero cross-pool gid overlap; heldout,
-bot and frozen rows 0). Current build state:
+bot and frozen rows 0). Build state at execution:
 
 | Month | Rows | Build | Gate |
 |---|---:|---|---|
-| 2025-12 | 4,405,232 | complete, rc=0 | not yet recorded |
-| 2026-01 | 4,380,315 | complete, rc=0 | not yet recorded |
-| 2026-02 | 4,317,350 | complete, rc=0 | not yet recorded |
-| 2026-03 | 4,512,421 (build report) | shards building when paused | pending |
+| 2025-12 | 4,405,232 | complete, rc=0 | passed 2026-11-25 |
+| 2026-01 | 4,380,315 | complete, rc=0 | passed 2026-11-25 |
+| 2026-02 | 4,317,350 | complete, rc=0 | passed 2026-11-25 |
+| 2026-03 | 4,512,421 (build report) | shard job `rc=124` | not usable |
 | 2026-04/05/06 | unknown | raw only | not built |
 
 Proposed run (four built months, 2026-03 conditional on its gates):
@@ -475,3 +476,41 @@ recompute rows and steps with the same formula and report the change.
 Post-approval sequence: verify base and sidecar hashes, run the pool integrity
 gate for every included month, launch under `nice -n 10` with the full1 abort
 rules, and report checkpoints and the final SHA-256. Do not poll.
+
+### Execution result (2026-11-25)
+
+2026-03 did not finish: the shard job exited `rc=124` at 2026-11-25T00:45 and
+no builder was live. The approved three-month fallback ran instead:
+2025-12 + 2026-01 + 2026-02 = 13,102,897 rows, **51,000 steps**, one pass
+(13,056,000 samples, 99.64%). Pool gates passed, entry probe CE 1.451164
+(delta +0.000089), and the base/sidecar hashes matched. Driver PID 1004578,
+worker PID 1004596.
+
+Training: zero restarts, 2,709.293 s, 18.824 steps/s, 4,819 samples/s, LR
+3e-4 constant, no new warmup. Final checkpoint `full2_iter1.pth.tar`, 11,051,475
+bytes, sha256 `da5fd38ae0cf29a7e7e598ac4e90f0ed2afae167791a809761b1d18293430270`;
+sidecar sha256 `c0a5462df26d45f1d40f37a1263f30faf8f4251d04b2eb11ae726f71343570f8`.
+Probe CE 1.451164 -> 1.445373; no abort fired.
+
+Evaluation (five frozen sets): CE improved on validation (-0.007400),
+account_validation (-0.008330), both_heldout (-0.005054) and api_eval casefold
+(-0.005906), but regressed on top_mover (+0.004676). Legal mass stayed near
+0.996; king top-1 improved on validation 0.657191 -> 0.668731 and api_eval
+casefold 0.671365 -> 0.687700.
+
+Arena, 150 openings / 300 games per pairing: full2 vs full1 145/34/121,
+0.5400, +27.9 Elo (95% CI -27.7 to +83.4), LLR +0.473, inconclusive; full2 vs
+iter236 202/21/77, 0.7083, +154.1 Elo (+93.3 to +215.0), LLR +2.799,
+inconclusive. Bradley-Terry anchored at full1: full2 +27.9 (-5.8 to +66.8),
+iter236 -126.3 (-179.3 to -74.2). Restricted to games with no king promotion
+available, full2 vs full1 is 75/24/76 (0.4971, -2.0 Elo, CI -46.7 to +45.0), so
+the CE gain does not carry over to general Elo; it is concentrated in
+king-promotion-available games.
+
+Full1 coverage reconstruction (seed 235, four restart segments): 0 times
+0.00%, 1 time 20.62%, 2 times 67.43%, 3+ times 11.94% (4+ 6.80%). No row
+unseen. Details and artifacts: `docs/FULL_RUN2_REPORT.md`,
+`diagnostics/logs/arena_full2_tournament.json`,
+`diagnostics/logs/full_run2_eval.json`,
+`diagnostics/logs/full1_coverage_hist.json`. No promotion and no pointer
+change. No builder was live to SIGCONT.

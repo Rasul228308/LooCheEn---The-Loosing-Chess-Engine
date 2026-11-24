@@ -433,3 +433,17 @@ tournament has not been approved or run.
 | Bradley-Terry anchor | iter235 = 0 Elo | `ANCHOR` | user-specified |
 | Bootstrap | 1000 resamples of opening pairs, stratified within pairing, 2.5/97.5 percentiles | `DEFAULT_BOOTSTRAP`, `bootstrap_elo` | proposed |
 | SPRT | H0=0, H1=8 Elo, alpha=beta=0.05, fixed 300-game report | `_sprt_bounds`, `_sprt_summary` | user-specified |
+
+## Full run 2 execution — 2026-11-25 (executed)
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Fallback pool | 2025-12 + 2026-01 + 2026-02 = 13,102,897 rows | user-approved fallback; 2026-03 shard job `rc=124` at 2026-11-25T00:45 | executed |
+| Steps | `floor(13,102,897 / 256 / 1000) * 1000` = 51,000 | driver `--steps 51000`; 13,056,000 samples = 99.64% of one pass | executed |
+| LR schedule | 3e-4 constant, `warmup_steps=0`, optimizer state from full1 sidecar | user-specified; trainer `LambdaLR(1.0)` path | executed |
+| Throughput floor | 8 steps/s over steps 6,000-10,000 | user-specified; trainer `min_steps_per_s`; measured 18.824 steps/s | executed |
+| Checkpoint | `model_data/full2_iter1.pth.tar`, sha256 `da5fd38ae0cf29a7e7e598ac4e90f0ed2afae167791a809761b1d18293430270` | run summary | executed |
+| Arena post-run anchor | full1 = 0 Elo for the two requested pairings, because iter235 was not in the arena | agent-chosen for this report only; pair Elo also reported | proposed |
+| Restricted Elo filter | `king_promotion_available == false` for every game | agent-chosen per user request; 368 games | executed |
+| Full1 coverage method | replay block-shuffle sampler seed 235 with restart segments 8,500 / 13,500 / 2,000 / 182,000 batches | deterministic reconstruction; no per-row counter exists | executed |
+| Full1 coverage buckets | 0: 0; 1: 20.62%; 2: 67.43%; 3+: 11.94% (4+: 6.80%) | `diagnostics/logs/full1_coverage_hist.json` | executed |
