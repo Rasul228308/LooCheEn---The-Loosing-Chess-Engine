@@ -564,6 +564,7 @@ def train(net, dataset, iteration=0, cfg=None):
     _batches_consumed = 0
     _speed_gate_t0 = None
     _speed_gate_s0 = None
+    _speed_gate_done = False
     _grad_norms = []
     _nonfinite_grads = 0
     _clip_count = 0
@@ -1138,13 +1139,23 @@ def train(net, dataset, iteration=0, cfg=None):
                     if _min_rate > 0:
                         _win_a = int(getattr(hr, "min_steps_per_s_start", 6_000))
                         _win_b = int(getattr(hr, "min_steps_per_s_end", 10_000))
-                        if _speed_gate_t0 is None and _optimizer_steps >= _win_a:
-                            _speed_gate_t0 = time.perf_counter()
-                            _speed_gate_s0 = _optimizer_steps
+                        if (
+                            _speed_gate_t0 is None
+                            and not _speed_gate_done
+                            and _optimizer_steps >= _win_a
+                        ):
+                            if _optimizer_steps >= _win_b:
+                                # Resumed past the measured window; the gate
+                                # already ran for this run.
+                                _speed_gate_done = True
+                            else:
+                                _speed_gate_t0 = time.perf_counter()
+                                _speed_gate_s0 = _optimizer_steps
                         elif _speed_gate_t0 is not None and _optimizer_steps >= _win_b:
                             _rate = (_optimizer_steps - _speed_gate_s0) / max(
                                 1e-9, time.perf_counter() - _speed_gate_t0
                             )
+                            _speed_gate_done = True
                             print(
                                 f"[speed-gate] steps {_speed_gate_s0}-{_optimizer_steps} "
                                 f"rate={_rate:.2f}/s floor={_min_rate:.2f}/s",
