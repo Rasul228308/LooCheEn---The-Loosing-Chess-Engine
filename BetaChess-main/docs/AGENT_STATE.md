@@ -383,8 +383,21 @@ both_heldout, api_eval (casefold) and top_mover: full1 beats iter235 by
 about 0.95 decision CE and pilot A by 0.065-0.090, with top-1 0.497-0.525.
 Pilot A remains better at king-promotion top-1. Full table and artifacts:
 `docs/FULL_RUN1_REPORT.md`, `diagnostics/logs/full_run1_eval.json`. No
-arena, no SPRT, no promotion. Background builder remains SIGSTOPped at the
-partial 2026-01 build.
+promotion and no pointer change; arena results below.
+
+Post-run correction and arena (2026-11-24): the first eval accidentally loaded
+`model_data/current_net_trained8_iter3.pth.tar` (SHA `23413c01...f800`), not
+the correct `diagnostics/human_only_run/model_data/current_net_b8c128_iter3.pth.tar`
+(SHA `cd47a2ba...b0597`). The legal mask was not the cause; the checkpoint was
+wrong. Correct iter3 CE: validation 1.558792, account_validation 1.571819,
+both_heldout 1.582977, api casefold 1.680368, top_mover 1.615998. King detail
+`diagnostics/logs/full1_king_analysis.json`. Arena 200 games each, 400 reads,
+tau 0.5, 60 distinct openings available (not 100): full1 vs pilotA W/D/L
+105/15/80, score 0.5625, Elo +43.7, pair Wilson 0.465-0.656, LLR +0.523,
+inconclusive; full1 vs iter235 103/13/84, 0.5475, +33.1, 0.450-0.641,
+LLR +0.384, inconclusive. No promotion. Builders were resumed after the
+arena; the frozen timeout killed 2026-01 (rc=124), so the builder restarted as
+PID 951018 and is rebuilding 2026-01.
 
 ## Open questions
 1. iter2 wall-time anomaly (688.7 s vs 532.6 s) has no logged cause.

@@ -1,7 +1,12 @@
 # Full run 1 report — 2026-11-24
 
-Status: training complete, evaluation complete. Inference only; no arena, no
-promotion, no production pointer change.
+Status: training complete, evaluation complete, arena complete. Inference and
+search only; no promotion, no production pointer change.
+
+Note on iter3: the first eval loaded `model_data/current_net_trained8_iter3.pth.tar`
+(`23413c01...f800`), giving bogus CE 6.49-6.78. Tables use the correct
+`diagnostics/human_only_run/model_data/current_net_b8c128_iter3.pth.tar`
+(`cd47a2ba...b0597`). The mask was legal in both; the checkpoint was wrong.
 
 ## Run
 
@@ -42,21 +47,21 @@ Five frozen sets: `validation`, `account_validation`, `both_heldout`,
 
 | Set | full1 CE | iter235 CE | iter3 CE | pilotA CE |
 |---|---:|---:|---:|---:|
-| validation | 1.439963 | 2.421461 | 6.541677 | 1.504742 |
-| account_validation | 1.446356 | 2.399697 | 6.536691 | 1.513012 |
-| both_heldout | 1.459924 | 2.677174 | 6.779878 | 1.523753 |
-| api_eval, casefold | 1.499767 | 2.342156 | 6.553122 | 1.590283 |
-| top_mover | 1.409886 | 2.294234 | 6.489919 | 1.482735 |
+| validation | 1.439963 | 2.421461 | 1.558792 | 1.504742 |
+| account_validation | 1.446356 | 2.399697 | 1.571819 | 1.513012 |
+| both_heldout | 1.459924 | 2.677174 | 1.582977 | 1.523753 |
+| api_eval, casefold | 1.499767 | 2.342156 | 1.680368 | 1.590283 |
+| top_mover | 1.409886 | 2.294234 | 1.615998 | 1.482735 |
 
 Top-1 accuracy:
 
 | Set | full1 | iter235 | iter3 | pilotA |
 |---|---:|---:|---:|---:|
-| validation | 0.511743 | 0.360088 | 0.300380 | 0.488549 |
-| account_validation | 0.511887 | 0.363582 | 0.297267 | 0.490225 |
-| both_heldout | 0.514976 | 0.349517 | 0.277536 | 0.486232 |
-| api_eval, casefold | 0.496720 | 0.354666 | 0.305159 | 0.465481 |
-| top_mover | 0.525172 | 0.362655 | 0.311807 | 0.499379 |
+| validation | 0.511743 | 0.360088 | 0.472898 | 0.488549 |
+| account_validation | 0.511887 | 0.363582 | 0.473121 | 0.490225 |
+| both_heldout | 0.514976 | 0.349517 | 0.465942 | 0.486232 |
+| api_eval, casefold | 0.496720 | 0.354666 | 0.441959 | 0.465481 |
+| top_mover | 0.525172 | 0.362655 | 0.464853 | 0.499379 |
 
 Top-5 accuracy and value CE:
 
@@ -68,45 +73,78 @@ Top-5 accuracy and value CE:
 | api_eval, casefold | 0.829358 | 0.716119 | 0.800329 | 0.725845 |
 | top_mover | 0.851680 | 0.677542 | 0.825566 | 0.689561 |
 
-Legal mass and king-promotion top-1:
+Legal mass and king-promotion detail. King rows are decision rows whose played
+move is a king promotion; top-5 applies the legal-count > 5 rule.
 
-| Set | full1 mass | full1 king top1 | pilotA mass | pilotA king top1 |
+| Set | Model | legal mass | king n | top-1 | top-5 | mean p |
+|---|---|---:|---:|---:|---:|---:|
+| validation | full1 | 0.996765 | 3,553 | 0.657191 | 0.985927 | 0.402385 |
+| validation | pilotA | 0.997319 | 3,553 | 0.704475 | 0.990994 | 0.390981 |
+| validation | iter235 | 0.995936 | 3,553 | 0.0 | 0.650155 | 1.07e-15 |
+| api_eval casefold | full1 | 0.996056 | 3,122 | 0.671365 | 0.983024 | 0.408259 |
+| api_eval casefold | pilotA | 0.996637 | 3,122 | 0.735746 | 0.988789 | 0.396356 |
+| api_eval casefold | iter235 | 0.995117 | 3,122 | 0.0 | 0.606983 | 1.43e-13 |
+
+iter235 has no king promotion under the encoding, so its king rank is never 1.
+
+Where full1's king mass goes on validation: rank 1 2,335; rank 2 752;
+rank 3-5 416; rank 6-10 43; rank >10 7; mean rank 1.585; mean played-move
+probability 0.402. On the 1,218 wrong rows the argmax is another king
+promotion in only 4.35%; the top-1 alternatives are ordinary moves (most
+frequent actions 3568, 1159, 3860, 4079, 3714). On api_eval casefold:
+1,026 wrong rows, mean rank 1.593, 5.07% another king promotion. King mass is
+lost mostly to non-promotion moves.
+
+`api_eval` exact-case: full1 CE 1.473446, top-1 0.507504, king top-1 0.685743.
+
+## Arena (inference and search only)
+
+Both matches: 200 games, 100 color-swapped pairs, 400 reads, tau 0.5 for the
+first 8 plies, 120-fullmove cap, SPRT H0=0 / H1=8 Elo, alpha=beta=0.05
+(A=+2.944, B=-2.944). The configured suite has 60 unique openings, not 100, so
+all 60 were used and 40 openings repeat once.
+
+| Match | W/D/L | Score | Elo | Wilson 95% (pairs) | LLR | SPRT |
+|---|---|---:|---:|---|---:|---|
+| full1 vs pilotA | 105/15/80 | 0.5625 | +43.7 | 0.465-0.656 | +0.523 | inconclusive |
+| full1 vs iter235 | 103/13/84 | 0.5475 | +33.1 | 0.450-0.641 | +0.384 | inconclusive |
+
+King-promotion games (available = at least one legal king promotion appeared):
+
+| Match | played games | score | available games | score |
 |---|---:|---:|---:|---:|
-| validation | 0.996765 | 0.657191 | 0.997319 | 0.704475 |
-| account_validation | 0.996825 | 0.660518 | 0.997363 | 0.719840 |
-| both_heldout | 0.997109 | 0.595238 | 0.997450 | 0.619048 |
-| api_eval, casefold | 0.996056 | 0.671365 | 0.996637 | 0.735746 |
-| top_mover | 0.996026 | 0.665495 | 0.996591 | 0.723823 |
+| full1 vs pilotA | 32 | 0.5625 | 100 | 0.5750 |
+| full1 vs iter235 | 24 | 0.7500 | 90 | 0.6000 |
 
-`api_eval` exact-case mask, for comparison: full1 CE 1.473446, top-1
-0.507504, top-5 0.837504, value CE 0.721632, legal mass 0.995960, king top-1
-0.685743.
+Both SPRT results are inconclusive at 200 games. Point estimates favor full1,
+but pair-level Wilson intervals include 0.5. No promotion follows. iter235's
+lower king count is expected: it cannot promote to a king under the new
+encoding.
 
 ## Findings
 
-1. Full run 1 is the best policy model on every set: CE 1.410-1.500 and top-1
-   0.497-0.525. It beats iter235 by about 0.95 CE and pilot A by 0.065-0.090.
-2. Value CE is essentially tied with pilot A (full1 slightly better on two
-   sets, slightly worse on three).
-3. Pilot A remains better at king-promotion top-1 (0.70-0.74 vs 0.60-0.67).
-   More king-promotion signal is the clearest remaining supervised gap.
-4. API casefold scores are slightly lower than exact-case because the mask is
-   larger (699,231 vs 238,904 rows); both are above pilot A.
-
+full1 is best on every set; value CE ties pilot A; pilot A leads king top-1;
+api casefold is lower than exact because its mask is larger (699,231 vs
+238,904 rows).
 ## Artifacts
 
 - Training log: `diagnostics/logs/full_run1_restart10.log`
 - Monitor log: `diagnostics/logs/full_run1_restart10_monitor.log`
 - ETA file: `diagnostics/logs/full_run1_eta.txt`
-- Eval JSON: `diagnostics/logs/full_run1_eval.json`
+- Eval JSON: `diagnostics/logs/full_run1_eval.json` (iter3 rows superseded by
+  the corrected table above)
 - Eval log: `diagnostics/logs/full_run1_eval.log`
+- King detail: `diagnostics/logs/full1_king_analysis.json`, SHA-256
+  `ff79f1ea0778f7864b923567a06c9cd5fc79bf9d71b8ae61fbc6fc582693d791`
+- Arena vs pilotA: `diagnostics/logs/arena_full1_vs_pilotA.json`, SHA-256
+  `ac89c6fc192e0770d2ed66052b56c20d5dd03e4756e361128e01235fe6508dda`
+- Arena vs iter235: `diagnostics/logs/arena_full1_vs_iter235.json`, SHA-256
+  `ba9b8a68d2fa5e3f293c3ec161b5ca7772159002d02a9c43a616eae3a7af3fc2`
 - Checkpoints: `model_data/full1_iter1.pth.tar` and 20 milestone files
-
 ## Caveats
 
-- Block-shuffle order is a registered deviation from exact-uniform D6. Each
-  row still appears exactly once per pass; only the order is block-local.
-- Evaluation used `diagnostics/pilot_eval.py` with `PYTHONPATH=.`; no arena,
-  no SPRT, no promotion, and `iter235` was not modified.
-- Background monthly builds remained SIGSTOPped throughout and are still
-  paused at the partial 2026-01 build.
+- Block-shuffle order is a registered D6 deviation; coverage is exact, only
+  order is block-local. Eval used `pilot_eval.py`; arena used
+  `diagnostics/arena_full1.py`. No promotion, no pointer change.
+- Builders were SIGSTOPped for run and arena. Resume hit the frozen `timeout`
+  (rc=124, 2026-01), so the builder restarted as PID 951018; 2025-12 complete.
