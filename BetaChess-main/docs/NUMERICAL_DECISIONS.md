@@ -413,3 +413,23 @@ E approval: header-first is now the default for new monthly builds.
 | Per-month top v2 | header-first, casefold, disjoint from that month's regular pool, same integrity gates, `timeout 3600` each | user approval 2026-11-23 | approved, pending |
 
 
+
+## Arena tournament defaults — 2026-11-24 (proposed, not approved)
+
+Used by `evaluation/arena_tournament.py`; every value below is agent-chosen
+unless marked inherited. Status is `proposed`: the code exists but the
+tournament has not been approved or run.
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Opening count | 150 distinct openings per pairing (300 games, both colours) | `evaluation/arena_tournament.py:DEFAULT_OPENINGS` | proposed |
+| Opening source | `validation.jsonl.gz` rows with `split=validation` and `ply=9`; `opening_prefix_8` replayed | `sample_validation_openings` | proposed |
+| Opening exclusion | reject a line if any position before a move, or the start position, has exactly one legal move | `_line_flags` | proposed |
+| Opening dedupe | by replayed FEN, then sorted; seeded draw without replacement | `sample_validation_openings` | proposed |
+| Opening seed | 235 | `DEFAULT_SEED` | proposed |
+| Reads per move | 400 | `DEFAULT_READS`; matches the earlier arena and is not reduced | inherited |
+| Worker processes | 4, one CPU thread each, spawn context | `DEFAULT_WORKERS`, `_worker_init` | proposed |
+| Opening temperature | tau 0.5 for the first 8 plies | `TAU`, `TEMP_PLIES` | inherited |
+| Bradley-Terry anchor | iter235 = 0 Elo | `ANCHOR` | user-specified |
+| Bootstrap | 1000 resamples of opening pairs, stratified within pairing, 2.5/97.5 percentiles | `DEFAULT_BOOTSTRAP`, `bootstrap_elo` | proposed |
+| SPRT | H0=0, H1=8 Elo, alpha=beta=0.05, fixed 300-game report | `_sprt_bounds`, `_sprt_summary` | user-specified |

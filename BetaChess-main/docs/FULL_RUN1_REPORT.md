@@ -148,3 +148,51 @@ api casefold is lower than exact because its mask is larger (699,231 vs
   `diagnostics/arena_full1.py`. No promotion, no pointer change.
 - Builders were SIGSTOPped for run and arena. Resume hit the frozen `timeout`
   (rc=124, 2026-01), so the builder restarted as PID 951018; 2025-12 complete.
+
+## Appendix A - usage ledger (STEP 0, read-only)
+
+Sources: `run_summary.json`, `diagnostics/human_only_run/iteration_{1,2,3}.json`,
+`diagnostics/human_diag/reports/lambda_sweep.json`,
+`diagnostics/human_only_run/pilot_{A,B}/run_summary.json`,
+`diagnostics/logs/full_run1*.log`, and the per-month `build_report.json` /
+`selection_summary.json` under `datasets/human_antichess_preflight/prepared/`.
+Every row below is traceable to one of those files.
+
+| Run | Pool rows | Steps | Batch | Samples seen | Passes | Restarts |
+|---|---:|---:|---:|---:|---:|---|
+| iter1 | 3,866,847 | 12,840 | 256 | 3,287,040 | 0.850 | 0 |
+| iter2 | 3,866,847 | 12,840 | 256 | 3,287,040 | 0.850 | 0 |
+| iter3 | 3,866,847 | 12,840 | 256 | 3,287,040 | 0.850 | 0 |
+| lambda 0.0 / 0.1 / 1.0 | 3,866,847 each | 12,840 each | 256 | 3,287,040 each | 0.850 each | 0 |
+| pilot A / B | 9,046,437 each | 70,000 each | 256 | 17,920,000 each | 0.991 each | 0 |
+| full1 | 26,417,420 | 206,000 | 256 | 52,736,000 | 1.996 | 3 training restarts |
+
+full1 restarts re-read rows from step 0 to the resume point: restart1 from
+8,500 (2,176,000 rows), restart9 from 22,000 (5,632,000), restart10 from
+24,000 (6,144,000) - 13,952,000 rows total. Restarts 2-8 died before any
+training step. Cause: lazy-pool resume restarts the block-shuffle pass order
+(`beta_chess/trainer.py:875-881`).
+
+Regular pools, by month (games / rows / top-stratum games / top rows):
+
+| Month | Regular games | Regular rows | Top games | Top rows |
+|---|---:|---:|---:|---:|
+| 2026-10 P1 train | 77,676 | 3,866,847 | - | - |
+| 2025-11 | 90,893 | 4,514,965 | - | - |
+| 2026-07 | 88,390 | 4,372,768 | 22,318 | 1,117,328 |
+| 2026-08 | 89,188 | 4,414,574 | 27,229 | 1,357,325 |
+| 2026-09 | 87,587 | 4,359,164 | 30,196 | 1,524,375 |
+| 2025-11 + 2026-10 top v2 | - | - | 18,361 | 890,074 |
+| **Total** | **433,734** | **21,528,318** | **98,104** | **4,889,102** |
+
+The combined top v2 pool for 2025-11 + 2026-10 is counted once, not per
+month; it contains 474,463 top-mover rows. Thus
+21,528,318 + 4,889,102 = 26,417,420 rows, and 433,734 + 98,104 = 531,838
+games. The ~4.8M rows beyond the regular pools are these four top strata.
+
+Coverage: 12 raw monthly dumps are on disk (2025-11..2026-10), 4,737,025
+games total. Shards are built for 8 months (2025-11, 2025-12, 2026-01,
+2026-02, 2026-07..10); 2026-03 is building; 2026-04/05/06 are raw only.
+Lichess server totals: 143 monthly dumps, 38,277,205 games
+(https://database.lichess.org/antichess/). Games used = 531,838 = **11.23%**
+of the 4,737,025 on disk and **1.39%** of the 38,277,205 on the server.
