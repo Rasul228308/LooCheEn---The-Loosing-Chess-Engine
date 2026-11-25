@@ -143,5 +143,52 @@ class StatisticsTests(unittest.TestCase):
         self.assertFalse(available)
 
 
+class CombineTests(unittest.TestCase):
+    def test_combine_honours_non_default_anchor(self):
+        def payload(candidate, baseline, score):
+            recs = []
+            for opening in (0, 1):
+                for white, black, s in (
+                    (candidate, baseline, score),
+                    (baseline, candidate, 1.0 - score),
+                ):
+                    recs.append(
+                        {
+                            "pairing": f"{candidate}:{baseline}",
+                            "opening": opening,
+                            "white": white,
+                            "black": black,
+                            "score": s,
+                        }
+                    )
+            return {
+                "meta": {
+                    "reads": 1,
+                    "workers": 1,
+                    "max_fullmoves": 1,
+                    "validation": "unused",
+                    "wall_seconds": 1.0,
+                },
+                "models": {candidate: {"sha256": "a"}, baseline: {"sha256": "b"}},
+                "openings": [{"moves": []}],
+                "pairings": [{"candidate": candidate, "baseline": baseline, "game_results": recs}],
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            first = os.path.join(tmp, "first.json")
+            second = os.path.join(tmp, "second.json")
+            with open(first, "w", encoding="utf-8") as f:
+                json.dump(payload("new", "old", 0.75), f)
+            with open(second, "w", encoding="utf-8") as f:
+                json.dump(payload("new", "other", 0.75), f)
+            result = at.combine_outputs([first, second], anchor="old", bootstrap=5, seed=1)
+
+        self.assertEqual(result["meta"]["anchor"], "old")
+        table = {row["model"]: row for row in result["elo_table"]}
+        self.assertEqual(table["old"]["elo"], 0.0)
+        self.assertEqual(table["old"]["elo_ci95"], [0.0, 0.0])
+        self.assertGreater(table["new"]["elo"], 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

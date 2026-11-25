@@ -462,3 +462,19 @@ tournament has not been approved or run.
 | Restricted Elo filter | `king_promotion_available == false` for every game | agent-chosen per user request; 324 games | executed |
 | Full2 coverage method | 51,000 batches x 256 rows, one pass, no restarts; consumed rows only | deterministic count; no per-row counter | executed |
 | Full2 coverage buckets | 0: 0.358%; 1: 99.642%; 2: 0; 3+: 0 | `diagnostics/logs/full2_coverage_hist.json` | executed |
+
+## Full run 4 execution — 2026-11-25 (executed)
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Pool | 2026-04 + 2026-05 + 2026-06 regular P1 only = 4,475,474 + 4,518,442 + 4,478,928 = 13,472,844 rows | shards built 2026-11-25; gate `p4_integrity_gates_full4.json` | executed |
+| Steps | `floor(13,472,844 / 256 / 1000) * 1000` = 52,000 | driver `--steps 52000`; 13,312,000 samples = 98.81% one pass | executed |
+| Base | full3 final + full3 optimizer sidecar | base sha `40c6034a...e5b585`; sidecar optimizer_steps 17,000 | executed |
+| LR schedule | 3e-4 constant, `warmup_steps=0` | trainer `LambdaLR(1.0)` path | executed |
+| Throughput floor | 8 steps/s over steps 6,000-10,000, measured once | user-specified; measured 16.279 steps/s | executed |
+| Checkpoint | `model_data/full4_iter1.pth.tar`, sha256 `f0f958a1bcd0115ffb352750fd7b6f260c096905e993c06edd1e9e9aea502721` | run summary | executed |
+| Arena post-run anchor | full3 = 0 Elo for full4 pairings, because iter235 was not in the arena | agent-chosen for this report only; pair Elo also reported | proposed |
+| Combine anchor option | `combine_outputs(..., anchor=...)` and CLI `--anchor`; default remains iter235 | added 2026-11-25 so chain runs can anchor at their base model | proposed |
+| Restricted Elo filter | `king_promotion_available == false` for every game | agent-chosen per user request; 349 games | executed |
+| Full3 coverage method | 17,000 batches x 256 rows, one pass, no restarts; consumed rows only | deterministic count; no per-row counter | executed |
+| Full3 coverage buckets | 0: 3.555%; 1: 96.445%; 2: 0; 3+: 0 | `diagnostics/logs/full3_coverage_hist.json` | executed |

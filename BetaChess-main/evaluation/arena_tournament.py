@@ -508,8 +508,12 @@ def _write_result(result, out_path):
     return _sha256_file(out_path)
 
 
-def combine_outputs(paths, bootstrap=DEFAULT_BOOTSTRAP, seed=DEFAULT_SEED):
-    """Merge per-pairing tournament files and refit the cross-model Elo table."""
+def combine_outputs(paths, bootstrap=DEFAULT_BOOTSTRAP, seed=DEFAULT_SEED, anchor=ANCHOR):
+    """Merge per-pairing tournament files and refit the cross-model Elo table.
+
+    ``anchor`` names the model fixed at Elo 0; full2/full3 chains do not
+    contain iter235, so the caller can anchor at the chain's base model.
+    """
     payloads = [json.loads(Path(p).read_text(encoding="utf-8")) for p in paths]
     records = []
     pairing_rows = []
@@ -530,8 +534,8 @@ def combine_outputs(paths, bootstrap=DEFAULT_BOOTSTRAP, seed=DEFAULT_SEED):
             pairing_rows.append({k: v for k, v in pairing.items() if k != "game_results"})
             records.extend(pairing["game_results"])
         wall += float(payload["meta"]["wall_seconds"])
-    bt = fit_bradley_terry(records)
-    boot = bootstrap_elo(records, n_boot=bootstrap, seed=seed)
+    bt = fit_bradley_terry(records, anchor=anchor)
+    boot = bootstrap_elo(records, anchor=anchor, n_boot=bootstrap, seed=seed)
     model_rows = []
     for model in sorted(bt):
         row = _model_result(records, model)
@@ -552,7 +556,7 @@ def combine_outputs(paths, bootstrap=DEFAULT_BOOTSTRAP, seed=DEFAULT_SEED):
             "sprt": {"elo0": ELO0, "elo1": ELO1, "alpha": ALPHA, "beta": BETA},
             "bootstrap_resamples": bootstrap,
             "seed": seed,
-            "anchor": ANCHOR,
+            "anchor": anchor,
             "validation": first_meta["validation"],
             "wall_seconds": wall,
             "games": len(records),
@@ -579,13 +583,16 @@ def main(argv=None):
     parser.add_argument("--validation", default=VALIDATION_DEFAULT)
     parser.add_argument("--combine", action="store_true", help="merge per-pairing outputs, no games")
     parser.add_argument("--input", action="append", default=[], metavar="JSON")
+    parser.add_argument("--anchor", default=ANCHOR, help="model fixed at Elo 0 when combining")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
 
     if args.combine:
         if not args.input:
             parser.error("--combine needs at least one --input JSON")
-        result = combine_outputs(args.input, bootstrap=args.bootstrap, seed=args.seed)
+        result = combine_outputs(
+            args.input, bootstrap=args.bootstrap, seed=args.seed, anchor=args.anchor
+        )
         digest = _write_result(result, args.out)
         print(f"[arena] combined {len(args.input)} inputs into {args.out} sha256={digest}", flush=True)
         return result

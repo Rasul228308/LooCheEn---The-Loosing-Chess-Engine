@@ -33,9 +33,8 @@ This file replaces long chat memory. Update it at the end of every phase.
   Step A commits `118dfeb`, `b2c484f`, `c2fb9d1`, `a17bd0d`; Step B v2 built
   18,361 games / 890,074 rows / 474,463 top-mover rows, all integrity gates PASS.
   No training. Steps C-G in progress.
-- Training executed: Phase 7 smoke and pilot A/B, full1, full2 and full3.
-  Full3 is complete 2026-11-25. Full4 is in build, not trained.
-  No other training is approved.
+- Training executed: Phase 7 smoke and pilot A/B, full1, full2, full3 and full4.
+  Full4 is complete 2026-11-25. No other training is approved.
 
 ## Hard-rule reminders
 A1 no run/push/delete/promotion without written approval. A2 files stay in repo. A3
@@ -555,4 +554,48 @@ once (99.642%); 46,897 unseen (0.358%); no row seen twice. Artifacts:
 `docs/FULL_RUN3_REPORT.md`, `diagnostics/logs/full_run3_eval.json`,
 `diagnostics/logs/arena_full3_tournament.json`,
 `diagnostics/logs/full2_coverage_hist.json`. No promotion, no pointer change,
+no push.
+
+## Full run 4 — executed (2026-11-25)
+
+Approved continuation after full3: one pass over the newly built regular P1
+months 2026-04, 2026-05 and 2026-06, starting from full3 final plus its
+optimizer sidecar. Build finished `ALL DONE` at 10:48:44; all pool gates passed
+(rows/report/verification/shard 4,475,474 + 4,518,442 + 4,478,928 =
+13,472,844; duplicate legal 0; top-mover 0; API/held-out/bot/frozen clean; gid
+overlaps 0). `floor(13,472,844/256/1000)*1000` = **52,000 steps**. Base sha
+`40c6034a...e5b585`; sidecar sha `7bbe67ca...23501d`, optimizer_steps 17,000.
+Entry probe CE 1.441633 (reference 1.443542, inside +/-0.003).
+
+Completed on attempt 1 with no restarts. 52,000 steps, 13,312,000 samples
+(98.81% of one pass), train loop 3,194.229 s, 16.279 steps/s, final loss
+0.5618; grad mean 1.0831, max 5.2291, 20 non-finite, clip 0.5862; peak VRAM
+261.9 MB. All ten D3 probes stayed below the 1.441633 baseline; the 6k-10k
+floor of 8 steps/s passed. Final checkpoint `model_data/full4_iter1.pth.tar`
+sha `f0f958a1bcd0115ffb352750fd7b6f260c096905e993c06edd1e9e9aea502721`,
+sidecar sha `e375d904...f214be`, optimizer_steps 52,000. Status
+`full4: COMPLETE`.
+
+Evaluation vs full3: CE improved on validation (-0.003705),
+account_validation (-0.002067) and both_heldout (-0.003328); regressed on
+api_exact (+0.004302), api_casefold (+0.001251) and top_mover (+0.006147).
+Top-5 improved on every set. Legal mass ~0.9958-0.9969. King-promotion top-1
+rose on every set (validation 0.575288 -> 0.582043; api_exact 0.604418 ->
+0.633534), recovering the full3 regression.
+
+Arena, 150 openings / 300 games per pairing: full4 vs full3 138/42/120,
+0.5300, +20.9 Elo (95% CI -34.6 to +76.3), LLR +0.335, inconclusive; full4 vs
+iter236 217/20/63, 0.7567, +197.1 Elo (+132.7 to +261.5), LLR +3.466,
+**accept H1** (first crossing in this chain). BT anchored full3: full4 +20.9
+(-16.2 to +56.1), iter236 -176.2 (-233.8 to -120.6). Restricted to the 349
+games with no king promotion available: full4 +22.5 Elo (-27.3 to +72.5) over
+full3; pair 81/19/70. The no-king point estimate is positive but the CI
+includes zero.
+
+Full3 coverage: 17,000 batches of 256 = 4,352,000 of 4,512,421 rows seen once
+(96.445%); 160,421 unseen (3.555%); no row seen twice. Artifacts:
+`docs/FULL_RUN4_REPORT.md`, `diagnostics/logs/full_run4_eval.json`,
+`diagnostics/logs/arena_full4_tournament.json`,
+`diagnostics/logs/arena_full4_tournament_restricted.json`,
+`diagnostics/logs/full3_coverage_hist.json`. No promotion, no pointer change,
 no push.
