@@ -52,14 +52,18 @@ def save_model_checkpoint(net, path):
             "Write new checkpoints to the working model_data directory instead."
         )
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    # Atomic replace: a kill -9 mid-write must never leave a truncated
+    # checkpoint that a resume would trust. Format unchanged.
+    tmp = f"{path}.tmp"
     torch.save(
         {
             "model_state_dict": net.state_dict(),
             "model_config": get_model_config(),
             "encoding_version": ENCODING_VERSION,
         },
-        path,
+        tmp,
     )
+    os.replace(tmp, path)
 
 
 RESUME_SIDECAR_SUFFIX = ".resume.pt"

@@ -7,6 +7,7 @@ Config comes from config.load_config(); no module-level config globals.
 
 import gc
 import hashlib
+import json
 import math
 import os
 import random
@@ -494,6 +495,16 @@ def train(net, dataset, iteration=0, cfg=None):
 
     net.to(DEVICE)
     net.train()
+    _rng_seed = int(getattr(hr, "rng_seed", -1) or -1)
+    if _rng_seed >= 0:
+        # Segmented runs: replay the same dropout/noise stream for a restarted
+        # segment. Data order is seeded separately (shuffle_seed).
+        random.seed(_rng_seed)
+        np.random.seed(_rng_seed)
+        torch.manual_seed(_rng_seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(_rng_seed)
+        print(f"[rng] seeded torch/numpy/random/cuda with {_rng_seed}", flush=True)
     if plan is not None:
         torch.set_num_threads(plan.training_threads)
     else:
@@ -565,6 +576,7 @@ def train(net, dataset, iteration=0, cfg=None):
     _speed_gate_t0 = None
     _speed_gate_s0 = None
     _speed_gate_done = False
+    _throughput_marked = False
     _grad_norms = []
     _nonfinite_grads = 0
     _clip_count = 0
@@ -743,7 +755,18 @@ def train(net, dataset, iteration=0, cfg=None):
         # Block-shuffled pass: 512-row chunks, 512-chunk shuffle buffer.
         # Seed = shuffle_seed + pass. Deviation from D6 exact-uniform order;
         # coverage is still each row exactly once per pass.
-        _chunk_spans = train_set.chunk_spans(512)
+        # Segmented runs pass a fixed per-segment chunk list so the shuffle
+        # buffer never crosses a segment boundary.
+        _segment_spans = tuple(getattr(hr, "segment_chunk_spans", ()) or ())
+        if _segment_spans:
+            _chunk_spans = [tuple(int(v) for v in span) for span in _segment_spans]
+            print(
+                f"[segment] chunks={len(_chunk_spans)} seed={int(hr.shuffle_seed)} "
+                f"global_step_offset={int(getattr(hr, 'global_step_offset', 0))}",
+                flush=True,
+            )
+        else:
+            _chunk_spans = train_set.chunk_spans(512)
         _train_sampler = BlockShuffleSampler(
             _chunk_spans,
             base_seed=int(hr.shuffle_seed),
@@ -1133,6 +1156,32 @@ def train(net, dataset, iteration=0, cfg=None):
                     optimizer.zero_grad(set_to_none=True)
                     _optimizer_steps += 1
 
+                    # Log-only 1,000-step throughput mark (full5 ETA). Writes
+                    # ``hr.throughput_out`` once; never affects the schedule.
+                    _tp_mark = int(getattr(hr, "throughput_mark_step", 0) or 0)
+                    if _tp_mark and not _throughput_marked and _optimizer_steps >= _tp_mark:
+                        _throughput_marked = True
+                        _tp_path = str(getattr(hr, "throughput_out", "") or "")
+                        if _tp_path:
+                            _tp_wall = time.perf_counter() - _train_loop_t0
+                            _tp_rate = _optimizer_steps / max(1e-9, _tp_wall)
+                            os.makedirs(os.path.dirname(_tp_path) or ".", exist_ok=True)
+                            with open(_tp_path + ".tmp", "w", encoding="utf-8") as fh:
+                                json.dump({
+                                    "optimizer_steps": int(_optimizer_steps),
+                                    "global_step": int(
+                                        getattr(hr, "global_step_offset", 0) or 0
+                                    ) + int(_optimizer_steps),
+                                    "wall_s": round(_tp_wall, 3),
+                                    "steps_s": round(_tp_rate, 3),
+                                }, fh)
+                            os.replace(_tp_path + ".tmp", _tp_path)
+                            print(
+                                f"[throughput] steps={_optimizer_steps} "
+                                f"wall={_tp_wall:.1f}s steps_s={_tp_rate:.3f}",
+                                flush=True,
+                            )
+
                     # Optional throughput floor (full2: abort if the 6k-10k
                     # window runs below 8 optimizer steps/s).
                     _min_rate = float(getattr(hr, "min_steps_per_s", 0.0) or 0.0)
@@ -1196,16 +1245,35 @@ def train(net, dataset, iteration=0, cfg=None):
                         print(f"[gpu] step={_optimizer_steps} {_gpu_snapshot()}", flush=True)
                     if hr.constant_lr:
                         scheduler.step()
+                    # Full5-lite option B: linear decay as a function of the
+                    # GLOBAL optimizer step (segment offset + local step). The
+                    # constant-LR scheduler keeps base_lr at 1.0; the override
+                    # writes the effective LR into every optimizer group.
+                    _decay_end = int(getattr(hr, "lr_decay_end_step", 0) or 0)
+                    if hr.constant_lr and _decay_end > 0:
+                        _decay_start = int(getattr(hr, "lr_decay_start_step", 0) or 0)
+                        _decay_min = float(getattr(hr, "lr_decay_min_factor", 0.1))
+                        _global_opt = (
+                            int(getattr(hr, "global_step_offset", 0) or 0)
+                            + int(_optimizer_steps)
+                        )
+                        if _global_opt <= _decay_start:
+                            _lr_factor = 1.0
+                        elif _global_opt >= _decay_end:
+                            _lr_factor = _decay_min
+                        else:
+                            _lr_factor = 1.0 - (1.0 - _decay_min) * (
+                                (_global_opt - _decay_start)
+                                / float(max(1, _decay_end - _decay_start))
+                            )
+                        for _group in optimizer.param_groups:
+                            _group["lr"] = float(t.learning_rate) * _lr_factor
                     if (
                         hr.telemetry_every_n_steps
                         and _optimizer_steps % hr.telemetry_every_n_steps == 0
                     ):
                         check_available(hr.watchdog_mem_floor_gb)
-                        _lr = (
-                            scheduler.get_last_lr()[0]
-                            if hasattr(scheduler, "get_last_lr")
-                            else optimizer.param_groups[0]["lr"]
-                        )
+                        _lr = float(optimizer.param_groups[0]["lr"])
                         _rss, _rss_anon, _rss_file = _read_rss_bytes()
                         _clip_frac = (
                             float(_clip_count) / max(1, _optimizer_steps)

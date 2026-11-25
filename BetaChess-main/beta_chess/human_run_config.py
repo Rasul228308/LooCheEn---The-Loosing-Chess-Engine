@@ -82,6 +82,24 @@ class HumanRunConfig:
     # needs to be stable, the exact seed is not load-bearing).
     shuffle_seed: int = 235
 
+    # Full5-lite segmented run: fixed chunk spans for this segment (global row
+    # indices into the mixture dataset). Empty keeps the whole-pool
+    # BlockShuffleSampler. Never crosses segment boundaries by construction.
+    segment_chunk_spans: tuple = ()
+    # Global optimizer step at segment start (0 for the first segment).
+    global_step_offset: int = 0
+    # Deterministic RNG seed applied at train() entry (torch/numpy/random/cuda).
+    # -1 keeps the process RNG. Segmented runs set 235 + segment index so a
+    # restarted segment replays the same dropout/noise stream.
+    rng_seed: int = -1
+    # Optional global-step linear LR decay on top of the constant-LR scheduler
+    # (full5-lite option B). 0 disables; start/end are global steps.
+    lr_decay_start_step: int = 0
+    lr_decay_end_step: int = 0
+    lr_decay_min_factor: float = 0.1
+    throughput_mark_step: int = 0
+    throughput_out: str = ""
+
     # Telemetry cadence in optimizer steps (0 disables).
     telemetry_every_n_steps: int = 10
 
@@ -167,6 +185,17 @@ def get_human_run(cfg=None) -> HumanRunConfig:
             preflight_hard_floor_gb=float(_pick(hr, "preflight_hard_floor_gb")),
             pool_capacity=int(_pick(hr, "pool_capacity")),
             shuffle_seed=int(_pick(hr, "shuffle_seed")),
+            segment_chunk_spans=tuple(
+                tuple(int(v) for v in span)
+                for span in _pick(hr, "segment_chunk_spans")
+            ),
+            global_step_offset=int(_pick(hr, "global_step_offset")),
+            rng_seed=int(_pick(hr, "rng_seed")),
+            lr_decay_start_step=int(_pick(hr, "lr_decay_start_step")),
+            lr_decay_end_step=int(_pick(hr, "lr_decay_end_step")),
+            lr_decay_min_factor=float(_pick(hr, "lr_decay_min_factor")),
+            throughput_mark_step=int(_pick(hr, "throughput_mark_step")),
+            throughput_out=str(_pick(hr, "throughput_out")),
             telemetry_every_n_steps=int(_pick(hr, "telemetry_every_n_steps")),
             checkpoint_every_iteration=bool(_pick(hr, "checkpoint_every_iteration")),
             checkpoint_every_n_steps=int(_pick(hr, "checkpoint_every_n_steps")),

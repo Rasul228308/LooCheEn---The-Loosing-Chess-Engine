@@ -1,13 +1,14 @@
-# Full run 5 proposal (gate only, not approved)
+# Full run 5 (full5-lite) — approved plan
 
-Date: 2026-11-25. Status: proposal. No training was run, no checkpoint was
-written, and no promotion or pointer change was made.
+Date: 2026-11-25. Status: approved by the user phrase `APPROVE TRAIN full5-lite
+B`; execution follows this document and results go to
+`docs/FULL_RUN5_REPORT.md`. No promotion and no pointer change in any outcome.
 
 Base: `model_data/full4_iter1.pth.tar` (sha256
 `f0f958a1bcd0115ffb352750fd7b6f260c096905e993c06edd1e9e9aea502721`,
 11,051,475 bytes) plus its optimizer sidecar
 `model_data/full4_iter1.pth.tar.resume.pt` (sha256 prefix `e375d904`,
-`optimizer_steps` 52,000).
+`optimizer_steps` 52,000). Both are hash-verified before the run starts.
 
 ## Data
 
@@ -16,93 +17,89 @@ matching, the 50-account top set, `--drop-frozen-eval`, and the regular P1
 selection as the disjointness source. All seven pools passed the integrity
 gate with zero game-id overlap against every regular and top pool.
 
-| month | games | rows | top-mover rows |
-|---|---:|---:|---:|
-| 2025-12 | 28,305 | 1,411,804 | 760,984 |
-| 2026-01 | 29,201 | 1,447,890 | 793,074 |
-| 2026-02 | 23,900 | 1,189,718 | 664,090 |
-| 2026-03 | 26,559 | 1,330,531 | 718,038 |
-| 2026-04 | 25,105 | 1,261,194 | 680,265 |
-| 2026-05 | 29,969 | 1,515,224 | 852,395 |
-| 2026-06 | 30,619 | 1,570,526 | 904,593 |
-| **total** | **193,658** | **9,726,887** | **5,373,439** |
+| month | games | rows |
+|---|---:|---:|
+| 2025-12 | 28,305 | 1,411,804 |
+| 2026-01 | 29,201 | 1,447,890 |
+| 2026-02 | 23,900 | 1,189,718 |
+| 2026-03 | 26,559 | 1,330,531 |
+| 2026-04 | 25,105 | 1,261,194 |
+| 2026-05 | 29,969 | 1,515,224 |
+| 2026-06 | 30,619 | 1,570,526 |
+| **total** | **193,658** | **9,726,887** |
 
-Above-cap stratum, counted only (not built): games above the per-band caps in
-the 2000-2199 band, all 12 months, excluding the top accounts, bots, API gids
-and held-out rows. The 2200+ band has zero above-cap games in every month:
-after the 50 top/API accounts are removed, the eligible 2200+ pool no longer
-exceeds the 13,707-game cap. All rows below are 2000-2199.
+The above-cap stratum (2000-2199, 19,304,984 rows counted in the earlier
+proposal) is **not built and not used** in this run. The 2200+ band has zero
+above-cap games in every month.
 
-| month | raw above cap | held-out dropped | kept games | rows | GB (shard est.) |
-|---|---:|---:|---:|---:|---:|
-| 2025-11 | 29,407 | 1,920 | 27,487 | 1,416,475 | 1.602 |
-| 2025-12 | 35,890 | 2,431 | 33,459 | 1,714,766 | 1.939 |
-| 2026-01 | 32,835 | 1,685 | 31,150 | 1,602,967 | 1.813 |
-| 2026-02 | 29,473 | 1,899 | 27,574 | 1,422,046 | 1.608 |
-| 2026-03 | 32,042 | 2,268 | 29,774 | 1,536,855 | 1.738 |
-| 2026-04 | 30,873 | 1,925 | 28,948 | 1,482,380 | 1.677 |
-| 2026-05 | 36,890 | 2,619 | 34,271 | 1,771,486 | 2.004 |
-| 2026-06 | 35,428 | 2,108 | 33,320 | 1,704,461 | 1.928 |
-| 2026-07 | 29,417 | 1,560 | 27,857 | 1,422,351 | 1.609 |
-| 2026-08 | 37,603 | 2,738 | 34,865 | 1,783,474 | 2.017 |
-| 2026-09 | 34,694 | 3,240 | 31,454 | 1,612,513 | 1.824 |
-| 2026-10 | 37,910 | 2,294 | 35,616 | 1,835,210 | 2.076 |
-| **total** | **402,462** | **26,687** | **375,775** | **19,304,984** | **21.83** |
+Replay: 3,242,296 rows = `ceil(9,726,887 / 3)`, i.e. 25% of the 12,969,183-row
+total, drawn uniformly without replacement from the concatenation of the seven
+regular P1 pools 2025-12..2026-06, seed 235. The index is a runtime view
+(`full5_replay_index.npy`); no replay shard is materialized and no row is
+re-encoded.
 
-At 19.30M rows and 21.83 GB of shard, the above-cap stratum is large enough
-to include. It is disjoint from the regular P1 pools by construction (it is
-the remainder after the per-band caps) and will be built with the same
-header-first, casefold, integrity-gated pipeline if full5 is approved. Build
-cost is estimated at 1.5-2 h and 22 GB on `/mnt/c`; it is not built yet.
+Pool: 9,726,887 top rows + 3,242,296 replay rows = **12,969,183 rows**.
 
-Replay: propose 25% of total rows, drawn uniformly without replacement from
-the six regular P1 pools 2025-12 through 2026-06, seed 235. This includes
-2026-03, the full3 month that caused the king-promotion regression. The
-9.68M-row replay shard is materialized once by copying existing encoded rows;
-no re-encoding and no new source data.
+## Chunks, segments and steps
 
-## Rows, steps and time
+- 512-row chunks; 25,330 full chunks exist (the 383-row tail is excluded).
+- One seed-235 permutation of all 25,330 chunk ids; the first 25,000 chunks are
+  used (12,800,000 rows); 330 chunks (168,960 rows) stay unused.
+- The 25,000 chunks are cut sequentially into 10 segments of 2,500 chunks.
+  Segment k is 5,000 batches of 256 rows = 5,000 optimizer steps; 50,000 global
+  steps in total. Rows are shuffled inside a chunk and chunks inside a segment
+  only (segment k shuffle seed 235+k); no shuffle crosses a segment boundary.
+- Batch 256, AMP, grad clip 1.0, `legal_mass_lambda` 1.0, top-mover multiplier
+  1.0, `passes=1`, no internal validation loop.
 
-| component | rows |
-|---|---:|
-| new top strata 2025-12..2026-06 | 9,726,887 |
-| above-cap 2000-2199, all 12 months | 19,304,984 |
-| replay, 25% of total | 9,677,290 |
-| **total** | **38,709,161** |
+## Learning-rate option B
 
-Batch 256, one deterministic pass: 151,000 steps cover 38,656,000 rows
-(99.863%); 53,161 rows (0.137%) are unseen. At the measured full4 throughput
-of 16.279 steps/s this is 9,276 s (2 h 35 m); at the full2 rate of 18.824
-steps/s it is 8,022 s (2 h 14 m). Step count is rounded down to the nearest
-1,000, as in full2 and full4.
+Constant 3e-4 from global step 1 through step 35,000, then linear decay to 3e-5
+(factor 0.1) at step 50,000, applied after each optimizer step and computed from
+the global step (`global_step_offset + local step`). Optimizer moments and step
+count come from the full4 sidecar; no scheduler state is carried over.
 
-## Learning-rate options
+## Execution, checkpoints and probes
 
-- **A**: constant 3e-4, matching full2, full3 and full4.
-- **B**: constant 3e-4 for the first 70% of steps, then linear decay to 3e-5
-  over the last 30%. Decay starts at step 105,700 and reaches 3e-5 at step
-  151,000.
+Each segment is a separate trainer invocation that loads the previous boundary
+model plus sidecar and writes an atomic boundary: model checkpoint, resume
+sidecar, then a manifest with both sha256 values, global step, segment index,
+seeds and probes. All 10 boundary models are kept; the last two sidecars and
+manifests are enough to resume, and every resume verifies hashes first.
 
-The optimizer moments and step count are restored from the full4 sidecar in
-both options. Option B applies a fresh schedule; no scheduler state is carried
-over.
+A `PAUSE` file in the run directory is checked at every segment boundary; when
+present the supervisor exits 0 with status `PAUSED`. A killed worker resumes at
+the last verified boundary; the supervisor auto-resumes up to 2 times, then
+fails closed.
+
+Per-segment probes are log-only: the fixed 20,000-row validation probe CE, the
+3,553 validation king rows (top-1 and mean p), steps/s and major faults/s. The
+step-0 probe baseline is the full4 model's 20,000-row CE, 1.438111.
+
+Abort rules, unchanged: non-finite loss; probe CE above the step-0 baseline on
+two consecutive boundaries after step 5,000; throughput below 8 steps/s over
+global steps 6,000-10,000.
 
 ## Pre-registered success rule
 
-Full5 is a success only if both conditions hold:
+Full5-lite is a success if **either** condition holds:
 
-1. Validation decision cross-entropy improves by at least 0.005 versus full4:
-   `CE_full4_validation - CE_full5_validation >= 0.005`, i.e.
-   `CE_full5_validation <= 1.420459` against the full4 value 1.425459.
-2. In a 600-game arena (300 openings, both colours, reads 400, default
-   temperature schedule) full5 versus full4, the bootstrap 95% confidence
-   interval lower bound for full5 Elo is greater than 0.
+1. Validation decision cross-entropy `CE_full5_validation <= 1.420459` (the
+   0.005 improvement over the full4 value 1.425459), **or**
+2. In the full5-versus-full4 arena the bootstrap 95% confidence-interval lower
+   bound for full5 Elo is greater than 0 over 600 games.
 
-If either condition fails, pretraining stops. No promotion and no pointer
-change happen in any outcome. Both the CE result and the Elo estimate with its
-interval are reported even when the gate fails.
+Guardrail: `CE_full5_validation <= 1.4285` (no more than +0.003 regression).
+If neither success condition holds, pretraining stops.
+
+Arena protocol: the default 150-opening validation suite run twice with opening
+seeds 235 and 236, both colours, reads 400, default temperature schedule, 600
+games in total; plus 300 games versus iter236 and the no-king-available table.
+The CE result, both 300-game results, the pooled 600-game estimate with its
+interval, and the gate outcome are reported even when the gate fails.
 
 ## Approval
 
-Training starts only on the exact phrase `APPROVE TRAIN full5 A` or
-`APPROVE TRAIN full5 B`.
+Approved phrase: `APPROVE TRAIN full5-lite B` (user, 2026-11-25). The earlier
+phrases `APPROVE TRAIN full5 A` / `B` referred to the larger proposal and are
+superseded by this document.

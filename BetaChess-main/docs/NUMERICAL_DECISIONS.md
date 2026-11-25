@@ -478,3 +478,33 @@ tournament has not been approved or run.
 | Restricted Elo filter | `king_promotion_available == false` for every game | agent-chosen per user request; 349 games | executed |
 | Full3 coverage method | 17,000 batches x 256 rows, one pass, no restarts; consumed rows only | deterministic count; no per-row counter | executed |
 | Full3 coverage buckets | 0: 3.555%; 1: 96.445%; 2: 0; 3+: 0 | `diagnostics/logs/full3_coverage_hist.json` | executed |
+
+## Full run 5 (full5-lite B) — approved 2026-11-25
+
+Approval phrase: `APPROVE TRAIN full5-lite B`. `approved` below means the value
+came from that instruction; `proposed` means the agent chose it and records it
+here, as required by AGENTS.md A5. Plan doc: `docs/FULL_RUN5_PROPOSAL.md`.
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Pool | 9,726,887 top-stratum v2 rows (2025-12..2026-06) + 3,242,296 replay = 12,969,183 | user phrase; month counts verified against `_COMPLETE.json` | approved |
+| Replay rows | `ceil(9,726,887 / 3)` = 3,242,296 (25% of total) | user phrase | approved |
+| Replay sampling | uniform without replacement over the concatenation of the seven regular P1 pools, seed 235, stored as a runtime index view (no new shard) | user phrase (rows/seed); index-view implementation proposed (no builds allowed) | approved |
+| Chunk plan | 512-row chunks; 25,330 full chunks; one seed-235 permutation; first 25,000 chunks = 12,800,000 rows; 330 chunks (168,960 rows) unused | user phrase; `plan_segment_spans` in `beta_chess/mixed_pool.py` | approved |
+| Segments | 10 segments x 2,500 chunks | user phrase | approved |
+| Steps | 10 x 5,000 = 50,000 optimizer steps, batch 256 | user phrase | approved |
+| Segment shuffle/rng seeds | 235 + segment index; plan/replay/probe seed 235 | agent-chosen; recorded in each boundary manifest | proposed |
+| LR schedule (option B) | constant 3e-4 to global step 35,000, linear decay to 3e-5 (factor 0.1) at step 50,000, computed from the global step after each optimizer step | user phrase | approved |
+| Optimizer/GradScaler | restored from the full4 sidecar (`optimizer_steps` 52,000); no scheduler state | user phrase | approved |
+| Probe baseline | full4 20,000-row validation CE = 1.438111121; entry probe must match within 0.003 | recomputed 2026-11-25; tolerance agent-chosen | proposed |
+| Probe rows/seed/shard | 20,000 rows, seed 235, `monthly_p1_2026-10_optionB/validation_shards_u8` | same set as full3/full4 probes | approved |
+| King probe rows | 3,553 validation rows (top-1, mean p) | same detection as `diagnostics/pilot_eval.py` | approved |
+| Throughput floor | 8 steps/s over global steps 6,000-10,000 | user phrase; measured on local steps 1,000-5,000 of segment 1 | approved |
+| Probe abort | probe CE above step-0 value on two consecutive boundaries after step 5,000 | user phrase | approved |
+| Success gate | validation CE <= 1.420459 OR full5-vs-full4 Elo 95% CI lower bound > 0 over 600 games | user phrase | approved |
+| Gate guard | validation CE <= 1.4285 | user phrase | approved |
+| Arena protocol | 150-opening default suite run twice with opening seeds 235 and 236, both colours, 600 games; 300 games vs iter236; no-king-available table | user phrase (600/300/no-king); seeds and pooled merge proposed because `combine_outputs` needs identical openings | approved |
+| Checkpoints | 10 atomic boundary models + sidecars + sha256 manifests; keep all models; resume from the last verified boundary; supervisor auto-resume <= 2 | user phrase | approved |
+| PAUSE flag | `diagnostics/human_only_run/full_run5/PAUSE`, checked at every boundary, exit 0 with status PAUSED | user phrase | approved |
+| Entry-probe tolerance | plus/minus 0.003 CE around 1.438111121 | agent-chosen, mirrors full2/full4 drivers | proposed |
+| Run outputs | `diagnostics/human_only_run/full_run5/`, prefix `full5_` | user phrase | approved |
