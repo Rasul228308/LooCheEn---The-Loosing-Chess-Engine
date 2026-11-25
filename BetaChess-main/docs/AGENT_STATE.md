@@ -671,16 +671,32 @@ full4, trained on three months, partially recovers. Artifacts:
   candidate path; a non-accept outcome reverts the candidate. No promotion or
   pointer change was performed.
 
-## Full run 5 — proposal (pending approval)
+## Full run 5 (full5-lite B) — launched 2026-11-25 15:06 UTC
 
-Proposal is in `docs/FULL_RUN5_PROPOSAL.md`. Base is full4 plus its sidecar.
-Data: 9,726,887 new top-stratum rows (2025-12..2026-06), 19,304,984 above-cap
-rows (2000-2199, all 12 months), and a 9,677,290-row replay (25% of total)
-from the regular P1 pools 2025-12..2026-06. Total 38,709,161 rows, 151,000
-steps at batch 256, about 9,276 s at 16.279 steps/s. LR option A is constant
-3e-4; option B is constant 3e-4 then linear decay to 3e-5 over the last 30%
-(starts at step 105,700). Pre-registered gate: validation CE gain at least
-0.005 versus full4 (CE <= 1.420459) AND full5-vs-full4 Elo 95% CI lower bound
-above 0 over 600 games; otherwise stop pretraining. No training, promotion or
-pointer change has been performed. Training starts only on
-`APPROVE TRAIN full5 A` or `APPROVE TRAIN full5 B`.
+Approved phrase: `APPROVE TRAIN full5-lite B`. Plan:
+`docs/FULL_RUN5_PROPOSAL.md`; numbers: `docs/NUMERICAL_DECISIONS.md`
+(section "Full run 5 (full5-lite B)"). Code commit `bda7860`.
+
+Data: 9,726,887 top-stratum v2 rows (2025-12..2026-06) + 3,242,296 seeded
+replay rows (seed 235, runtime index view) = 12,969,183 rows; 25,000 of the
+25,330 full 512-row chunks in one seed-235 permutation, cut into 10 segments of
+2,500 chunks = 5,000 steps each, 50,000 steps at batch 256. The above-cap
+stratum is not built and not used.
+
+LR option B: constant 3e-4 to global step 35,000, linear decay to 3e-5 at
+50,000. Boundary checkpoints are atomic (model + sidecar + sha256 manifest);
+all 10 are kept; PAUSE is checked at every boundary; the supervisor resumes up
+to 2 times from the last verified boundary.
+
+Launch: `nohup diagnostics/full_run5_driver.py` in
+`diagnostics/human_only_run/full_run5/`; supervisor PID 1457050, segment-0
+worker PID 1457077. Entry probe CE 1.438111133 versus expected 1.438111121
+(tolerance 0.003). First 1,000 steps: 11.239 steps/s -> ETA 49,000 steps =
+1.21 h (`full5_eta_launch.json`).
+
+Rules: validation CE <= 1.420459 OR full5-vs-full4 Elo 95% CI lower bound
+above 0 over 600 games; guard CE <= 1.4285; abort on two consecutive probes
+above 1.438111 after step 5,000 or below 8 steps/s over steps 6,000-10,000.
+No promotion and no pointer change in any outcome. Post-run: 5 frozen-set
+eval, 600-game arena (2x300), 300 games vs iter236, no-king table,
+`docs/FULL_RUN5_REPORT.md`, then this file is updated.
