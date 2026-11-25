@@ -599,3 +599,88 @@ Full3 coverage: 17,000 batches of 256 = 4,352,000 of 4,512,421 rows seen once
 `diagnostics/logs/arena_full4_tournament_restricted.json`,
 `diagnostics/logs/full3_coverage_hist.json`. No promotion, no pointer change,
 no push.
+
+## Full4 versus full1 and full2 (2026-11-25)
+
+Arena defaults: 150 validation openings, both colours, 300 games per pairing,
+400 reads, temperature 0.5 for 8 plies. full4 vs full1 170/28/102, score
+0.6133, pair Elo +80.1, LLR +1.486 (inconclusive); full4 vs full2 133/34/133,
+score 0.5000, pair Elo 0.0, LLR -0.080 (inconclusive). Combined with the
+existing full4-vs-iter236 arena (217/20/63) and anchored on iter236, 900 games
+give: full1 +116.9 (95% CI +62.4 to +177.2), full2 +197.1 (+145.0 to +255.2),
+full4 +197.1 (+155.5 to +242.7), iter236 0.
+
+Restricted to the 521 games with no king promotion available: full1 +159.8
+(+79.0 to +249.1) over 159 games; full2 +249.7 (+178.8 to +333.6) over 183;
+full4 +230.7 (+175.9 to +295.3) over 521; iter236 0 over 179. Pair scores:
+full4-full1 0.6006, full4-full2 0.4727, full4-iter236 0.7905. Artifacts:
+`diagnostics/logs/arena_full4_vs_full1_full2.json`,
+`diagnostics/logs/arena_full4_vs_full1_full2_iter236.json` and
+`..._restricted.json`.
+
+## King-promotion regression full2 to full3 (2026-11-25, read-only)
+
+Validation (same 3,553 king rows every model): full2 top-1 0.668731, mean p
+0.406707, decision CE 1.432564, legal mass 0.996655; full3 0.575288, 0.333622,
+1.429164, 0.996521; full4 0.582043, 0.350814, 1.425459, 0.996677. api_eval
+casefold top-1: full2 0.687700, full3 0.599616, full4 0.633534.
+
+Milestones: full2 at 10k/20k/30k/40k/50k/final = 0.650718, 0.674078,
+0.711793, 0.619195, 0.688432, 0.668731 (no trend, range 0.62-0.71). full3 at
+10k = 0.626794, final = 0.575288, while decision CE improves 1.430974 to
+1.429164. The decline is progressive within full3, not a reset at its start.
+
+Training-pool king rows: 2025-12 22,343 / 4,405,232 (0.5072%), 2026-01 22,109
+/ 4,380,315 (0.5047%), 2026-02 21,550 / 4,317,350 (0.4992%), 2026-03 22,970 /
+4,512,421 (0.5090%). Full2 total 66,002 / 13,102,897 (0.5038%) versus full3
+22,970 / 4,512,421 (0.5090%). King-row policy weight 0.545-0.550 in every
+pool; value weight about 0.030. Full2 and full3 match on batch 256, constant
+LR 3e-4 with no new warmup, legal_mass_lambda 1.0, top-mover multiplier 1.0,
+AMP clip 1.0 and one deterministic pass; only data month and step count differ.
+Clip fraction was 0.4452 in full2 and 0.1925 in full3.
+
+Most likely cause: catastrophic forgetting of the rare king-promotion class
+under continued constant-LR optimization on a single new month with no replay.
+Data composition, king-row weighting and training configuration are ruled out;
+full4, trained on three months, partially recovers. Artifacts:
+`diagnostics/logs/full_run{1,2,3,4}_eval.json`,
+`diagnostics/logs/full23_milestone_eval.json`,
+`diagnostics/logs/king_share.log`.
+
+## Full4 promotion readiness (2026-11-25, read-only)
+
+- `encoding_version` is 1 at top level and in `model_config`; the production
+  loader `beta_chess.checkpoint.load_model_checkpoint` loads full4 and returns
+  True. Parameter count 2,743,821.
+- Size 11,051,475 bytes; sha256
+  `f0f958a1bcd0115ffb352750fd7b6f260c096905e993c06edd1e9e9aea502721`.
+- 100-game search sanity versus iter236 at reads 800 and tau 0: 80 wins, 4
+  draws, 16 losses, score 0.82, point Elo +263.4; 27 games had king promotion
+  available and 13 played it; 260 s wall. Artifact:
+  `diagnostics/logs/sanity_full4_vs_iter236_reads800_tau0.json`.
+- Production pointer: `pipeline._resolve_pinned_baseline` (pipeline.py:597-638)
+  reads `model_data/operational_baseline.json`; that file and `anchors.json`
+  are absent, so it falls through to the `current_net_b8c128_iter*.pth.tar`
+  glob and picks the highest iteration, currently iter236. `_PINNED_BASELINE`
+  is set at pipeline.py:1183. `full4_iter1` does not match that prefix, so it
+  is not production-resolved.
+- Promotion requires active `evaluation.promotion_mode` (default is `shadow`,
+  which never writes the baseline), a gate iteration aligned to
+  `promotion_every_n_iters` (default 5), and an SPRT `accept_h1` against the
+  pinned iter236. Active mode then writes `operational_baseline.json` with the
+  candidate path; a non-accept outcome reverts the candidate. No promotion or
+  pointer change was performed.
+
+## Full run 5 — proposal (pending approval)
+
+Proposal is in `docs/FULL_RUN5_PROPOSAL.md`. Base is full4 plus its sidecar.
+Data: 9,726,887 new top-stratum rows (2025-12..2026-06), 19,304,984 above-cap
+rows (2000-2199, all 12 months), and a 9,677,290-row replay (25% of total)
+from the regular P1 pools 2025-12..2026-06. Total 38,709,161 rows, 151,000
+steps at batch 256, about 9,276 s at 16.279 steps/s. LR option A is constant
+3e-4; option B is constant 3e-4 then linear decay to 3e-5 over the last 30%
+(starts at step 105,700). Pre-registered gate: validation CE gain at least
+0.005 versus full4 (CE <= 1.420459) AND full5-vs-full4 Elo 95% CI lower bound
+above 0 over 600 games; otherwise stop pretraining. No training, promotion or
+pointer change has been performed. Training starts only on
+`APPROVE TRAIN full5 A` or `APPROVE TRAIN full5 B`.
