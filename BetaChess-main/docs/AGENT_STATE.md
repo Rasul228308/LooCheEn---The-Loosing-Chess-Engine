@@ -731,3 +731,37 @@ Gate: CE 1.445534 > 1.420459 (fail), Elo CI lower -40.1 <= 0 (fail), guard
 1.4285 also failed (+0.020075 vs full4). Pretraining stops. No promotion, no
 pointer change; iter236 stays pinned. Report: `docs/FULL_RUN5_REPORT.md`;
 machine summary `diagnostics/human_only_run/full_run5/full5_outcome.json`.
+
+## Proposed value pilot from full4 (D8, not approved, no training run)
+
+Status: proposal only (2026-11-26). No training, no checkpoint change, no
+promotion is authorized by this section. All numbers are "proposed" in
+`docs/NUMERICAL_DECISIONS.md` and must be approved before any run.
+
+Base: `model_data/full4_iter1.pth.tar` (sha256 `f0f958a1...502721`), human-only
+pool and loader unchanged, 15,000 steps per arm, batch 256, AMP, clip 1.0,
+LR 3e-4 constant, no new warmup, legal_mass_lambda 1.0, multiplier 1.0.
+Three arms, each evaluated on the frozen validation set plus the oracle
+opening-line holdout:
+
+| Arm | Value loss coefficient | Per-game value weighting | Oracle mix |
+|---|---|---|---|
+| V0 | 0.03 | no (per-row, current) | none |
+| V1 | 0.3 | yes (each game total weight 1) | none |
+| V2 | 1.0 | yes | 10% oracle rows |
+
+Oracle rows come only from `datasets/opening_book/book_positions.jsonl` exact
+labels (2305 rows, 1047 loss / 1258 win from side to move); the split is by
+opening line (`line` field), 20% of lines held out (sha256(235:line), holdout
+`f3d5_new`, 316 rows). Oracle policy weight is 0; value weight is 1.0.
+
+Gates (all must pass for an arm to be eligible for any follow-up):
+1. Held-out value CE improves versus full4 in every ply bucket (<=10, 11-30,
+   31-60, >60) and overall on the validation set.
+2. Held-out oracle accuracy (opening-line holdout) is strictly above full4.
+3. Policy CE regression on validation <= 0.003 versus full4 (1.425459).
+4. The D2 search ablation is preserved: full4-lineage MCTS 400 beats the same
+   checkpoint's policy-only argmax with Elo 95% CI lower bound > 0.
+
+No promotion or pointer change results from this pilot; it only selects a
+value-loss setting for a later approved run.

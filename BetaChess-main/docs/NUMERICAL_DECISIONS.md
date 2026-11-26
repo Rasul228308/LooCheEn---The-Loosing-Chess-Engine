@@ -517,3 +517,19 @@ here, as required by AGENTS.md A5. Plan doc: `docs/FULL_RUN5_PROPOSAL.md`.
 | Pooled 600-game merge | pairs keyed by (input file, opening); Elo from the pooled game score rate; 95% CI from `bootstrap_elo` with 1,000 resamples over opening pairs, anchor = baseline model, seed 235 | `tools/full5_arena_pool.py`; `--combine` cannot merge runs with different openings | proposed |
 | King-restricted arena tables | restrict game records to `king_promotion_available` true / false, then the same Elo and bootstrap CI | user phrase (no-king table) | approved |
 | Report length | `docs/FULL_RUN5_REPORT.md` at most 120 lines | user phrase | approved |
+
+## Play-strength diagnostics and D8 value pilot — 2026-11-26 (proposed, not approved)
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| D1 sanity games | 100 games/model (50 openings x both colours), MCTS 400 reads, tau 0.5 first 8 plies, then argmax; random legal mover | `diagnostics/play_strength_diag.py` | proposed |
+| D2 ablation games | 300 games per pairing, default 150-opening suite, seed 235, reads 100/400/1600, value-zero = q forced to 0 | same script | proposed |
+| D3 calibration bins | 5 equal-width p(win) bins; ECE = sum n/N |x|; AUC = win vs rest | `diagnostics/value_policy_audit.py` | proposed |
+| D3 bucket edges | ply <=10, 11-30, 31-60, >60; pieces <=6, 7-12, >12; legal 1, 2-3, 4-8, 9-16, 17+; captures 0, 1, 2+ | same script | proposed |
+| D3b train sample | 200,000 rows, uniform seed 235, from the 2026-10 train shards | same script | proposed |
+| D6 Fairy-Stockfish ladder | fixed nodes 1, 10, 100, 1,000; UCI `UCI_Variant=antichess`; prebuilt linux binary | proposal only; not installed | proposed |
+| D6 disk cost | 10-20 MB prebuilt binary (release zip unpacked); GPLv3 licence | estimate, unverified | proposed |
+| D8 pilot steps | 15,000 per arm from full4; batch 256; LR 3e-4 constant | `docs/AGENT_STATE.md` D8 section | proposed |
+| D8 value coefficients | V0 0.03; V1 0.3 + per-game weighting; V2 1.0 + per-game weighting + 10% oracle mix | same | proposed |
+| D8 oracle split | by opening line, 20% of lines held out, sha256(235:line) first 64 bits; holdout line `f3d5_new` (316 rows) | `diagnostics/oracle_inventory.py` | proposed |
+| D8 gates | value CE better in every phase + overall; oracle holdout accuracy > full4; policy CE regression <= 0.003; D2 MCTS-400-vs-policy Elo CI lower > 0 | same | proposed |
