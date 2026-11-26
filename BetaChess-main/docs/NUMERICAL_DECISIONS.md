@@ -527,9 +527,22 @@ here, as required by AGENTS.md A5. Plan doc: `docs/FULL_RUN5_PROPOSAL.md`.
 | D3 calibration bins | 5 equal-width p(win) bins; ECE = sum n/N |x|; AUC = win vs rest | `diagnostics/value_policy_audit.py` | proposed |
 | D3 bucket edges | ply <=10, 11-30, 31-60, >60; pieces <=6, 7-12, >12; legal 1, 2-3, 4-8, 9-16, 17+; captures 0, 1, 2+ | same script | proposed |
 | D3b train sample | 200,000 rows, uniform seed 235, from the 2026-10 train shards | same script | proposed |
-| D6 Fairy-Stockfish ladder | fixed nodes 1, 10, 100, 1,000; UCI `UCI_Variant=antichess`; prebuilt linux binary | proposal only; not installed | proposed |
-| D6 disk cost | 10-20 MB prebuilt binary (release zip unpacked); GPLv3 licence | estimate, unverified | proposed |
+| D6 Fairy-Stockfish ladder | fixed nodes 1, 10, 100, 1,000; UCI `UCI_Variant=antichess`; prebuilt linux binary | installed at `tools/third_party/fairy-stockfish_x86-64`; inference only | executed |
+| D6 disk cost | 2,337,696 bytes (2.2 MiB) x86-64 ELF, dynamically linked, not stripped; GPLv3 licence | measured | executed |
 | D8 pilot steps | 15,000 per arm from full4; batch 256; LR 3e-4 constant | `docs/AGENT_STATE.md` D8 section | proposed |
-| D8 value coefficients | V0 0.03; V1 0.3 + per-game weighting; V2 1.0 + per-game weighting + 10% oracle mix | same | proposed |
+| D8 value coefficients | V0 0.035; V1 0.3 + per-game weighting; V2 1.0 + per-game weighting + 10% oracle mix | same | proposed |
+| D8 pilot wall time | V0 ~20 min; V1 ~22 min; V2 ~25 min; total ~67 min (15,000 steps at 14.98-17.42 steps/s + ~4 min eval) | same | proposed |
 | D8 oracle split | by opening line, 20% of lines held out, sha256(235:line) first 64 bits; holdout line `f3d5_new` (316 rows) | `diagnostics/oracle_inventory.py` | proposed |
 | D8 gates | value CE better in every phase + overall; oracle holdout accuracy > full4; policy CE regression <= 0.003; D2 MCTS-400-vs-policy Elo CI lower > 0 | same | proposed |
+| S1 timing positions | 8 positions at plies 8/10/12/14/16/18/20/22 of one full4 400-read line; one warmup move per read count; CUDA synchronize around each move | `diagnostics/play_timing.py` | executed |
+| S1 timing reads | 75, 400, 1600, 6400; single process, `tools.play.engine_move` path | same | executed |
+| S3a calibration split | validation games 50/50, seed 235; fit on half, score on the other; LBFGS 200 iters | `diagnostics/value_calibration.py` | executed |
+| S3a calibration map | softmax((logits + b)/T), b2 = 0; report uncalibrated, temperature-only, bias-only, temperature+bias; bucket-local fit 100 iters | same | executed |
+| S3a calibration buckets | ply <=10, 11-30, 31-60, >60; constant = calibration-half class frequency | same | executed |
+| S3b non-win set | all `*_mcts400_vs_random` non-wins in `full5_d1_sanity.json`; artifact has 2 full4 and 2 full5 (user said 3 full4); no third game fabricated | `diagnostics/d1_nonwin_analysis.py` | executed |
+| S3b decisive rule | loss: last candidate turn with value-head expected score >= 0.5; draw: largest drop in expected score; also report largest best-Q minus chosen-Q drop | same | executed |
+| S3b replay search | full4 MCTS 400 at every candidate turn; value head W/D/L + root/child visits; PGN per game | same | executed |
+| S4 ladder openings | 150 validation openings, seed 235, both colours, 300 games per rung | `diagnostics/fairy_ladder.py` | executed |
+| S4 ladder rungs | FSF `go nodes` 1/10/100/1000 x full4 MCTS 400/1600; 8 pairings | same | executed |
+| S4 ladder game rules | max 120 fullmoves; full4 tau 0.5 first 8 plies then argmax; FSF deterministic at fixed nodes; seed0 3000; 4 workers | same | executed |
+| S4 FSF binary | GPLv3, `fairy_sf_14/fairy-stockfish_x86-64`, 2,337,696 bytes, sha256 `ab6b85823152e78654092dc2fbb154956a559c6ef0455d728268544390ee150f`, URL `https://github.com/fairy-stockfish/Fairy-Stockfish/releases/download/fairy_sf_14/fairy-stockfish_x86-64` | `tools/third_party/` | executed |

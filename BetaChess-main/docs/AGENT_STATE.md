@@ -744,16 +744,26 @@ LR 3e-4 constant, no new warmup, legal_mass_lambda 1.0, multiplier 1.0.
 Three arms, each evaluated on the frozen validation set plus the oracle
 opening-line holdout:
 
-| Arm | Value loss coefficient | Per-game value weighting | Oracle mix |
-|---|---|---|---|
-| V0 | 0.03 | no (per-row, current) | none |
-| V1 | 0.3 | yes (each game total weight 1) | none |
-| V2 | 1.0 | yes | 10% oracle rows |
+| Arm | Value loss coefficient | Per-game value weighting | Oracle mix | Proposed wall time |
+|---|---|---|---|---|
+| V0 | 0.035 | no (per-row, current) | none | ~20 min |
+| V1 | 0.3 | yes (each game total weight 1) | none | ~22 min |
+| V2 | 1.0 | yes | 10% oracle rows (<=25 per 256-row batch), training lines only | ~25 min |
 
 Oracle rows come only from `datasets/opening_book/book_positions.jsonl` exact
 labels (2305 rows, 1047 loss / 1258 win from side to move); the split is by
 opening line (`line` field), 20% of lines held out (sha256(235:line), holdout
-`f3d5_new`, 316 rows). Oracle policy weight is 0; value weight is 1.0.
+`f3d5_new`, 316 rows). Oracle policy weight is 0; value weight is 1.0. The
+held-out 20% of lines are never mixed into V2 training; they are the gate-2
+oracle evaluation set. V0/V1 use no oracle rows and are scored on the same
+holdout.
+
+Time basis: full5 measured 14.98-17.42 steps/s, so 15,000 steps is 14.4-16.7
+min of training; add about 4 min for the entry probe, validation pass, and
+oracle holdout. The table rounds that to 20/22/25 min per arm, single GPU,
+single writer. V1 adds per-game weight bookkeeping and V2 adds the oracle
+sampler, hence the small increments. Total pilot budget is about 67 min, not
+including any arena or promotion run (both need separate approval).
 
 Gates (all must pass for an arm to be eligible for any follow-up):
 1. Held-out value CE improves versus full4 in every ply bucket (<=10, 11-30,
