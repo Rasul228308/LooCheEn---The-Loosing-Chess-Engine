@@ -700,3 +700,34 @@ above 1.438111 after step 5,000 or below 8 steps/s over steps 6,000-10,000.
 No promotion and no pointer change in any outcome. Post-run: 5 frozen-set
 eval, 600-game arena (2x300), 300 games vs iter236, no-king table,
 `docs/FULL_RUN5_REPORT.md`, then this file is updated.
+
+## Full run 5 (full5-lite B) — outcome 2026-11-25 15:23 UTC: FAILED, gate FAIL
+
+The run stopped itself on the pre-registered probe abort at global step 15,000
+(segments 0 and 1 complete, segment 2 finished its 5,000 steps then the
+boundary probe tripped the rule; worker exit 7, supervisor not retrying,
+`resumes=0`). Probes: 5,000 -> 1.447549, 10,000 -> 1.446436, 15,000 ->
+1.459928, against the step-0 baseline 1.438111. Throughput 14.98 and 17.42
+steps/s, well above the 8/s floor.
+
+Terminal model `full5_seg02_iter1.pth.tar` sha256
+`7ab1fbd6c186e920dc03245e1799ebdff4723fe77b1ac9e7b0dfab1795c0079d` (step
+15,000); last verified boundary `full5_seg01_iter1.pth.tar` sha256
+`fc1bf171843e6dd20b5ab116378cebaba45a1310d7067d003c2158d4737852f9` (step
+10,000, validation CE 1.435496). Checkpoints live in
+`diagnostics/human_only_run/full_run5/model_data/`.
+
+Evaluation of the terminal model: validation CE 1.445534 (top-1 0.510725,
+top-5 0.836803, legal mass 0.996396, king 3,553 rows top-1 0.665916, mean p
+0.401339); account_validation CE 1.452565; both_heldout 1.478376; api_eval
+1.395073 exact / 1.425846 casefold; top_mover 1.347438.
+
+Arena vs full4: seed 235 128/38/134 (score 0.4900, Elo -6.9); seed 236
+116/45/139 (0.4617, -26.7); pooled 600 games 244/83/273 (0.4758, Elo -16.8,
+bootstrap 95% CI [-40.1, +6.4]). Arena vs iter236: 300 games 205/22/73
+(0.7200, Elo +164.1, SPRT accept H1).
+
+Gate: CE 1.445534 > 1.420459 (fail), Elo CI lower -40.1 <= 0 (fail), guard
+1.4285 also failed (+0.020075 vs full4). Pretraining stops. No promotion, no
+pointer change; iter236 stays pinned. Report: `docs/FULL_RUN5_REPORT.md`;
+machine summary `diagnostics/human_only_run/full_run5/full5_outcome.json`.

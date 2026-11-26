@@ -508,3 +508,12 @@ here, as required by AGENTS.md A5. Plan doc: `docs/FULL_RUN5_PROPOSAL.md`.
 | PAUSE flag | `diagnostics/human_only_run/full_run5/PAUSE`, checked at every boundary, exit 0 with status PAUSED | user phrase | approved |
 | Entry-probe tolerance | plus/minus 0.003 CE around 1.438111121 | agent-chosen, mirrors full2/full4 drivers | proposed |
 | Run outputs | `diagnostics/human_only_run/full_run5/`, prefix `full5_` | user phrase | approved |
+
+### Full run 5 outcome reporting (added 2026-11-25 after the abort)
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| Evaluation model after abort | terminal trained model `full5_seg02_iter1.pth.tar` (global step 15,000); `full5_seg01` (step 10,000, last verified boundary) reported for the trajectory | abort fired after segment 2 finished its steps, so its model and sidecar were written atomically before the probe | proposed |
+| Pooled 600-game merge | pairs keyed by (input file, opening); Elo from the pooled game score rate; 95% CI from `bootstrap_elo` with 1,000 resamples over opening pairs, anchor = baseline model, seed 235 | `tools/full5_arena_pool.py`; `--combine` cannot merge runs with different openings | proposed |
+| King-restricted arena tables | restrict game records to `king_promotion_available` true / false, then the same Elo and bootstrap CI | user phrase (no-king table) | approved |
+| Report length | `docs/FULL_RUN5_REPORT.md` at most 120 lines | user phrase | approved |
