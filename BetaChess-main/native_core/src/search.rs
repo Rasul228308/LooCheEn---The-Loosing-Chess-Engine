@@ -42,6 +42,13 @@ pub struct SearchParams {
     /// deeply-searched root value keep the normal budget unless they opt in
     /// via ``mcts.forced_root_fast_path``.
     pub forced_root_fast_path: bool,
+    /// Forced-chain extension: nodes with exactly one legal move are walked
+    /// without an NN eval until a terminal (exact backed-up value) or a
+    /// branching node is reached. Default off.
+    pub forced_chain: bool,
+    /// Maximum number of forced-chain steps before an NN eval is forced.
+    /// Prevents infinite loops on repeating forced moves. Default 64.
+    pub forced_chain_max: usize,
     #[allow(dead_code)]
     pub search_mode: String,
     #[allow(dead_code)]
@@ -97,6 +104,8 @@ impl SearchParams {
             tt_capacity: get_usize("tt_capacity", 100_000)?,
             add_root_noise: get_bool("add_root_noise", true)?,
             forced_root_fast_path: get_bool("forced_root_fast_path", false)?,
+            forced_chain: get_bool("forced_chain", false)?,
+            forced_chain_max: get_usize("forced_chain_max", 64)?,
             search_mode: get_str("search_mode", "selfplay")?,
             subtree_reuse: get("subtree_reuse", 0.25)?,
             num_reads: get_usize("num_reads", 200)?,
@@ -684,6 +693,7 @@ impl Search {
         let t0 = Instant::now();
         let mut current = self.root;
         self.add_visits(current, 1.0);
+        let mut forced_chain_steps_this_leaf = 0usize;
         loop {
             let (is_expanded, terminal) = {
                 let n = &mut self.nodes[current];
@@ -695,6 +705,21 @@ impl Search {
             };
             if !is_expanded || terminal.is_some() {
                 break;
+            }
+            // Forced-chain extension: walk nodes with exactly one legal move
+            // without an NN eval, up to forced_chain_max steps.
+            if self.params.forced_chain
+                && self.nodes[current].action_idxes.len() == 1
+                && forced_chain_steps_this_leaf < self.params.forced_chain_max
+            {
+                let sole_action = self.nodes[current].action_idxes[0];
+                if let Some(&slot) = self.nodes[current].action_to_slot.get(&sole_action) {
+                    if let Some(child) = self.nodes[current].children[slot] {
+                        current = child;
+                        forced_chain_steps_this_leaf += 1;
+                        continue;
+                    }
+                }
             }
             let best = self.best_child(current);
             let vl = self.params.virtual_loss;
