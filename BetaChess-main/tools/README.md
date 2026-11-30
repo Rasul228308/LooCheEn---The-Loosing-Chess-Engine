@@ -36,6 +36,7 @@ generated outputs never live in `tools/` — they go to `diagnostics/` or `logs/
 | Analysis/eval | `replay_data_report.py` | read-only replay/data-exposure measurement (age UNAVAILABLE, not estimated) |
 | Analysis/eval | `performance_decomposition.py` | read-only stage + self-play subcomponent decomposition (per-worker medians; descriptive only, not an optimization decision) |
 | Diagnostics | `generate_diagnostics.py` | default-all navigable diagnostics generator (tables/PNGs/manifests/availability/INDEX) |
+| Diagnostics | `diagnostics_orchestrator.py` | bounded orchestrator reusing diagnostics_report.py behind one public entry point; historical-only by default, offline probes opt-in, live telemetry stub |
 | Analysis/eval | `audit.py` | holdout + anchor/SPRT audit orchestrator |
 | Analysis/eval | `audit_evaluator.py` | evaluator integrity audit |
 | Analysis/eval | `benchmark_search_quality.py` | frozen search-quality suite scoring/compare |

@@ -31,6 +31,7 @@ from beta_chess import (
     get_device,
     load_model_checkpoint,
 )
+from beta_chess.metrics import legal_bucket_mask, legal_count
 from evaluation import benchmark
 from evaluation.arena import evaluate_candidate_checkpoints, evaluate_candidate_sprt_checkpoints
 from storage_paths import resolve_asset_path, storage_config_active
@@ -92,33 +93,46 @@ def _row_entropy_support(cd):
     return entropy, support
 
 
+def _net_input(states):
+    """Normalise stored states to float CHW; human shards are uint8 CHW."""
+    states = np.asarray(states)
+    is_uint8 = states.dtype == np.uint8
+    if states.shape[1] == 16:
+        raw = states.astype(np.float32)
+    else:
+        raw = np.ascontiguousarray(states.transpose(0, 3, 1, 2)).astype(np.float32)
+    if is_uint8:
+        raw[:, 14] /= 255.0
+    return torch.from_numpy(raw)
+
+
 def _per_row_policy_stats(net, cd, device, batch=256):
     """Per-row policy diagnostics: CE, KL(target||pred), legal mass, argmax
     pred/target, top-5 hit. One batched net pass — the per-source slicing
     happens on the returned arrays (source-stratified holdout matrix).
     """
     from beta_chess.loss import sparse_policy_ce
+    from beta_chess.metrics import policy_row_metrics
     from encoding import MOVE_REPRESENTATION_SIZE
 
+    has_legal = getattr(cd, "legal_row_ptr", None) is not None
     ces, kls, masses, preds, targets, top5_hits = [], [], [], [], [], []
+    ce_masked, legal_counts, ranks, top1_hits, top5_legal_hits = [], [], [], [], []
     with torch.no_grad():
         for i in range(0, len(cd), batch):
             j = min(i + batch, len(cd))
-            states = cd.states[i:j]
             s, e = int(cd.policy_row_ptr[i]), int(cd.policy_row_ptr[j])
             indices = torch.from_numpy(cd.policy_indices[s:e]).to(device)
             probs = torch.from_numpy(cd.policy_probs[s:e]).float().to(device)
             row_ptr = torch.from_numpy(cd.policy_row_ptr[i : j + 1] - cd.policy_row_ptr[i]).to(device)
-            policy, _, _ = net(
-                torch.from_numpy(np.ascontiguousarray(states.transpose(0, 3, 1, 2))).to(device)
-            )
+            policy, _, _ = net(_net_input(cd.states[i:j]).to(device))
             ces.append(sparse_policy_ce((indices, probs, row_ptr), policy).cpu().numpy())
             k_t = row_ptr[1:] - row_ptr[:-1]
             k = k_t.cpu().numpy()
             n_rows_b = j - i
             row_ids = torch.repeat_interleave(torch.arange(n_rows_b, device=row_ptr.device), k_t)
             flat = row_ids * MOVE_REPRESENTATION_SIZE + indices
-            logp_g = policy.log_softmax(1).reshape(-1)[flat].clamp_min(-60.0)
+            logp_g = policy.reshape(-1)[flat].clamp_min(-60.0)
             cross = torch.zeros(n_rows_b, device=device, dtype=logp_g.dtype)
             cross.index_add_(0, row_ids, probs * logp_g)
             with np.errstate(divide="ignore", invalid="ignore"):
@@ -143,7 +157,20 @@ def _per_row_policy_stats(net, cd, device, batch=256):
                 seg_start += int(k[r])
             targets.append(targets_row)
             top5_hits.append(top5_hit)
-    return {
+            if has_legal:
+                ls, le = int(cd.legal_row_ptr[i]), int(cd.legal_row_ptr[j])
+                rm = policy_row_metrics(
+                    policy,
+                    targets_row,
+                    cd.legal_indices[ls:le],
+                    cd.legal_row_ptr[i : j + 1] - cd.legal_row_ptr[i],
+                )
+                ce_masked.append(rm["ce_masked"])
+                legal_counts.append(rm["legal_count"])
+                ranks.append(rm["rank"])
+                top1_hits.append(rm["top1_hit"])
+                top5_legal_hits.append(rm["top5_hit"])
+    out = {
         "ce": np.concatenate(ces),
         "kl": np.concatenate(kls),
         "legal_mass": np.concatenate(masses),
@@ -151,6 +178,15 @@ def _per_row_policy_stats(net, cd, device, batch=256):
         "targets": np.concatenate(targets),
         "top5_hits": np.concatenate(top5_hits),
     }
+    if has_legal:
+        out.update(
+            ce_masked=np.concatenate(ce_masked),
+            legal_count=np.concatenate(legal_counts),
+            rank=np.concatenate(ranks),
+            top1_hit=np.concatenate(top1_hits),
+            top5_legal_hit=np.concatenate(top5_legal_hits),
+        )
+    return out
 
 
 def _source_masks(cd):
@@ -169,10 +205,14 @@ def _agg_policy(mask, stats, entropy, support, weights):
             "n_rows": 0, "policy_loss": None, "policy_top1": None, "policy_top5": None,
             "policy_kl": None, "legal_policy_mass": None,
             "target_entropy_mean": None, "target_support_mean": None, "mean_policy_weight": None,
+            "n_decision": 0, "n_top5_eligible": 0,
+            "policy_loss_decision": None, "policy_top1_decision": None,
+            "policy_top5_decision": None, "random_baseline_top1_decision": None,
+            "random_baseline_top5_decision": None,
         }
     valid = mask & (stats["targets"] >= 0)
     n_valid = int(valid.sum())
-    return {
+    out = {
         "n_rows": n,
         "policy_loss": round(float(np.mean(stats["ce"][mask])), 6),
         "policy_top1": round(float(np.mean(stats["preds"][valid] == stats["targets"][valid])), 4) if n_valid else None,
@@ -182,7 +222,27 @@ def _agg_policy(mask, stats, entropy, support, weights):
         "target_entropy_mean": round(float(np.mean(entropy[mask])), 6),
         "target_support_mean": round(float(np.mean(support[mask])), 6),
         "mean_policy_weight": round(float(np.mean(weights[mask])), 6),
+        "n_decision": 0, "n_top5_eligible": 0,
+        "policy_loss_decision": None, "policy_top1_decision": None,
+        "policy_top5_decision": None, "random_baseline_top1_decision": None,
+        "random_baseline_top5_decision": None,
     }
+    if "legal_count" in stats:
+        counts = stats["legal_count"]
+        decision = mask & (counts > 1)
+        top5 = mask & (counts > 5)
+        n_dec = int(decision.sum())
+        n_top5 = int(top5.sum())
+        out.update(
+            n_decision=n_dec,
+            n_top5_eligible=n_top5,
+            policy_loss_decision=round(float(np.mean(stats["ce_masked"][decision])), 6) if n_dec else None,
+            policy_top1_decision=round(float(np.mean(stats["top1_hit"][decision])), 4) if n_dec else None,
+            policy_top5_decision=round(float(np.mean(stats["top5_legal_hit"][top5])), 4) if n_top5 else None,
+            random_baseline_top1_decision=round(float(np.mean(1.0 / counts[decision])), 4) if n_dec else None,
+            random_baseline_top5_decision=round(float(np.mean(5.0 / counts[top5])), 4) if n_top5 else None,
+        )
+    return out
 
 
 def holdout_policy_metrics(net, cd, device, batch=256):
@@ -198,7 +258,7 @@ def holdout_policy_metrics(net, cd, device, batch=256):
     entropy, support = _row_entropy_support(cd)
     masks = {"all": np.ones(len(cd), dtype=bool), **_source_masks(cd)}
     out = {key: _agg_policy(idx, stats, entropy, support, cd.policy_weights) for key, idx in masks.items()}
-    return {
+    result = {
         "n_rows": int(len(cd)),
         "policy_loss_holdout": out["all"]["policy_loss"],
         "policy_top1_holdout": out["all"]["policy_top1"],
@@ -206,7 +266,22 @@ def holdout_policy_metrics(net, cd, device, batch=256):
         "policy_kl_holdout": out["all"]["policy_kl"],
         "legal_policy_mass": out["all"]["legal_policy_mass"],
         "by_source": {k: v for k, v in out.items() if k != "all"},
+        "n_decision": out["all"]["n_decision"],
+        "n_top5_eligible": out["all"]["n_top5_eligible"],
+        "policy_loss_decision_holdout": out["all"]["policy_loss_decision"],
+        "policy_top1_decision_holdout": out["all"]["policy_top1_decision"],
+        "policy_top5_decision_holdout": out["all"]["policy_top5_decision"],
+        "random_baseline_top1_decision": out["all"]["random_baseline_top1_decision"],
+        "random_baseline_top5_decision": out["all"]["random_baseline_top5_decision"],
     }
+    if "legal_count" in stats:
+        result["by_legal_count"] = {
+            label: _agg_policy(
+                legal_bucket_mask(stats["legal_count"], lo, hi), stats, entropy, support, cd.policy_weights
+            )
+            for label, lo, hi in (("2", 2, 2), ("3-4", 3, 4), ("5-8", 5, 8), ("9+", 9, None))
+        }
+    return result
 
 
 def holdout_value_metrics(net, cd, device, batch=256):
@@ -218,34 +293,56 @@ def holdout_value_metrics(net, cd, device, batch=256):
     qs, ys = [], []
     with torch.no_grad():
         for i in range(0, len(cd), batch):
-            states = cd.states[i : i + batch]
             vals = cd.values[i : i + batch]
-            _, value, _ = net(
-                torch.from_numpy(np.ascontiguousarray(states.transpose(0, 3, 1, 2))).to(device)
-            )
+            _, value, _ = net(_net_input(cd.states[i : i + batch]).to(device))
             qs.append((value[:, 0] - value[:, 2]).cpu().numpy())
             ys.append(np.clip(vals, -1.0, 1.0))
     q = np.concatenate(qs)
     y = np.concatenate(ys)
+    decision = None
+    if getattr(cd, "legal_row_ptr", None) is not None:
+        decision = legal_count(cd.legal_row_ptr) > 1
 
     def _agg(idx):
         n = int(idx.sum())
         if n == 0:
-            return {"n_rows": 0, "value_brier": None, "value_corr": None, "value_sign_acc": None}
+            return {
+                "n_rows": 0, "value_brier": None, "value_corr": None, "value_sign_acc": None,
+                "n_decision": 0, "value_brier_decision": None,
+                "value_corr_decision": None, "value_sign_acc_decision": None,
+            }
         qi, yi = q[idx], y[idx]
-        return {
+        out = {
             "n_rows": n,
             "value_brier": round(float(np.mean((qi - yi) ** 2)), 4),
             "value_corr": round(float(np.corrcoef(qi, yi)[0, 1]), 4) if n > 1 else 0.0,
             "value_sign_acc": round(float(np.mean(np.sign(qi) == np.sign(yi))), 4),
+            "n_decision": 0, "value_brier_decision": None,
+            "value_corr_decision": None, "value_sign_acc_decision": None,
         }
+        if decision is not None:
+            di = idx & decision
+            nd = int(di.sum())
+            out["n_decision"] = nd
+            if nd:
+                qd, yd = q[di], y[di]
+                out.update(
+                    value_brier_decision=round(float(np.mean((qd - yd) ** 2)), 4),
+                    value_corr_decision=round(float(np.corrcoef(qd, yd)[0, 1]), 4) if nd > 1 else 0.0,
+                    value_sign_acc_decision=round(float(np.mean(np.sign(qd) == np.sign(yd))), 4),
+                )
+        return out
 
     masks = {"all": np.ones(len(q), dtype=bool), **_source_masks(cd)}
     per = {key: _agg(idx) for key, idx in masks.items()}
     return {
+        "n_decision": per["all"]["n_decision"],
         "value_brier_holdout": per["all"]["value_brier"],
         "value_corr_holdout": per["all"]["value_corr"],
         "value_sign_acc_holdout": per["all"]["value_sign_acc"],
+        "value_brier_decision_holdout": per["all"]["value_brier_decision"],
+        "value_corr_decision_holdout": per["all"]["value_corr_decision"],
+        "value_sign_acc_decision_holdout": per["all"]["value_sign_acc_decision"],
         "by_source": {k: v for k, v in per.items() if k != "all"},
     }
 

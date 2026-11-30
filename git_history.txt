@@ -1,0 +1,183 @@
+3ad68fc | 2026-10-18 01:47 | BetaChess Dev | docs(reports): TT-clock closure, evaluator contract, residual-GHI audit
+Close the TT-clock stage: commits b9f3ea2/378cbed/16aee88 verified on
+main, suite counts and failure/skip IDs recorded, extension provenance
+re-checked (pyd hash; Rust unchanged since 378cbed).
+
+Add Contract A summary (evaluator-generation binding, limitations,
+overhead), the residual within-run GHI audit for repetition-terminals,
+a structural one-page reuse-fragmentation note (set_position clears the
+TT; sample explicitly not a native cache measurement), and two
+unexecuted proposals (history-tagged TT payload; generation/history-
+tagged persistence) with falsification criteria.
+
+---
+c5225c2 | 2026-10-18 01:46 | BetaChess Dev | feat(search): bind native search handles to one evaluator generation
+Contract A: a NativeSearchHandle is bound to its original model object,
+eval/train configuration and weight generation. Fast guard = registered
+Parameter/buffer identity + metadata + version counters (0.5 ms median);
+content sha256 re-hash on suspicious changes (identical reload accepted,
+real change raises before TT/tree reuse). Version-less tensors fall back
+to per-search hashing; .data-level writes documented unsupported; a
+different model object is rejected even with equal weight bytes.
+
+11 tests in tests/test_evaluator_generation.py; suite 531 passed,
+8 pre-existing failures, 6 skipped. Python-only (no Rust rebuild).
+
+---
+ee35fc5 | 2026-10-18 01:41 | BetaChess Dev | docs(storage): correct Watkins label classes, relabel small-file benchmark, classify schema tests, add first consolidation patch
+
+---
+fdcdc66 | 2026-10-18 01:27 | BetaChess Dev | docs(storage): dataset registry, corrected position-set inventory, folder-map proposal, F-vs-C caching assessment
+
+---
+0507ad4 | 2026-10-18 01:25 | BetaChess Dev | feat(storage): explicit input-checkpoint selection with hash verification; outputs follow run root
+
+---
+35b77a5 | 2026-10-18 00:50 | BetaChess Dev | fix(storage): separate checkpoint read and write destinations; never write into ASSET_ROOT
+checkpoint_path is now the read/resume path (local, else existing supplied weight under ASSET_ROOT, else local); new checkpoint_output_path is always the mutable working dir. pipeline writes candidate and carry-forward checkpoints via checkpoint_output_path. save_model_checkpoint refuses any path inside a configured ASSET_ROOT, so a new run cannot overwrite immutable backup/anchor assets (e.g. F:\backup\workdir-required\BetaChess-main). Adds explicit integration tests incl. the real F: root.
+
+---
+c635047 | 2026-10-18 00:20 | BetaChess Dev | feat(storage): route engine consumers through resolver, complete sync exclusions/record/pending, add integration tests + env bootstrap docs
+Wire checkpoint paths, search-quality suite/forensic/training-shard globs, and frozen-holdout loader through storage_paths (default cwd behavior preserved; ASSET_ROOT resolves cwd-independently and fails loudly on missing assets). Add asset_path() write-safe variant so fresh checkpoint init still works. Complete sync deny-list exclusions, one bounded sync record, and pending-assets report. Add integration tests invoking real entry points from a different cwd with tiny fixtures in a separate configured root. Document durable venv+pre-commit bootstrap and F: as default long-term storage.
+
+---
+16aee88 | 2026-10-18 00:11 | BetaChess Dev | test: native-search integration test for clock-aware TT and root reuse
+Level A functional proof through the actual search path: a deterministic mock evaluator reads q from encoder plane 14 (halfmove clock), so cross-clock reuse is observable. Covers persistent-vs-fresh handles in both query orders (clocks 0/60, below all terminal thresholds), same-clock and exact-continuation reuse preservation, and the terminal boundary at clock 100 separately from cache behavior. Against the pre-fix build (b4ef8a6) the two cross-clock tests and the terminal-after-nonterminal query fail, demonstrating the defect end-to-end.
+
+---
+c2e1bc8 | 2026-10-17 23:25 | BetaChess Dev | feat(storage): centralized path resolver, safe non-destructive sync, recovery docs
+- storage_paths.py: resolve project/asset/run/scratch/research roots; require_asset fails on missing asset without fallback
+- tools/sync_assets.py: explicit allowlist sync, dry-run default, temp+hash verify+rename, conflict refusal, idempotent, no deletion
+- tests/test_storage_sync.py: 11 focused tests covering resolver, F: assets, checkpoint/suite compat, sync safety
+- docs corrected to distinguish implemented behavior from intended; removed config/storage_paths.py that shadowed config.py
+
+---
+378cbed | 2026-10-17 23:09 | BetaChess Dev | fix(native): make subtree-reuse root match clock- and history-aware
+root_matches compared only the clock-free key(), so a retained subtree (clock-dependent priors/values and terminal flags, plus the key history of the path that built it) could be attached to a transposed position with a different halfmove clock or a different path to the same placement. Require eval_key() equality AND identical key_history; callers always pass the game-start FEN plus the full move list, so legitimate continuations still match.
+
+---
+b9f3ea2 | 2026-10-17 22:54 | BetaChess Dev | fix(native): key TT entries by clock-aware eval_key
+The encoder consumes the halfmove clock (plane 14) and terminal rules depend on it, but the transposition table was keyed by the clock-free repetition key, so entries were reused across incompatible clocks. Add Board::eval_key() = key() ^ splitmix64(halfmove), switch all five TT probe/store sites to it, and keep key() for repetition history only. Regression tests cover cross-clock miss, same-clock hit, clock boundaries, pawn reset, and TT counter deltas.
+
+---
+b4ef8a6 | 2026-10-17 22:29 | BetaChess Dev | feat: native forced-root fast path, sparse TT expansion, retire legacy Python MCTS
+- search.rs: configurable forced_root_fast_path (default OFF in config.py);
+  terminal-root pre-check replaces empty-legal panic (best=-1 plus status
+  provenance to Python); expand/expand_sparse refactor removes the O(4672)
+  dense reconstruction on TT policy hits; per-run tt_hits/tt_policy_hits
+  counters in the timings dict.
+- lib.rs: status + simulations keys; count-class extends to tt counters.
+- config.py: MCTSSettings.forced_root_fast_path (False; settings.json unchanged).
+- search/: mcts.py native-only; common.py holds the shared self-play helpers
+  moved from the retired mcts_legacy.py; mcts_legacy.py + transposition.py
+  deleted; native_search handle exposes last_status/last_simulations/
+  last_timings; legacy backend requests fail loudly.
+- tests: test_native.py rewritten as the native suite (fast path, terminal,
+  cache/advance, self-play loop); test_core/test_positions_ab updated.
+- tools: benchmark_search_fast_path.py (warm+cold modes); REPORTS/ holds
+  REPORT.md and the full metrics.csv.
+
+---
+5ab74f3 | 2026-10-17 22:17 | BetaChess Dev | docs: recovery workspace task final summary
+
+---
+b51c2e9 | 2026-10-17 22:12 | BetaChess Dev | docs: add storage paths config and recovery/sync contract docs
+
+---
+6455f99 | 2026-10-17 21:49 | BetaChess Dev | docs: Gate C verification plan for disposable filtered clone (no force-push, preserve backups/original)
+
+---
+1f719e0 | 2026-10-17 21:48 | BetaChess Dev | docs: Gate B cleanup report (narrowed, non-checkpoint); protect both checkpoints and restore search_quality_suite.json
+
+---
+0e8d0d1 | 2026-10-15 02:21 | BetaChess Dev | feat: stabilize data pipeline and add checkpoint 236 weights
+
+---
+ab05615 | 2026-10-08 17:38 | BetaChess Dev | docs(repo): correct experiment classification counts
+
+---
+e173c19 | 2026-10-08 17:37 | BetaChess Dev | docs(repo): add reorganization navigation and retention documents
+Add docs/CURRENT_STATE.md, REPOSITORY_MAP.md, EXPERIMENT_INDEX.md, RETENTION_POLICY.md. Index-only: no code moved, no bundle relocated. Phase 0-4 artifacts under diagnostics/runs/repository_reorganization_2026-10-08/ (gitignored).
+
+---
+de349f2 | 2026-10-08 17:25 | BetaChess Dev | docs(protocols): register externally deleted bundles and manual-deletion retention rule
+Add protocols/externally_deleted_bundles.md marking sample40_continuation_{monitor60,smoke60,diagnostic_2iter,p3b_grad_repro} as externally_deleted with deletion time, post-deletion survivors + hashes, and unrecoverable claims. Add lifecycle policy section: externally_deleted bundles cannot receive FINALIZED retroactively; pre-deletion manifests are historical only.
+
+---
+3598368 | 2026-10-08 16:52 | BetaChess Dev | fix(lifecycle): classify model weights separately from disposable shards
+
+---
+8493c37 | 2026-10-08 16:51 | BetaChess Dev | fix(lifecycle): use generic scan artifact names in finalize_experiment
+
+---
+a3450d3 | 2026-10-08 16:49 | BetaChess Dev | feat(lifecycle): experiment-output finalization tool with fail-closed cleanup
+Add tools/finalize_experiment.py: junction- and hardlink-aware scan plus dry-run-by-default verify/finalize/cleanup. Cleanup requires the compact report, metrics.csv, summary.json, manifest, one chart per metric family, selected weights with verified hashes, and an exact discard manifest. Preserve NO_LONGER_RECOMPUTABLE.md. Add policy doc and index row; 18 focused tests.
+
+---
+e069034 | 2026-09-27 17:33 | BetaChess Dev | docs(protocols): add dated current operational status section
+Documentation-only. Records the two independent replay-contribution v4 roots
+(ROOT_A unsafe/never executed; ROOT_B executed/attribution verified, overhead
+NOT_MEASURED), the distinct runner 1a2982c and tagged arm-source d9c9bbf
+identities, CC-06 working-tree state (related but uncommitted, not authorized
+as run source), replay-policy and c20 provenance caveats, correctness-before-
+tuning order, and the not-authorized list.
+
+P6/P7 and the existing immediate follow-ups are unchanged.
+
+---
+98a3652 | 2026-09-24 00:06 | BetaChess Dev | feat(agent): low-token orchestration protocol with fan-out guard and budgets
+
+---
+1137f6e | 2026-09-21 22:14 | BetaChess Dev | fix(diag): device-side replay-contribution aggregation and checkpoint linkage
+Eliminate per-batch diagnostic GPU->CPU synchronization in the replay
+contribution recorder: keep detached per-example loss vectors on-device,
+group them by compact integer source/origin/age ids, and accumulate with
+index_add_; transfer compact aggregate vectors to the host exactly once at
+iteration end. Remove Python string grouping from the hot path (integer
+codebooks built outside the batch loop; human-readable names emitted only at
+iteration-final reporting).
+
+Stop pretending the output checkpoint hash is known during training: stamp
+checkpoint_output_hash=PENDING with checkpoint_output_hash_status=
+NOT_AVAILABLE_DURING_TRAIN, and write an immutable
+final_iteration_manifest.json after the pipeline has written and hashed the
+output checkpoint (runner writes it post depth-verification), binding
+input/output hashes, write status, arm/run/experiment identity, resolved
+settings hash, replay overlay hash, source-input-manifest hash, code
+revision, diagnostics schema version, and completion status. Per-iteration
+summary.json is now fail-closed against overwrite. Record diagnostic perf
+metadata (sync count, D2H transfers/bytes) and artifact bytes.
+
+Family members fixed:
+- beta_chess/replay_contribution.py: device accumulators, integer codebook,
+  tensor age-bucket/group helpers, no-overwrite summary, perf/artifact bytes.
+- beta_chess/trainer.py: on-device hot path, PENDING output hash, one D2H at
+  iteration end, diagnostic_perf in metadata.
+- tools/replay_output_isolation.py: immutable final_iteration_manifest writer.
+- tools/run_replay_horizon_ab.py: post-verification final-manifest writing.
+
+Tests: tests/test_replay_contribution.py adds hot-path no-sync mocks, device
+grouping vs CPU reference, loss reconstruction, codebook/sentinel checks,
+optimizer parity, manifest linkage/immutability, no-overwrite, disabled gate.
+
+Scope: produced specifically for the v3 replay-contribution operational
+validation. No production settings, replay policy, source weights, labels,
+architecture, optimizer, dataset, or recipe change.
+
+---
+e5945d8 | 2026-09-21 19:27 | BetaChess Dev | fix(diag): arm-isolated replay-contribution outputs with fail-closed preflight
+
+---
+00dd5e0 | 2026-09-21 17:39 | BetaChess Dev | feat(replay): allow explicit scratch exp-root for validation prep
+
+---
+bb4512a | 2026-09-21 17:34 | BetaChess Dev | docs(audit): correct capacity audit summary heading and inventory count
+Removes a duplicated forecast heading and aligns the quoted inventory size
+with the actual 50-row quantity inventory. Evidence-status tokens in the
+local inventory normalized to the approved 12-token vocabulary. Read-only
+audit; no production, training, or evaluation change.
+
+---
+8fbe891 | 2026-09-21 17:03 | BetaChess Dev | docs(audit): record capacity and recipe evidence audit summary
+Read-only forensic audit of the BetaChess learning system: 37-quantity
+inventory with refined evidence statuses, external-prior table, backfillable

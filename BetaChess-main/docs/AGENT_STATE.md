@@ -1,6 +1,6 @@
 # AGENT_STATE (single source of resumable state)
 
-Updated: 2026-11-25. Git root: `/home/youpiter/work/betachess`.
+Updated: 2026-11-30. Git root: `/home/youpiter/work/betachess`.
 This file replaces long chat memory. Update it at the end of every phase.
 
 ## Current phase
@@ -775,3 +775,27 @@ Gates (all must pass for an arm to be eligible for any follow-up):
 
 No promotion or pointer change results from this pilot; it only selects a
 value-loss setting for a later approved run.
+
+## Latest diagnostics and search change (2026-11-30)
+
+The 2026-11-26 play-strength diagnostics are recorded in
+`docs/PLAY_STRENGTH_DIAG.md`. Against random play, full4 MCTS 400 scored
+98/1/1 (Elo +726.9, 95% CI [+387.5, +1066.4]); raw policy argmax scored
+48/6/46 (Elo +6.9, 95% CI [-88.2, +102.1]). Search ablations against full4
+MCTS 400 lost 594.2 Elo for policy argmax, 405.5 for MCTS 100, and 335.4 for
+value q forced to 0. full4 MCTS 400 lost to MCTS 1600 with score 0.143
+(-310.6 Elo). Value validation CE is 0.901960 versus 0.823273 for a constant
+predictor (sign 0.6388, AUC 0.7344, ECE(5) 0.1012). Against Fairy-Stockfish 14
+at n1000, full4 MCTS 400 scored 0.0900 (-401.9 Elo) and full4 MCTS 1600
+scored 0.2683 (-174.3 Elo).
+
+Commit `5272a0c` (2026-11-28) adds `forced_chain_max` to the native search
+(`native_core/src/search.rs`), default 64, capping forced-chain walks;
+`forced_chain` remains off by default. Both flags are exposed through
+`SearchParams::from_dict()` but are not added to `_mcts_params()` in
+`search/common.py`, so callers must pass them explicitly.
+
+No training run, arena, promotion, or pointer change followed the full5
+failure. `model_data/current_net_b8c128_iter236.pth.tar` remains pinned and
+`training_checkpoint.json` still records `last_completed_iteration: 235`.
+The V0/V1/V2 value pilot remains unapproved.

@@ -524,7 +524,10 @@ class NativeSearchHandle:
         self._root_actions = np.asarray(actions, dtype=np.int32)
         self._root_priors = np.asarray(priors, dtype=np.float32)
         self._root_visits_array = np.asarray(visits, dtype=np.float32)
-        self._root_child_qs = np.asarray(self._backend.root_child_qs(), dtype=np.float32)
+        rcq = getattr(self._backend, "root_child_qs", None)
+        self._root_child_qs = (
+            np.asarray(rcq(), dtype=np.float32) if rcq else np.zeros(0, dtype=np.float32)
+        )
         if profiler is not None:
             for name, secs in timings.items():
                 profiler.add(name, secs)

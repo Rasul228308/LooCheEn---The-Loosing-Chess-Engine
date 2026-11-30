@@ -279,6 +279,15 @@ class DiagnosticsSettings:
     replay_dedup_survivor_rule: str = "legacy_first"
 
 
+    # Bounded diagnostics orchestrator (tools/diagnostics_orchestrator.py).
+    # All default OFF: nothing is collected unless explicitly opted in.
+    orchestrator_enabled: bool = False
+    orchestrator_offline_probes_enabled: bool = False
+    orchestrator_probe_budget_ms: float = 5000.0
+    orchestrator_expensive_probe_max: int = 3
+    orchestrator_default_out_root: str = "diagnostics/orchestrator"
+
+
 @dataclass
 class WatchdogSettings:
     enabled: bool = True

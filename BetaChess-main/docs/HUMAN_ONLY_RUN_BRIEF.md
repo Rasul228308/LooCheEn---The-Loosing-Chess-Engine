@@ -21,8 +21,9 @@ out of scope for this run.
 
 ## 2. Architecture and encoding
 
-- `beta_chess/model.py` — `ChessNet`, returns policy softmax (4672), value
-  softmax (3: win/draw/loss), moves-left sigmoid.
+- `beta_chess/model.py` — `ChessNet`, returns policy log-probabilities (4672),
+  value softmax (3: win/draw/loss), moves-left sigmoid. Any consumer must use
+  `exp(logp)` for probabilities; do not apply `log_softmax` again.
 - `encoding.py` — board 8x8x16 channels; actions 8x8x73 = 4672.
 - **King-promotion change (approved)**: pawn promotion to king now uses the
   otherwise-illegal pawn knight planes 56/57/58 (straight/capture-left/
@@ -108,10 +109,11 @@ registered as **proposed** until approved.
 ## 7. Diagnostics tooling and gaps
 
 `tools/diagnostics_orchestrator.py` (concurrent, untracked) provides a versioned
-measurement registry and reporters. Gaps: live telemetry is a stub not wired to
-the trainer; device-violation and update-evidence checks are GAP; actual
-weighted-loss reduction requires a training step. See
-`docs/diagnostics_orchestrator_gaps.md`.
+measurement registry and reporters. Live policy telemetry is now wired:
+`trainer.py` prints epoch-mean all-rows and decision-only legal-masked CE and
+emits both in the iteration JSON. Remaining gaps: device-violation and
+update-evidence checks; actual weighted-loss reduction requires a training
+step. See `docs/diagnostics_orchestrator_gaps.md`.
 
 ## 8. Git state
 
@@ -139,3 +141,18 @@ cleanly below 2.0 GB available. Memory policy and the proposed `.wslconfig`:
 `docs/HUMAN_ONLY_MEMORY_POLICY.md`. Logs, drivers, and caches live under the
 project directory (`BetaChess-main/logs/`, `BetaChess-main/build_shards_p1.py`,
 `datasets/.../train_shards_u8/`), not `/tmp`.
+
+## 10. Decision-only reporting (2026-11-21)
+
+Definition is fixed, not a tunable: `legal_count` from the stored legal mask;
+forced means `legal_count <= 1`; top-k counts a row only when
+`legal_count > k`. Shared helper: `beta_chess/metrics.py::legal_count`.
+
+Decision-only figures are now primary in `reports/C_accuracy.md`; all-rows
+figures remain labelled. Validation decision-only CE/top1/top5:
+iter235 2.4215/0.3601/0.6922; iter1 1.6329/0.4487/0.7735; iter2
+1.5840/0.4645/0.7892; iter3 1.5588/0.4729/0.7972. Buckets, very-common
+positions (>20 repeats of `raw_board_key`), and 500-resample game-cluster 95%
+CIs are in the same report. Oracle decision-only proven top1/top5 (baseline
+0.2549/0.3233): iter235 0.3128/0.3877 through iter3 0.4277/0.4889.
+Bootstrap and common-threshold values are registered as **proposed**.

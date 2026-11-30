@@ -6,6 +6,27 @@ GPU-accelerated when available, gracefully falls back to CPU. Designed to conver
 
 ---
 
+## Current State (2026-11-30)
+
+The active work is human-only supervised pretraining plus read-only strength
+diagnostics. The POC self-play loop described in older revisions is not the
+current run path.
+
+| Item | Current state |
+|------|---------------|
+| Production reference | `model_data/current_net_b8c128_iter236.pth.tar` is pinned. No promotion or pointer change: `training_checkpoint.json` still reads `last_completed_iteration: 235`. |
+| Best human-only checkpoint | `model_data/full4_iter1.pth.tar` — 52,000 steps, validation CE `1.425459`, top-1 `0.515068`, top-5 `0.840714`; `+197.1` Elo over iter236 (95% CI `+132.7` to `+261.5`). |
+| Latest training run | full5-lite B stopped itself at 15,000 of 50,000 steps. Gate **FAIL**: validation CE `1.445534` versus required `<= 1.420459`; pooled Elo `-16.8` versus full4 (95% CI `-40.1` to `+6.4`). No promotion. |
+| Latest source change | `5272a0c` (2026-11-28) adds `forced_chain_max` (default `64`) to cap the native forced-chain walk. `forced_chain` remains default off and is not yet passed by `_mcts_params()`. |
+| Latest diagnostics | S1-S5 play-strength report (2026-11-26): search helps monotonically (`100 < 400 < 1600` reads); the value head has ranking signal (AUC ~`0.73`) but poor calibration; raw policy is only about `+7` Elo over a random legal mover. |
+| Not approved | Value pilot V0/V1/V2 (2026-11-26 proposal) is documentation only. No training, promotion, or pointer change is authorized. |
+
+Historical microbenchmark headlines (including the old `176x` tensor-speedup
+claim) are not current end-to-end training or playing-strength measurements.
+Use the run reports and the numbers above instead.
+
+---
+
 ## Quick Links
 
 | Document | Content |
@@ -21,6 +42,9 @@ GPU-accelerated when available, gracefully falls back to CPU. Designed to conver
 | `docs/LICHESS_MONTHLY_ACQUISITION_PLAN.md` | Proposed monthly-dump acquisition: sample evidence, caps, dedupe, account holdout |
 | `docs/LICHESS_MONTHLY_ANALYSIS_2026-10.md` | Executed 2026-10 full-month analysis, P1 build result, and rejection waterfall |
 | `docs/reports/monthly_p1_2026-10/` | Committed P1 selection/build/verification/manifest snapshots |
+| `docs/PLAY_STRENGTH_DIAG.md` | S1-S5 search/value/policy diagnostics and Fairy-Stockfish ladder |
+| `docs/FULL_RUN4_REPORT.md` | full4 training, evaluation, arena, and checkpoint result |
+| `docs/FULL_RUN5_REPORT.md` | full5-lite B launch, probe abort, gate FAIL, and artifacts |
 
 > Bulk datasets and checkpoints are local-only (gitignored). The documentation, tools, and small report snapshots linked above are tracked.
 
@@ -143,8 +167,15 @@ pip install -e ".[dev]"        # + ruff, mypy, pytest, bandit
 
 ## Quick Start
 
+The active path is human-only supervised pretraining on shards, followed by
+read-only diagnostics. Start with `docs/HUMAN_ONLY_SHARD_PIPELINE.md`,
+`docs/FULL_RUN4_REPORT.md`, and `docs/FULL_RUN5_REPORT.md`.
+
+The commands below cover the retained POC self-play loop plus evaluation and
+interactive play. The POC loop is not the current pretraining run.
+
 ```bash
-# Run the full training pipeline
+# POC self-play loop (legacy; not the active human-only run)
 python pipeline.py
 
 # Resume from last checkpoint (default behavior)
@@ -161,24 +192,52 @@ python pipeline.py --device cpu          # force CPU
 # Run tests (unittest, no pytest needed)
 python -m unittest discover -s tests -v
 
-# Arena strength benchmark between checkpoints
-python benchmark.py --ckpts model_data/current_net_trained8_iter0.pth.tar \
-    model_data/current_net_trained8_iter5.pth.tar
+# Compare the current best human-only checkpoint against the pinned production net
+python benchmark.py --ckpts model_data/full4_iter1.pth.tar \
+    model_data/current_net_b8c128_iter236.pth.tar
 
-# Interact with a trained model
-python play.py --ckpt model_data/current_net_trained8_iter5.pth.tar
+# Interact with the current best human-only model
+python play.py --ckpt model_data/full4_iter1.pth.tar --reads 400
 ```
+
+> Interactive play defaults to 75 reads. `--reads 400` is the diagnostic/arena
+> reference and is recommended for meaningful play.
 
 ---
 
-## Recent operational notes
+## Latest Changes
 
-The repo has recently converged on a few important operational fixes that older docs did not mention:
+| Date | Commit | Change |
+|------|--------|--------|
+| 2026-11-28 | `5272a0c` | Native `forced_chain_max` cap (default `64`) for the forced-chain walk, preventing loops on repeating forced moves. `forced_chain` itself stays default off. |
+| 2026-11-26 | `cbeb045` | S1-S5 play-strength diagnostics and the Fairy-Stockfish fixed-node ladder. |
+| 2026-11-26 | `1e43b42` | Play-strength diagnostics for search, value, policy, and the ladder proposal. |
+| 2026-11-26 | `17a8628` | full5-lite B outcome, gate FAIL, and arena pool tooling. |
+| 2026-11-25 | `bda7860` | Segmented full5-lite B support, replay mixture, atomic boundaries. |
+| 2026-11-25 | `a303700` | full4 report and arena anchor option. |
+| 2026-11-25 | `bd33cf4` | full5 proposal, full4 readiness, king-regression analysis. |
 
-- **Curriculum phase coverage is open-ended after the steady-state phase.** Phase 3 is defined as `start_iter=35, end_iter=null`, so iterations after 60 stay in the same steady-state mix rather than silently jumping back to the global high-lichess fallback.
-- **The data-loader now normalizes source labels before weighting.** This fixes silent regressions from tags such as `self_play` and keeps the `lichess_bot` source code reserved for future bot/engine games without colliding with existing labels.
-- **Recipe-restoration checks now happen before expensive work.** `pipeline.py` validates the effective games budget, train positions, batch size, and evaluation mode before the run starts, so a calibration or restore mismatch aborts early instead of running the wrong recipe.
-- **The perf and monitor tooling is part of the main loop, not an afterthought.** Stage timings, inference panels, pause reports, and PID-exit handling are persisted to the live run artifacts so long training blocks can be diagnosed without re-running the whole experiment.
+## Play-Strength Snapshot (2026-11-26)
+
+Read-only diagnostics; no training, promotion, or pointer change. Protocol:
+150 seeded openings x both colours, 400 reads unless stated, `tau=0.5` for the
+first 8 plies then argmax. Details: `docs/PLAY_STRENGTH_DIAG.md`.
+
+| Signal | Result |
+|--------|--------|
+| full4 MCTS 400 vs uniform-random legal mover | `98/1/1`, score `0.985`, Elo `+726.9` (`+387.5` to `+1066.4`) |
+| full4 raw policy argmax vs uniform-random | `48/6/46`, score `0.510`, Elo `+6.9` (`-88.2` to `+102.1`) |
+| Search ablation vs full4 MCTS 400 | policy argmax `-594.2` Elo; MCTS 100 `-405.5`; value q forced 0 `-335.4` |
+| MCTS 400 vs MCTS 1600 | `35/16/249`, score `0.143`, Elo `-310.6`; 1600 is stronger |
+| Value head, full4 | CE `0.901960` vs constant `0.823273`; sign accuracy `0.6388`; AUC `0.7344`; ECE(5) `0.1012` |
+| Policy, full4 validation | CE `1.4255`, top-1 `0.5151`, top-5 `0.8407` |
+| Fairy-Stockfish 14, full4 400 vs n1000 | `24/6/270`, score `0.0900`, Elo `-401.9` |
+| Fairy-Stockfish 14, full4 1600 vs n1000 | `78/5/217`, score `0.2683`, Elo `-174.3` |
+
+Value ranking signal exists but calibration is poor; the value head scores worse
+than a constant class-frequency predictor on most ply buckets. Policy degrades
+with branching and is hardest in no-capture positions. full5-lite B did not
+change these conclusions: it failed its gate and remains unpromoted.
 
 ---
 
@@ -230,7 +289,10 @@ All configuration lives in `settings.json` — the current values:
 | `general.num_iterations` | 60 | Training loop iterations |
 | `general.skip_mcts_until_iter` | 0 | Self-play starts from this iteration |
 | `mcts.num_games` | 300 | Self-play games per iteration |
-| `mcts.num_reads` | 200 → 350 | Search visits per move (scheduler: starts 200, ramps +15/iter to max 350) |
+| `mcts.num_reads` | 300 pinned | Search visits per move (`num_reads_start=300`, `num_reads_max=300`; ramp configured but inactive) |
+| `mcts.game_move_limit` | 80 | Self-play fullmove cap |
+| `mcts.time_budget_minutes` | 26 | Calibration-derived self-play budget in auto resource mode |
+| `mcts.probability_of_subtree_reuse` | 0.25 | Subtree reuse probability |
 | `mcts.backend` | native | Rust search (betachess_native) is the only backend; "legacy" requests fail loudly (retired) |
 | `mcts.inference_batch_size` | 128 | Leaves per NN batch |
 | `mcts.c_puct` | 1.5 | Exploration/exploitation balance |
@@ -243,16 +305,16 @@ All configuration lives in `settings.json` — the current values:
 | `mcts.selfplay_value_weight_*` | 0.30 / 0.02 / 1.0 | Value-target trust ramp |
 | `training.num_residual_blocks` / `conv_channels` | 8 / 128 | Model size |
 | `training.learning_rate` / `weight_decay` | 0.002 / 0.01 | AdamW |
-| `training.batch_size` / `num_epochs` | 256 / 24 | Training loop |
-| `training.patience` | 8 | EMA early stopping |
+| `training.batch_size` / `num_epochs` | 256 / 6 | Training loop |
+| `training.patience` | 2 | EMA early stopping |
 | `training.max_train_positions` / `max_replay_positions` | 120000 / 15000 | Train / replay caps |
 | `training.lr_scheduler` / `warmup_epochs` | cosine / 5 | LR schedule |
 | `training.policy/value/q/moves_left_loss_weight` | 1.5 / 0.5 / 0.25 / 0.2 | Loss blending |
-| `evaluation.promotion_score` | 0.55 | Promotion threshold |
-| `evaluation.num_games` / `num_reads` | 10 / 100 | Gate match size |
+| `evaluation.promotion_score` | 0.55 | Legacy point-estimate value; ignored by the SPRT decision (`promotion_mode=shadow`) |
+| `evaluation.num_games` / `num_reads` | 10 / 200 | Gate match size |
 | `evaluation.endgame_validation_enabled` | false | WDL regression co-filter (solved_val data has no outcome labels — disabled) |
-| `evaluation.stop_after_consecutive_rejections` | 3 | POC auto-stop |
-| `benchmark.enabled` / `carry_forward_floor` | true / 0.40 | Arena gate |
+| `evaluation.stop_after_consecutive_rejections` | 0 | POC auto-stop disabled (arena repair 2026-08-28) |
+| `benchmark.enabled` / `carry_forward_floor` | false / 0.40 | Per-iteration point-estimate bench replaced by shadow SPRT; CLI bench remains callable |
 | `metrics.enabled` | false | Phase 4 metrics hook per iteration (tracking-only) |
 
 ### Architecture scaling
