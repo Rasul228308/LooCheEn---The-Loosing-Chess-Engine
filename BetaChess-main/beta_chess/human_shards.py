@@ -37,6 +37,7 @@ import chess.variant
 import numpy as np
 
 from beta_chess.data_loader import SOURCE_CODES, ColumnarData
+from beta_chess.value_weighting import game_value_weights
 from encoding import (
     INPUT_CHANNELS,
     encode_action,
@@ -294,6 +295,15 @@ def open_pool(
     states = _load("states")[:rows]
     legal_row_ptr = _load("legal_row_ptr")[: rows + 1]
     legal_indices = _load("legal_indices")
+    game_weights = None
+    lengths_path = out / "game_lengths.npy"
+    if lengths_path.exists():
+        lengths = np.asarray(_load("game_lengths")[:rows])
+        if lengths.size != rows:
+            raise RuntimeError(
+                f"game_lengths rows {lengths.size} != shard rows {rows} ({lengths_path})"
+            )
+        game_weights = game_value_weights(lengths)
     return ColumnarData(
         states=states,
         policy_indices=np.asarray(_load("moves")[:rows], dtype=np.int64),
@@ -307,6 +317,7 @@ def open_pool(
         moves_left=np.full(rows, np.nan, dtype=np.float32),
         legal_indices=legal_indices[: legal_row_ptr[-1]],
         legal_row_ptr=legal_row_ptr,
+        game_weights=game_weights,
     )
 
 

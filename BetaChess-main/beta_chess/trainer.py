@@ -990,6 +990,7 @@ def train(net, dataset, iteration=0, cfg=None):
                     origin_iteration_batch,
                     legal_indices,
                     legal_row_ptr,
+                    game_weights,
                 ) = data
                 state = state.to(DEVICE, non_blocking=True).float()
                 policy_indices = policy_indices.to(DEVICE, non_blocking=True)
@@ -1002,6 +1003,16 @@ def train(net, dataset, iteration=0, cfg=None):
                 value = (1.0 - q_loss_weight) * z_value + q_loss_weight * q_value
                 policy_weight = policy_weight.to(DEVICE, non_blocking=True).float()
                 value_weight = value_weight.to(DEVICE, non_blocking=True).float()
+                if hr.per_game_value_weighting:
+                    game_weights = game_weights.to(DEVICE, non_blocking=True).float()
+                    gw_mean = game_weights.mean()
+                    if not torch.isfinite(gw_mean) or float(gw_mean) <= 0.0:
+                        raise RuntimeError(
+                            f"invalid per-game weight mean {float(gw_mean):.6g}"
+                        )
+                    value_weight = value_weight * (game_weights / gw_mean)
+                if hr.value_weight_scale != 1.0:
+                    value_weight = value_weight * float(hr.value_weight_scale)
                 moves_left = moves_left.to(DEVICE, non_blocking=True).float()
                 t1 = time.perf_counter()
 
@@ -1418,6 +1429,7 @@ def train(net, dataset, iteration=0, cfg=None):
                             _,
                             legal_indices,
                             legal_row_ptr,
+                            _game_weights,
                         ) = data
                         state = state.to(DEVICE, non_blocking=True).float()
                         policy_indices = policy_indices.to(DEVICE, non_blocking=True)

@@ -142,6 +142,8 @@ class ColumnarData:
     origin_kind: np.ndarray | None = None
     origin_iteration: np.ndarray | None = None
     provenance_resolution: np.ndarray | None = None
+    # Per-game value multiplier ``1/sqrt(game_length_plies)`` (optional).
+    game_weights: np.ndarray | None = None
 
     def __len__(self):
         return len(self.states)
@@ -1026,6 +1028,7 @@ def _copy_shell(cd):
         value_weights=cd.value_weights,
         sources=cd.sources,
         moves_left=cd.moves_left,
+        game_weights=cd.game_weights,
     )
     return res
 
@@ -1064,6 +1067,7 @@ def _slice_columnar(cd, idx):
             value_weights=cd.value_weights[sel],
             sources=cd.sources[sel],
             moves_left=cd.moves_left[sel],
+            game_weights=None if cd.game_weights is None else cd.game_weights[sel],
         )
         ok, oi, orr = _origin_arrays(cd)
         if ok is not None:
@@ -1098,6 +1102,7 @@ def _slice_columnar(cd, idx):
         value_weights=cd.value_weights[idx],
         sources=cd.sources[idx],
         moves_left=cd.moves_left[idx],
+        game_weights=None if cd.game_weights is None else cd.game_weights[idx],
     )
     ok, oi, orr = _origin_arrays(cd)
     if ok is not None:
@@ -1149,6 +1154,11 @@ def _concat_columnar(shards):
         value_weights=np.concatenate([s.value_weights for s in shards]),
         sources=np.concatenate([s.sources for s in shards]),
         moves_left=np.concatenate([s.moves_left for s in shards]),
+        game_weights=(
+            np.concatenate([s.game_weights for s in shards])
+            if all(s.game_weights is not None for s in shards)
+            else None
+        ),
     )
     kinds = [_origin_arrays(s) for s in shards]
     if kinds and kinds[0][0] is not None:
@@ -1670,6 +1680,7 @@ class BoardData:
         self.sources = [str(source) for source in dataset[:, 6]]
         self.source_codes = np.array([_normalize_source(s) for s in self.sources], dtype=np.int8)
         self.moves_left = torch.from_numpy(np.asarray(dataset[:, 7], dtype=np.float32))
+        self.game_weights = torch.ones(len(self.y_v), dtype=torch.float32)
         self.origin_kind = None
         self.origin_iteration = None
         self.legal_indices = None
@@ -1717,6 +1728,10 @@ class BoardData:
         self.sources = [SOURCE_CODE_TO_LABEL.get(int(c), "unknown") for c in cd.sources.tolist()]
         self.source_codes = np.ascontiguousarray(cd.sources).astype(np.int8)
         self.moves_left = torch.from_numpy(_array_view(cd.moves_left)).float()
+        if cd.game_weights is None:
+            self.game_weights = torch.ones(len(self.y_v), dtype=torch.float32)
+        else:
+            self.game_weights = torch.from_numpy(_array_view(cd.game_weights)).float()
         # Origin provenance (numpy arrays) only when tracking is enabled and the
         # columnar data carries it; otherwise None (batch tuple gets sentinels).
         self.origin_kind = cd.origin_kind if (_origin.enabled() and cd.origin_kind is not None) else None
@@ -1841,6 +1856,7 @@ class BoardData:
             int(self.origin_iteration[idx]) if self.origin_iteration is not None else _origin.UNKNOWN_SENTINEL,
             legal_idx,
             legal_ptr,
+            self.game_weights[idx],
         )
 
     def source_counts(self):
@@ -1883,6 +1899,7 @@ def collate_sparse_batch(batch):
     else:
         legal_indices = torch.cat([b[12] for b in batch])
         legal_row_ptr = torch.cat([torch.zeros(1, dtype=torch.int64), torch.cumsum(legal_lengths, 0)])
+    game_weights = torch.stack([b[14] for b in batch])
     return (
         xs,
         indices,
@@ -1898,6 +1915,7 @@ def collate_sparse_batch(batch):
         origin_iteration,
         legal_indices,
         legal_row_ptr,
+        game_weights,
     )
 
 

@@ -36,6 +36,12 @@ class HumanRunConfig:
     # Human value loss scale (contract ``lambda_h``). Folded into value_weight
     # by ``beta_chess/human_loader.py``; kept here so the run plan documents it.
     lambda_h: float = 0.035
+    # VALUE_PILOT_SFV: scale the baked (reliability * lambda_h) value weights,
+    # and optionally multiply by a per-game 1/sqrt(game_length_plies) weight
+    # renormalised to mean 1 in every batch.  The shards bake lambda_h=0.035,
+    # so V1 (0.3) uses scale 8.571428571 and V2 (1.0) uses 28.571428571.
+    value_weight_scale: float = 1.0
+    per_game_value_weighting: bool = False
     skip_dedup: bool = True
     # Multi-directory human pool (D6). Empty keeps the legacy single-dir path.
     pool_shard_dirs: tuple = ()
@@ -166,6 +172,8 @@ def get_human_run(cfg=None) -> HumanRunConfig:
             min_steps_per_s_start=int(_pick(hr, "min_steps_per_s_start")),
             min_steps_per_s_end=int(_pick(hr, "min_steps_per_s_end")),
             lambda_h=float(_pick(hr, "lambda_h")),
+            value_weight_scale=float(_pick(hr, "value_weight_scale")),
+            per_game_value_weighting=bool(_pick(hr, "per_game_value_weighting")),
             pool_shard_dirs=tuple(_pick(hr, "pool_shard_dirs")),
             top_mover_multiplier=float(_pick(hr, "top_mover_multiplier")),
             train_fraction=float(_pick(hr, "train_fraction")),

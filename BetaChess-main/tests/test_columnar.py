@@ -371,13 +371,13 @@ class FromColumnsTests(unittest.TestCase):
         cd = rows_to_columnar(rows)
         ds = BoardData.from_columns(cd)
         sample = ds[0]
-        # 12-tuple: X, indices, probs, local ptr, value, q, pw, vw, src, ml,
-        # origin_kind, origin_iteration.
-        self.assertEqual(len(sample), 12)
+        # 15-tuple: X, indices, probs, local ptr, value, q, pw, vw, src, ml,
+        # origin_kind, origin_iteration, legal_indices, legal_row_ptr, game_weights.
+        self.assertEqual(len(sample), 15)
         self.assertEqual(sample[0].shape, (encoding.INPUT_CHANNELS, 8, 8))
         self.assertEqual(len(sample[1]), 1)  # one-hot rows -> k=1
         np.testing.assert_array_equal(sample[3], np.array([0, 1], dtype=np.int64))
-        self.assertEqual(sample[8], "selfplay")
+        self.assertEqual(int(sample[8]), SOURCE_CODES["selfplay"])
         self.assertEqual(len(ds), 64)
         self.assertEqual(ds.source_counts()["selfplay"], 64)
 
@@ -399,7 +399,9 @@ class FromColumnsTests(unittest.TestCase):
         ds = BoardData.from_columns(cd)
         batch = [ds[i] for i in range(10)]
         out = collate_sparse_batch(batch)
-        xs, indices, probs, row_ptr, y_v, y_q, pws, vws, sources, ml, origin_kind, origin_iteration = out
+        (xs, indices, probs, row_ptr, y_v, y_q, pws, vws, sources, ml,
+         origin_kind, origin_iteration, legal_indices, legal_row_ptr,
+         game_weights) = out
         self.assertEqual(xs.shape, (10, encoding.INPUT_CHANNELS, 8, 8))
         # row_ptr invariant: [0, k1, k1+k2, ...] ending at len(indices).
         self.assertEqual(row_ptr[-1], len(indices))

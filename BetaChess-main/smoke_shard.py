@@ -88,7 +88,7 @@ def main():
     try:
         while step < STEPS:
             for data in loader:
-                state, pi, pp, pr, zv, qv, pw, vw, src, ml, ok, oi, li, lp = data
+                state, pi, pp, pr, zv, qv, pw, vw, src, ml, ok, oi, li, lp, gw = data
                 state = state.to(device, non_blocking=True)
                 pi = pi.to(device, non_blocking=True)
                 pp = pp.to(device, non_blocking=True)

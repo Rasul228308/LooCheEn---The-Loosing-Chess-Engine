@@ -6,7 +6,7 @@ Resume at first state not PASS.
 S0 | PASS | 27ab4b3 | diagnostics/logs/sfv_s0_preflight.log
 S1 | PASS | f601f57 | diagnostics/logs/sfv_s1_flag_effect.txt
 S2 | PASS | 8015fb7 | diagnostics/logs/sfv_s2_value_labels.json ; sfv_s2_summary.txt
-S3 | PASS | pending | docs/NUMERICAL_DECISIONS.md (VALUE_PILOT_SFV S3 section)
+S3 | PASS | 8ca99b3 | docs/NUMERICAL_DECISIONS.md (VALUE_PILOT_SFV S3 section)
 S4 | TODO | - | -
 S5 | TODO | - | -
 S6 | TODO | - | -
