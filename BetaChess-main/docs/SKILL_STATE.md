@@ -8,8 +8,8 @@ S1 | PASS | 9b166da | diagnostics/logs/s2_verify.log ; cargo test 38 passed
 S2 | PASS | c2990b7 | diagnostics/logs/s2b_cargo_test.log ; 48 passed; 10 new tests
 S3 | PASS | 9038041 | diagnostics/logs/search_equiv_old_vs_new_off.txt ; 20/20 moves, max visit diff 0
 S4 | PASS | 07e8197 | diagnostics/logs/oracle_c1.txt ; C2/C3/C4 all mismatches 0
-S5 | TODO | - | -
-S6 | TODO | - | -
+S5 | PASS | 761e61f | diagnostics/logs/s5_module.txt ; s5_smoke.txt
+S6 | PASS | PENDING | diagnostics/logs/search_forced_measure.json ; search_pool_stats.json
 S7 | TODO | - | -
 S8 | TODO | - | -
 S9 | TODO | - | -
@@ -70,6 +70,26 @@ S10 | TODO | - | -
 - C4a | PASS | 100000 | 0 : eval_key -> encode_board tensor hash, no key maps to two tensors.
 - C4b | PASS | 100000 | 0 : unique_tensors=84032, tensor groups with >1 key=0, share=0.000000. Current key and tensor-hash key have identical equivalence classes, so identical hit rate; measured 400-read fresh-root hit rate tt_hits=0 policy_hits=0 inferences=319 hit_rate=0.000000.
 - Evidence: diagnostics/logs/oracle_c1.txt, oracle_c2.txt, oracle_c3.txt, oracle_c4.txt, oracle_cache_key.json.
+
+## S5 plumbing — PASS
+- config.py MCTSSettings: forced_chain=False, mcts_solver=False, max_forced_chain=64; search/common.py passes them to the native params dict.
+- evaluation/arena.py play_eval_game accepts per-side params and per-side reads.
+- evaluation/arena_tournament.py: --forced-chain NAME, --mcts-solver NAME (repeatable, per engine), --max-forced-chain, --candidate-reads, --baseline-reads.
+- tools/play.py: --forced-chain, --mcts-solver, --max-forced-chain; prints resolved params; threads params through human/random/self games.
+- NativeSearchHandle exposes forced_chain_steps, forced_root_shortcuts, reads_on_reused_root, proven_wins, proven_losses, root_proven, root_value; TT counters already in last_timings.
+- Rebuild `python -m maturin build --release --out dist` + pip force-reinstall: module /home/youpiter/work/venv/lib/python3.14/site-packages/betachess_native/__init__.py mtime 1796737883.7087362 (diagnostics/logs/s5_module.txt); defaults printed forced_chain=False mcts_solver=False max_forced_chain=64.
+- Smoke 400 reads, zero illegal moves: OFF 41 moves counters all 0 (inferences=748); ON 41 moves steps=7363 proven_wins=3 proven_losses=2 inferences=734 (diagnostics/logs/s5_smoke.txt).
+- cargo test 48 passed after S5.
+
+## S6 measurement — PASS
+- diagnostics/s6_measure.py: 150 openings seed 235, both colours, full4, both flags ON, max_forced_chain 64, 4 workers.
+- reads=400: games=300 moves=15573 one-legal roots 5749/15573 = 0.369165; NN evals total 251224, at one-move roots 45783 (0.182240); forced-chain mean 0.472163, max UNKNOWN (see note; hard cap 64); chains ending terminal 0.058097; cache hit rate 0.0; reads on reused tree 0.0; proven wins/game 6.703333, proven losses/game 1.916667; seconds/move 0.153203.
+- reads=1600: games=300 moves=13604 one-legal roots 4479/13604 = 0.329241; NN evals total 3729669, at one-move roots 635685 (0.170440); forced-chain mean 0.397898; chains ending terminal 0.082161; cache hit rate 0.032705; reads on reused tree 0.0; proven wins/game 23.336667, proven losses/game 12.2; seconds/move 0.231396.
+- forced-chain max note: S6 aggregation summed per-game maxima (bug, fixed after run), so the printed 746/710 is a sum, not a max. True max is UNKNOWN; per-position cap is 64. Field `forced_chain_max_note` records this in search_forced_measure.json.
+- diagnostics/s6_pool.py: regular pool monthly_p1_2026-10 train has 3,866,847 rows; all rows sampled (requested 4,000,000, fewer exist): rows with exactly one legal move 0.306783; share of value-loss weight on them 0.310894; weight=outcome_reliability*0.035.
+- Pool uniqueness by ply bucket: <=10 rows=746283 unique=78273 rows_share_ge_10=0.825643 rows_share_ge_100=0.637120 mean var repeated=0.598088; 11-30 rows=1503848 unique=1151891 ge10=0.126233 ge100=0.040597 var=0.439165; 31-60 rows=1347158 unique=1337396 ge10=0.001584 ge100=0.0000794 var=0.167672; 61+ rows=269558 unique=268920 ge10=0 ge100=0 var=0.178585.
+- Evidence: diagnostics/logs/search_forced_measure.json, search_forced_measure.log, search_pool_stats.json, s6_pool.log, s6_cargo_test.log (48 passed).
+- evaluation/arena.py and evaluation/arena_tournament.py gained optional per-side search-stat collection (seconds, NN evals, forced steps, proven counts) for S7; behaviour otherwise unchanged.
 
 S3: real equivalence test with old build via git worktree / separate target dir; PASS.
 S4: correctness against independent oracle (python-chess antichess); PASS, all mismatches/collisions 0.

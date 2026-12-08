@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import time
 
 import chess
 import chess.variant
@@ -64,6 +65,7 @@ def play_eval_game(
     black_params=None,
     white_reads=None,
     black_reads=None,
+    stats_out=None,
 ):
     """Play a single evaluation game.
 
@@ -77,11 +79,27 @@ def play_eval_game(
     board = start_board.copy() if start_board is not None else chess.variant.AntichessBoard()
     moves = []
     tau = float(eval_temperature)
+    if stats_out is not None:
+        stats_out.clear()
+        for side in ("white", "black"):
+            stats_out[side] = {
+                "moves": 0,
+                "seconds": 0.0,
+                "inferences": 0,
+                "tt_hits": 0,
+                "tt_policy_hits": 0,
+                "forced_chain_steps": 0,
+                "forced_root_shortcuts": 0,
+                "reads_on_reused_root": 0,
+                "proven_wins": 0,
+                "proven_losses": 0,
+            }
 
     while _safe_outcome(board) is None and board.fullmove_number <= max_fullmoves:
         model = model_white if board.turn == chess.WHITE else model_black
         params = white_params if board.turn == chess.WHITE else black_params
         reads = (white_reads if board.turn == chess.WHITE else black_reads) or num_reads
+        _t0 = time.perf_counter()
         best_move, root = UCT_search(
             board,
             reads,
@@ -90,6 +108,21 @@ def play_eval_game(
             search_mode="eval",
             params=params,
         )
+        _elapsed = time.perf_counter() - _t0
+        if stats_out is not None:
+            side = "white" if board.turn == chess.WHITE else "black"
+            dst = stats_out[side]
+            dst["moves"] += 1
+            dst["seconds"] += _elapsed
+            timings = root.last_timings
+            dst["inferences"] += int(timings.get("inference_count", 0))
+            dst["tt_hits"] += int(timings.get("tt_hits", 0))
+            dst["tt_policy_hits"] += int(timings.get("tt_policy_hits", 0))
+            dst["forced_chain_steps"] += root.forced_chain_steps
+            dst["forced_root_shortcuts"] += root.forced_root_shortcuts
+            dst["reads_on_reused_root"] += root.reads_on_reused_root
+            dst["proven_wins"] += root.proven_wins
+            dst["proven_losses"] += root.proven_losses
         policy = get_policy(root)
         plies_played = len(moves)
 

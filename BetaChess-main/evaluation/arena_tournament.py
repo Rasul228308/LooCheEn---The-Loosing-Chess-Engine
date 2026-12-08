@@ -196,6 +196,28 @@ def _bucket(records, flag):
     }
 
 
+def _empty_side_stats():
+    return {
+        "moves": 0,
+        "seconds": 0.0,
+        "inferences": 0,
+        "tt_hits": 0,
+        "tt_policy_hits": 0,
+        "forced_chain_steps": 0,
+        "forced_root_shortcuts": 0,
+        "reads_on_reused_root": 0,
+        "proven_wins": 0,
+        "proven_losses": 0,
+    }
+
+
+def _add_side_stats(dst, src):
+    if not src:
+        return
+    for key in dst:
+        dst[key] += src.get(key, 0)
+
+
 def summarize_pairing(records, candidate, baseline):
     """Aggregate one pairing: W/D/L, Wilson/Elo CI, SPRT and king buckets."""
     games = len(records)
@@ -212,8 +234,23 @@ def summarize_pairing(records, candidate, baseline):
     draws = sum(1 for r in records if r["candidate_score"] == 0.5)
     losses = games - wins - draws
     terminations = {}
+    side_stats = {"candidate": _empty_side_stats(), "baseline": _empty_side_stats()}
     for r in records:
         terminations[r["termination"]] = terminations.get(r["termination"], 0) + 1
+        stats = r.get("game_stats") or {}
+        cand_color = r.get("candidate_color", "white")
+        base_color = "black" if cand_color == "white" else "white"
+        _add_side_stats(side_stats["candidate"], stats.get(cand_color))
+        _add_side_stats(side_stats["baseline"], stats.get(base_color))
+    for name in ("candidate", "baseline"):
+        agg = side_stats[name]
+        moves = agg.pop("moves")
+        agg["moves"] = moves
+        agg["seconds_per_move"] = agg["seconds"] / moves if moves else None
+        agg["nn_evals_per_move"] = agg["inferences"] / moves if moves else None
+        agg["forced_chain_steps_per_game"] = agg["forced_chain_steps"] / games if games else None
+        agg["proven_wins_per_game"] = agg["proven_wins"] / games if games else None
+        agg["proven_losses_per_game"] = agg["proven_losses"] / games if games else None
     return {
         "candidate": candidate,
         "baseline": baseline,
@@ -233,6 +270,8 @@ def summarize_pairing(records, candidate, baseline):
         "king_games_played": _bucket(records, "king_promotion_played"),
         "king_games_available": _bucket(records, "king_promotion_available"),
         "termination_counts": dict(sorted(terminations.items())),
+        "candidate_search_stats": side_stats["candidate"],
+        "baseline_search_stats": side_stats["baseline"],
         "game_results": records,
     }
 
@@ -389,6 +428,7 @@ def _play_task(task):
     device = get_device()
     white = _get_net(task["white_path"], device)
     black = _get_net(task["black_path"], device)
+    game_stats = {}
     result, moves, termination = play_eval_game(
         white,
         black,
@@ -401,6 +441,7 @@ def _play_task(task):
         black_params=task.get("black_params"),
         white_reads=task.get("white_reads"),
         black_reads=task.get("black_reads"),
+        stats_out=game_stats,
     )
     if result == "1/2-1/2":
         white_score = 0.5
@@ -428,6 +469,7 @@ def _play_task(task):
         "start_fen": task["fen"],
         "king_promotion_played": king_played,
         "king_promotion_available": king_available,
+        "game_stats": game_stats,
         "seed": seed,
     }
 
