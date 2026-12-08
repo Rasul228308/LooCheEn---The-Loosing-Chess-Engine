@@ -89,7 +89,7 @@ def _settings_backend():
         return None
 
 
-def _make_infer(net, infer_stats=None):
+def _make_infer(net, infer_stats=None, search_params=None):
     """Return an NN batch callback capturing only the net (not the handle).
 
     Signature matches the Rust call: (flat (B*16*8*8), n) ->
@@ -115,10 +115,18 @@ def _make_infer(net, infer_stats=None):
             _t_h2d = time.perf_counter()
         with torch.inference_mode():
             priors, value, _ = net(tensor)
+        bias = (search_params or {}).get("value_calibration_bias") or (0.0, 0.0)
+        if float(bias[0]) != 0.0 or float(bias[1]) != 0.0:
+            value = value.clone()
+            value[..., 0] = value[..., 0] + float(bias[0])
+            value[..., 1] = value[..., 1] + float(bias[1])
         if infer_stats is not None:
             _t_fwd = time.perf_counter()
         priors = priors.detach().cpu().numpy().astype(np.float32)
-        q = network_value_to_q(value).detach().cpu().numpy().reshape(-1).astype(np.float32)
+        if (search_params or {}).get("value_q_zero"):
+            q = np.zeros((n,), dtype=np.float32)
+        else:
+            q = network_value_to_q(value).detach().cpu().numpy().reshape(-1).astype(np.float32)
         if infer_stats is not None:
             infer_stats.record(
                 batch_size=n,
@@ -379,7 +387,7 @@ class NativeSearchHandle:
         self._signature = _fast_signature(net, self._tensors)
         self._mode_state = _mode_sensitive_state(net)
         self._version_tracking = _version_tracking_available(self._tensors)
-        self._backend = native.UctSearch(self._params, _make_infer(net, infer_stats), seed=0)
+        self._backend = native.UctSearch(self._params, _make_infer(net, infer_stats, self._params), seed=0)
         self._game_start_fen = None
         self.policy = np.zeros(MOVE_REPRESENTATION_SIZE, dtype=np.float32)
         self._root_q = 0.0

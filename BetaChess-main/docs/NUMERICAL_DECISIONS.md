@@ -546,3 +546,20 @@ here, as required by AGENTS.md A5. Plan doc: `docs/FULL_RUN5_PROPOSAL.md`.
 | S4 ladder rungs | FSF `go nodes` 1/10/100/1000 x full4 MCTS 400/1600; 8 pairings | same | executed |
 | S4 ladder game rules | max 120 fullmoves; full4 tau 0.5 first 8 plies then argmax; FSF deterministic at fixed nodes; seed0 3000; 4 workers | same | executed |
 | S4 FSF binary | GPLv3, `fairy_sf_14/fairy-stockfish_x86-64`, 2,337,696 bytes, sha256 `ab6b85823152e78654092dc2fbb154956a559c6ef0455d728268544390ee150f`, URL `https://github.com/fairy-stockfish/Fairy-Stockfish/releases/download/fairy_sf_14/fairy-stockfish_x86-64` | `tools/third_party/` | executed |
+
+## SEARCH_FORCED / value readiness — 2026-12-09 (proposed, not approved)
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| S2 search flags | `forced_chain` false, `mcts_solver` false, `max_forced_chain` 64 | `native_core/src/search.rs`; `config.py` MCTSSettings | proposed, default OFF |
+| S3 equivalence | old-vs-new flags off: 20/20 moves, max visit diff 0.000000 | `diagnostics/logs/search_equiv_old_vs_new_off.txt` | executed |
+| S4 oracle | C1 300/0, C2 1000/0, C3 200/0, C4a/b 100000/0 | `diagnostics/logs/oracle_c1..c4.txt` | executed |
+| S6 one-legal root share | 0.369165 at 400 reads, 0.329241 at 1600 | `diagnostics/logs/search_forced_measure.json` | executed |
+| S6 pool one-legal share | 0.306783 of 3,866,847 rows | `diagnostics/logs/search_pool_stats.json` | executed |
+| S7 P5 time match | candidate 500 reads vs OFF 400: score 0.543333, Elo +30.2 [-25.4,+85.8] | `diagnostics/logs/search_forced_p5_timematch.json` | executed |
+| S8 calibration map | softmax((value logits + b)/T), b=(0.015892,-0.628149), T=0.419203 | `diagnostics/logs/s8_v1_value_calibration.json` | proposed, inference OFF |
+| S8 V2 calibration gain | 0.5050 score, +3.5 Elo [-51.9,+58.8] | `diagnostics/logs/s8_v2_calibrated_arena.json` | executed |
+| S8 V3 value ablation | q=0 vs normal: 0.123333 score, -340.7 Elo [-424.4,-257.0] | `diagnostics/logs/s8_v3_value_ablation.json` | executed |
+| S8 oracle inventory | 3,363 rows, 2,305 exact WDL, holdout line `f3d5_new` 316 rows | `diagnostics/logs/s8_oracle_inventory.json` | executed |
+| S8 label throughput | self-play 23,951 labels/h/worker; full4-vs-FSF 169,538/h; FSF depth 8 202.96 pos/s | `diagnostics/logs/s8_v5_bot_feasibility.json` | executed |
+| S8 play.py default proposal | `--reads 1600`, flags OFF (flags not proven non-inferior) | `docs/SEARCH_FORCED_REPORT.md` | proposed, not applied |

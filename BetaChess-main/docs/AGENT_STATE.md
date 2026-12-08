@@ -799,3 +799,39 @@ No training run, arena, promotion, or pointer change followed the full5
 failure. `model_data/current_net_b8c128_iter236.pth.tar` remains pinned and
 `training_checkpoint.json` still records `last_completed_iteration: 235`.
 The V0/V1/V2 value pilot remains unapproved.
+
+## SEARCH_FORCED / value-readiness pilot (proposed 2026-12-09, NOT RUN)
+
+Name: SFV-1 value pilot. This is the S10 CONDITIONAL pilot; it needs explicit
+user approval before any training or arena.
+
+Data: human validation/train rows from
+`datasets/human_antichess_preflight/prepared/monthly_p1_2026-10_optionB/`
+(3,866,847 pool rows), per-game weighting, plus a 10% oracle mix from
+`datasets/opening_book/book_positions.jsonl` (3,363 rows, 2,305 exact WDL).
+Held-out oracle split is by opening line, seed 235, 20% of lines: the single
+held-out line is `f3d5_new` with 316 rows. Never mix held-out lines into
+training.
+
+Arms: V0 value weight 0.035 (baseline); V1 value weight 0.3 plus per-game
+weighting; V2 value weight 1.0 plus per-game weighting plus 10% oracle mix.
+Search flags for this pilot: `forced_chain` and `mcts_solver` ON at 400 reads
+for the arena confirmation; all model defaults stay OFF.
+
+Gates (all must pass):
+1. Held-out value CE beats the per-phase constant in every bucket, not just
+   overall: plies 1-10 < 0.793008, 11-30 < 0.794362, 31-60 < 0.834330,
+   61+ < 1.174856 (`diagnostics/logs/s8_v1_value_calibration.json`).
+2. Held-out value AUC and ECE are reported; ECE must be <= 0.05 (full4 0.0992,
+   calibrated 0.0210).
+3. Policy CE regression on validation <= 0.003 versus full4.
+4. Arena at 400 reads versus plain full4: score CI lower bound > 0.5 is not
+   required, but no gate may show a regression worse than 50 Elo.
+5. Fairy-Stockfish n1000 rung at 1,600 reads must not fall below the current
+   0.285000 (`diagnostics/logs/search_forced_p7_fairy.json`).
+
+Time estimate: 15,000 steps per arm at the measured 14.98-17.42 steps/s is
+14.4-16.7 min; with evaluation about 20/22/25 min for V0/V1/V2 (~67 min total).
+Add 300-game arena (~10 min) and the 300-game FSF n1000 rung (~5 min), so the
+pilot is about 80-85 min on one GPU, one writer. No training, arena, promotion,
+or pointer change is approved by this document.

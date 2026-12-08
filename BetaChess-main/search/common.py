@@ -84,6 +84,8 @@ def _mcts_params(cfg=None):
         "forced_chain": bool(getattr(m, "forced_chain", False)),
         "mcts_solver": bool(getattr(m, "mcts_solver", False)),
         "max_forced_chain": int(getattr(m, "max_forced_chain", 64)),
+        "value_q_zero": bool(getattr(m, "value_q_zero", False)),
+        "value_calibration_bias": list(getattr(m, "value_calibration_bias", (0.0, 0.0))),
         "search_mode": m.mode,
         "subtree_reuse": m.probability_of_subtree_reuse,
         "self_play_temperature": m.self_play_temperature,

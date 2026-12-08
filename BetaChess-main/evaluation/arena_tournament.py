@@ -506,6 +506,8 @@ def run_tournament(
     max_forced_chain=64,
     candidate_reads=None,
     baseline_reads=None,
+    candidate_value_bias=(0.0, 0.0),
+    candidate_value_q_zero=False,
 ):
     """Play every pairing over the same openings with colour-swapped pairs."""
     from search.common import _mcts_params
@@ -518,6 +520,14 @@ def run_tournament(
         p["mcts_solver"] = name in mcts_solver_models
         p["max_forced_chain"] = int(max_forced_chain)
         engine_params[name] = p
+    for candidate, baseline in pairings:
+        engine_params[candidate] = dict(engine_params[candidate])
+        engine_params[candidate]["value_calibration_bias"] = list(candidate_value_bias)
+        engine_params[candidate]["value_q_zero"] = bool(candidate_value_q_zero)
+        engine_params[baseline] = dict(base_params)
+        engine_params[baseline]["forced_chain"] = baseline in forced_chain_models
+        engine_params[baseline]["mcts_solver"] = baseline in mcts_solver_models
+        engine_params[baseline]["max_forced_chain"] = int(max_forced_chain)
     cand_reads = int(candidate_reads or reads)
     base_reads = int(baseline_reads or reads)
     tasks = []
@@ -652,6 +662,10 @@ def main(argv=None):
     parser.add_argument("--mcts-solver", action="append", default=[], metavar="NAME",
                         help="enable mcts_solver for this --model NAME (repeatable)")
     parser.add_argument("--max-forced-chain", type=int, default=64)
+    parser.add_argument("--candidate-value-bias", default="0,0",
+                        help="bias-only calibration b0,b1 added to value logits for Candidate")
+    parser.add_argument("--candidate-value-q-zero", action="store_true",
+                        help="force q=0 for Candidate (value ablation)")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--max-fullmoves", type=int, default=DEFAULT_MAX_FULLMOVES)
     parser.add_argument("--bootstrap", type=int, default=DEFAULT_BOOTSTRAP)
@@ -703,6 +717,8 @@ def main(argv=None):
         max_forced_chain=args.max_forced_chain,
         candidate_reads=args.candidate_reads,
         baseline_reads=args.baseline_reads,
+        candidate_value_bias=tuple(float(x) for x in args.candidate_value_bias.split(",")),
+        candidate_value_q_zero=args.candidate_value_q_zero,
     )
 
     pairing_rows = []

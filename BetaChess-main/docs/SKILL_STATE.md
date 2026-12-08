@@ -10,8 +10,8 @@ S3 | PASS | 9038041 | diagnostics/logs/search_equiv_old_vs_new_off.txt ; 20/20 m
 S4 | PASS | 07e8197 | diagnostics/logs/oracle_c1.txt ; C2/C3/C4 all mismatches 0
 S5 | PASS | 761e61f | diagnostics/logs/s5_module.txt ; s5_smoke.txt
 S6 | PASS | 92950d1 | diagnostics/logs/search_forced_measure.json ; search_pool_stats.json
-S7 | RUNNING | - | diagnostics/logs/search_forced_arena.log ; pid 98155
-S8 | TODO | - | -
+S7 | PASS | 92950d1 | diagnostics/logs/search_forced_p1..p7*.json ; driver search_forced_arena.sh
+S8 | PASS | PENDING | diagnostics/logs/s8_v1_value_calibration.json ; s8_v2..s8_v5
 S9 | TODO | - | -
 S10 | TODO | - | -
 
@@ -91,12 +91,26 @@ S10 | TODO | - | -
 - Evidence: diagnostics/logs/search_forced_measure.json, search_forced_measure.log, search_pool_stats.json, s6_pool.log, s6_cargo_test.log (48 passed).
 - evaluation/arena.py and evaluation/arena_tournament.py gained optional per-side search-stat collection (seconds, NN evals, forced steps, proven counts) for S7; behaviour otherwise unchanged.
 
-## S7 arena — RUNNING (WAITING FOR CHECK RUN)
-- Driver: diagnostics/search_forced_arena.sh, launched with nohup; shell wrapper pid 98150, script pid recorded in diagnostics/logs/search_forced_arena.pid = 98155.
-- Sequential pairings; each writes diagnostics/logs/search_forced_<tag>.json plus a sha256 line in search_forced_arena.sha256.
-- P1 fc only 400 vs OFF 400: DONE, W/D/L 137/25/138, score=0.498333, Elo=-1.2, LLR=-0.103 inconclusive; 300 games in 572.6 s (1886 games/h). Stop rule not triggered (>=0.40). File search_forced_p1_fc_400.json.
-- Remaining: P2 solver only 400, P3 both 400, P4 both 1600, P5 time-matched (R chosen from {400,450,500,600,800}), P6 both 400 vs random 100 games, P7 both 1600 vs FSF n100/n1000.
-- Per-pairing search stats now include seconds/move and NN evals/move per side, forced_chain_steps/game, proven wins/losses/game (evaluation/arena.py + arena_tournament.py change committed in 92950d1).
+## S7 arena — PASS
+- Driver: diagnostics/search_forced_arena.sh, launched with nohup; completed 2026-12-08. Each pairing has diagnostics/logs/search_forced_<tag>.json plus a sha256.
+- P1 fc only 400 vs OFF 400: W/D/L 137/25/138, score=0.498333, Elo=-1.2 [-56.5,54.2], LLR=-0.103 inconclusive.
+- P2 solver only 400: identical W/D/L, score 0.498333, Elo -1.2; candidate 4.4633 proven wins/game, 0.9967 losses; baseline 0.
+- P3 both 400: identical W/D/L, score 0.498333, Elo -1.2; forced steps/game 3976.18, proven wins/game 3.38.
+- P4 both 1600: W/D/L 140/14/146, score 0.490000, Elo -6.9 [-62.3,48.4], LLR -0.218.
+- P5 time-matched candidate 500 vs OFF 400: W/D/L 146/34/120, score 0.543333, Elo +30.2 [-25.4,85.8], LLR +0.519.
+- P6 both 400 vs random: 98/0/2, score 0.98 (`search_forced_p6_random.json`); non-wins in `search_forced_p6_nonwins.pgn`.
+- P7 both 1600 vs FSF: n100 248/3/49 score 0.831667 (old 0.846667); n1000 81/9/210 score 0.285000 (old 0.268333) (`search_forced_p7_fairy.json`).
+- Stop rule never triggered (P1, P3 >= 0.40).
+
+## S8 value-head readiness — PASS
+- V1 calibration (`s8_v1_value_calibration.json`): held-out CE uncalibrated 0.904403, constant 0.834940; bias-only 0.759052, temperature-only 0.750679, T+b 0.726070 (ECE 0.0210); fit T=0.419203 b0=0.015892 b1=-0.628149.
+- V1 bucket uncalibrated/constant: 1-10 0.962026/0.793008; 11-30 0.911780/0.794362; 31-60 0.858591/0.834330; 61+ 0.926340/1.174856.
+- V2 calibrated arena (`s8_v2_calibrated_arena.json`): 139/25/136, score 0.5050, +3.5 Elo [-51.9,58.8], inconclusive.
+- V3 value ablation (`s8_v3_value_ablation.json`): q=0 17/40/243, score 0.123333, -340.7 Elo [-424.4,-257.0].
+- V4 oracle inventory (`s8_oracle_inventory.json`): 3,363 rows/distinct, 2,305 exact WDL, max depth 63, 85 human-opening overlaps, holdout line `f3d5_new` 316 rows; local LCTB 2-3 piece 3.57 MB.
+- V5 (`s8_v5_bot_feasibility.json`): self-play 452.7 games/h/worker, 1,810.7 with 4 workers, 23,951-95,804 labels/h; full4-vs-FSF 3,850.95 games/h, 169,538 labels/h; FSF depth 8/10/12 = 202.96/35.36/9.58 pos/s.
+- S8 code changes: `config.py` value_q_zero/value_calibration_bias default OFF; `search/native_search.py` bias application and q=0; `arena_tournament.py` candidate overrides. Committed after run.
+- Evidence log: `diagnostics/logs/s8_v1_value_calibration.log`, `s8_v2_calibrated_arena.log`, `s8_v3_value_ablation.log`, `s8_oracle_inventory.txt`, `s8_v5_bot_feasibility.log`.
 
 S3: real equivalence test with old build via git worktree / separate target dir; PASS.
 S4: correctness against independent oracle (python-chess antichess); PASS, all mismatches/collisions 0.

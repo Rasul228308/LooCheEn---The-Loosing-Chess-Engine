@@ -77,6 +77,8 @@ class MCTSSettings:
     forced_chain: bool = False
     mcts_solver: bool = False
     max_forced_chain: int = 64
+    value_q_zero: bool = False
+    value_calibration_bias: tuple[float, float] = (0.0, 0.0)
     self_play_temperature: float = 1.0
     temperature_moves: int = 12
     virtual_loss: float = 1.0
