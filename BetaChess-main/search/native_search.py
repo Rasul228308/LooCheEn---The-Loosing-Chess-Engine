@@ -556,6 +556,34 @@ class NativeSearchHandle:
         ``tt_policy_hits`` counts; -1 before the first search)."""
         return self._last_timings
 
+    @property
+    def forced_chain_steps(self):
+        return int(self._backend.forced_chain_steps())
+
+    @property
+    def forced_root_shortcuts(self):
+        return int(self._backend.forced_root_shortcuts())
+
+    @property
+    def reads_on_reused_root(self):
+        return int(self._backend.reads_on_reused_root())
+
+    @property
+    def proven_wins(self):
+        return int(self._backend.proven_wins())
+
+    @property
+    def proven_losses(self):
+        return int(self._backend.proven_losses())
+
+    @property
+    def root_proven(self):
+        return self._backend.root_proven()
+
+    @property
+    def root_value(self):
+        return float(self._backend.root_value())
+
     def advance(self, action, reuse_prob):
         self._verify_evaluator()
         self._backend.advance(int(action), float(reuse_prob))

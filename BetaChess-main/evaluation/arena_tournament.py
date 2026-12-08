@@ -397,6 +397,10 @@ def _play_task(task):
         start_board=chess.variant.AntichessBoard(fen=task["fen"]),
         eval_temperature=TAU,
         temp_first_n_plies=TEMP_PLIES,
+        white_params=task.get("white_params"),
+        black_params=task.get("black_params"),
+        white_reads=task.get("white_reads"),
+        black_reads=task.get("black_reads"),
     )
     if result == "1/2-1/2":
         white_score = 0.5
@@ -455,8 +459,25 @@ def run_tournament(
     max_fullmoves=DEFAULT_MAX_FULLMOVES,
     bootstrap=DEFAULT_BOOTSTRAP,
     seed=DEFAULT_SEED,
+    forced_chain_models=(),
+    mcts_solver_models=(),
+    max_forced_chain=64,
+    candidate_reads=None,
+    baseline_reads=None,
 ):
     """Play every pairing over the same openings with colour-swapped pairs."""
+    from search.common import _mcts_params
+
+    base_params = _mcts_params(None)
+    engine_params = {}
+    for name in models:
+        p = dict(base_params)
+        p["forced_chain"] = name in forced_chain_models
+        p["mcts_solver"] = name in mcts_solver_models
+        p["max_forced_chain"] = int(max_forced_chain)
+        engine_params[name] = p
+    cand_reads = int(candidate_reads or reads)
+    base_reads = int(baseline_reads or reads)
     tasks = []
     for candidate, baseline in pairings:
         for opening_idx, opening in enumerate(openings):
@@ -479,6 +500,10 @@ def run_tournament(
                         "black_path": models[black_name],
                         "fen": opening["fen"],
                         "reads": reads,
+                        "white_reads": cand_reads if white_name == candidate else base_reads,
+                        "black_reads": cand_reads if black_name == candidate else base_reads,
+                        "white_params": engine_params[white_name],
+                        "black_params": engine_params[black_name],
                         "max_fullmoves": max_fullmoves,
                         "seed": game_seed,
                     }
@@ -576,6 +601,15 @@ def main(argv=None):
     parser.add_argument("--pairing", action="append", type=_parse_pairing, metavar="CAND:BASE")
     parser.add_argument("--openings", type=int, default=DEFAULT_OPENINGS)
     parser.add_argument("--reads", type=int, default=DEFAULT_READS)
+    parser.add_argument("--candidate-reads", type=int, default=None,
+                        help="reads for the Candidate engine (default: --reads)")
+    parser.add_argument("--baseline-reads", type=int, default=None,
+                        help="reads for the Baseline engine (default: --reads)")
+    parser.add_argument("--forced-chain", action="append", default=[], metavar="NAME",
+                        help="enable forced_chain for this --model NAME (repeatable)")
+    parser.add_argument("--mcts-solver", action="append", default=[], metavar="NAME",
+                        help="enable mcts_solver for this --model NAME (repeatable)")
+    parser.add_argument("--max-forced-chain", type=int, default=64)
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--max-fullmoves", type=int, default=DEFAULT_MAX_FULLMOVES)
     parser.add_argument("--bootstrap", type=int, default=DEFAULT_BOOTSTRAP)
@@ -607,6 +641,9 @@ def main(argv=None):
         for name in (candidate, baseline):
             if name not in models:
                 parser.error(f"pairing {candidate}:{baseline} uses unknown model {name}")
+    for name in list(args.forced_chain) + list(args.mcts_solver):
+        if name not in models:
+            parser.error(f"flag target {name} is not a --model NAME")
 
     openings = sample_validation_openings(args.validation, args.openings, args.seed)
     print(f"[arena] {len(openings)} distinct non-forced openings, {args.openings * 2} games per pairing", flush=True)
@@ -619,6 +656,11 @@ def main(argv=None):
         max_fullmoves=args.max_fullmoves,
         bootstrap=args.bootstrap,
         seed=args.seed,
+        forced_chain_models=set(args.forced_chain),
+        mcts_solver_models=set(args.mcts_solver),
+        max_forced_chain=args.max_forced_chain,
+        candidate_reads=args.candidate_reads,
+        baseline_reads=args.baseline_reads,
     )
 
     pairing_rows = []

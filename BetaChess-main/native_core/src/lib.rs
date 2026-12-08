@@ -40,6 +40,75 @@ fn terminal_value(fen: &str) -> PyResult<Option<f32>> {
     Ok(terminal::terminal_value(&board))
 }
 
+/// Cache evaluation key for a FEN (halfmove clock + raw en passant folded in).
+#[pyfunction]
+fn eval_key(fen: &str) -> PyResult<u64> {
+    let board = Board::from_fen(fen).map_err(|e| PyValueError::new_err(e))?;
+    Ok(board.eval_key())
+}
+
+fn board_to_fen(board: &Board) -> String {
+    const PIECES: [char; 16] = [
+        '.', 'P', 'N', 'B', 'R', 'Q', 'K', '.', '.', 'p', 'n', 'b', 'r', 'q', 'k', '.',
+    ];
+    let mut out = String::new();
+    for rank in (0..8).rev() {
+        let mut empty = 0;
+        for file in 0..8 {
+            let piece = board.mailbox[rank * 8 + file];
+            if piece == 0 {
+                empty += 1;
+            } else {
+                if empty > 0 {
+                    out.push(char::from(b'0' + empty));
+                    empty = 0;
+                }
+                out.push(PIECES[piece as usize]);
+            }
+        }
+        if empty > 0 {
+            out.push(char::from(b'0' + empty));
+        }
+        if rank > 0 {
+            out.push('/');
+        }
+    }
+    out.push(' ');
+    out.push(if board.turn == board::WHITE { 'w' } else { 'b' });
+    out.push_str(" - ");
+    match board.ep {
+        Some(sq) => {
+            out.push(char::from(b'a' + (sq % 8)));
+            out.push(char::from(b'1' + (sq / 8)));
+        }
+        None => out.push('-'),
+    }
+    out.push_str(&format!(" {} {}", board.halfmove, board.fullmove));
+    out
+}
+
+/// Forced-chain probe: apply the unique legal move until one of >=2 legal
+/// moves, a terminal position, or 64 steps. Returns
+/// (steps, end_fen, terminal_result) with terminal_result from the side to
+/// move at the end position.
+#[pyfunction]
+fn forced_chain_probe(fen: &str) -> PyResult<(usize, String, Option<f32>)> {
+    let mut board = Board::from_fen(fen).map_err(|e| PyValueError::new_err(e))?;
+    let mut steps = 0usize;
+    loop {
+        if let Some(value) = terminal::terminal_value(&board) {
+            return Ok((steps, board_to_fen(&board), Some(value)));
+        }
+        let actions = movegen::legal_action_indices(&board);
+        if actions.len() != 1 || steps >= 64 {
+            return Ok((steps, board_to_fen(&board), None));
+        }
+        let mv = movegen::decode_action(actions[0], &board);
+        board.make_move(mv);
+        steps += 1;
+    }
+}
+
 /// Replay UCI moves from a start FEN and return the terminal value (used by
 /// the differential tests to validate make_move + history tracking).
 #[pyfunction]
@@ -251,6 +320,8 @@ fn betachess_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(legal_action_indices, m)?)?;
     m.add_function(wrap_pyfunction!(encode_board, m)?)?;
     m.add_function(wrap_pyfunction!(terminal_value, m)?)?;
+    m.add_function(wrap_pyfunction!(eval_key, m)?)?;
+    m.add_function(wrap_pyfunction!(forced_chain_probe, m)?)?;
     m.add_function(wrap_pyfunction!(replay_terminal_value, m)?)?;
     m.add_function(wrap_pyfunction!(replay_encode, m)?)?;
     m.add_class::<UctSearch>()?;

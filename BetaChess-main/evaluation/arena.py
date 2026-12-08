@@ -60,6 +60,10 @@ def play_eval_game(
     verbose=False,
     eval_temperature=0.5,
     temp_first_n_plies=8,
+    white_params=None,
+    black_params=None,
+    white_reads=None,
+    black_reads=None,
 ):
     """Play a single evaluation game.
 
@@ -76,12 +80,15 @@ def play_eval_game(
 
     while _safe_outcome(board) is None and board.fullmove_number <= max_fullmoves:
         model = model_white if board.turn == chess.WHITE else model_black
+        params = white_params if board.turn == chess.WHITE else black_params
+        reads = (white_reads if board.turn == chess.WHITE else black_reads) or num_reads
         best_move, root = UCT_search(
             board,
-            num_reads,
+            reads,
             model,
             root=None,
             search_mode="eval",
+            params=params,
         )
         policy = get_policy(root)
         plies_played = len(moves)

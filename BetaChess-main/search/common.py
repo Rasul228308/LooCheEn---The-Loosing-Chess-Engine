@@ -80,6 +80,10 @@ def _mcts_params(cfg=None):
         "add_root_noise": m.add_root_noise,
         # Forced-root fast path: native-only knob (search.rs SearchParams).
         "forced_root_fast_path": m.forced_root_fast_path,
+        # SEARCH_FORCED experimental flags (default OFF).
+        "forced_chain": bool(getattr(m, "forced_chain", False)),
+        "mcts_solver": bool(getattr(m, "mcts_solver", False)),
+        "max_forced_chain": int(getattr(m, "max_forced_chain", 64)),
         "search_mode": m.mode,
         "subtree_reuse": m.probability_of_subtree_reuse,
         "self_play_temperature": m.self_play_temperature,

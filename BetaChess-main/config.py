@@ -73,6 +73,10 @@ class MCTSSettings:
     # need a deeply-searched root value (self-play q labels) must opt in
     # explicitly because the q label semantics change.
     forced_root_fast_path: bool = False
+    # SEARCH_FORCED experimental flags (native-only, default OFF).
+    forced_chain: bool = False
+    mcts_solver: bool = False
+    max_forced_chain: int = 64
     self_play_temperature: float = 1.0
     temperature_moves: int = 12
     virtual_loss: float = 1.0
