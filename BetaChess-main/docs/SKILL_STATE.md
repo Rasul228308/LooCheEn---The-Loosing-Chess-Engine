@@ -5,7 +5,7 @@
 
 S0 | PASS | 9b166da | docs/logs/s0_cargo_check.log
 S1 | PASS | 9b166da | diagnostics/logs/s2_verify.log ; cargo test 38 passed
-S2 | PASS | 1a18330 | docs/SKILL_STATE.md ; ALL F-2..F-5 PASS
+S2 | PASS | c2990b7 | diagnostics/logs/s2b_cargo_test.log ; 48 passed; 10 new tests
 S3 | RUNNING | - | -
 S4 | TODO | - | -
 S5 | TODO | - | -
@@ -39,6 +39,18 @@ S10 | TODO | - | -
 - PyO3 getters for counters, root_proven, root_value.
 - cargo check OK; cargo test 38 passed.
 - Python verification: F-2..F-5 counters/flags behavior PASS (diagnostics/logs/s2_verify.log).
+
+## S2b gap closure (evidence)
+- HEAD before S2b: 5037930 contained ONLY docs/SKILL_STATE.md (46 insertions, 3 deletions); no code.
+- $OLD = c15e026c3739fce1ca37209de3a8a6f1a2c70aba (last search.rs-touching commit before SEARCH_FORCED).
+- `git diff c15e026 HEAD --stat -- native_core/src/search.rs` = 155 changed lines, 152 insertions(+), 3 deletions(-); only the new S2 work.
+- cargo test: 48 passed, 0 failed (diagnostics/logs/s2b_cargo_test.log).
+- New Rust tests (10): forced_chain_cap_three_stops_and_leaf_needs_nn_eval; proven_any_child_loss_makes_parent_win; proven_all_children_win_makes_parent_loss; proven_mixed_or_unknown_not_proven; proven_draw_child_blocks_parent_loss; proven_sign_flips_across_two_plies; forced_chain_terminal_exact_value_root_wins; forced_chain_terminal_exact_value_root_loses; best_move_mcts_solver_prefers_win_and_avoids_loss; best_move_flag_off_is_visit_only (diagnostics/logs/s2b_test_list.log).
+- Pure helpers used by production: forced_chain_can_step (search.rs:728), proven_from_children (:811), recompute_proven (:838), choose_visited_slot (:900), best_visited_move (:936).
+- Terminal values: terminal.rs:170 `is_variant_win` (side_empty => win; no legal moves with pieces => win), terminal.rs:179 `terminal_value`.
+- best_visited_move with mcts_solver ON: prefers a child proven loss (root win), avoids a child proven win (root loss) if an alternative exists; OFF is visit-only/tie-first.
+- Native rebuild command: `python -m maturin build --release --out dist` then pip force-reinstall wheel. Module `betachess_native` imported from venv; defaults printed forced_chain=False, mcts_solver=False, max_forced_chain=64.
+- S2b commit: c2990b7.
 
 S3: real equivalence test with old build via git worktree / separate target dir; planned after S2 passes.
 S4: correctness against independent oracle (python-chess antichess); planned after S3.
