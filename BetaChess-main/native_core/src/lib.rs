@@ -205,6 +205,35 @@ impl UctSearch {
         };
         Ok(qs.into_pyarray(py))
     }
+
+    /// Forced-root shortcuts taken on the last run.
+    fn forced_root_shortcuts(&self) -> u64 {
+        self.search.as_ref().map(|s| s.forced_root_shortcuts()).unwrap_or(0)
+    }
+    /// Select-leaf simulations performed on a reused root subtree on the last run.
+    fn reads_on_reused_root(&self) -> u64 {
+        self.search.as_ref().map(|s| s.reads_on_reused_root()).unwrap_or(0)
+    }
+    /// Total forced-chain steps walked on the last run.
+    fn forced_chain_steps(&self) -> u64 {
+        self.search.as_ref().map(|s| s.forced_chain_steps()).unwrap_or(0)
+    }
+    /// Nodes proven a win for the side to move on the last run (mcts_solver).
+    fn proven_wins(&self) -> u64 {
+        self.search.as_ref().map(|s| s.proven_wins()).unwrap_or(0)
+    }
+    /// Nodes proven a loss for the side to move on the last run (mcts_solver).
+    fn proven_losses(&self) -> u64 {
+        self.search.as_ref().map(|s| s.proven_losses()).unwrap_or(0)
+    }
+    /// Root node's proven value from the side to move (mcts_solver).
+    fn root_proven(&self) -> Option<f32> {
+        self.search.as_ref().and_then(|s| s.root_proven())
+    }
+    /// Finite root value estimate (side to move) on the last run.
+    fn root_value(&self) -> f32 {
+        self.search.as_ref().map(|s| s.root_value()).unwrap_or(f32::NAN)
+    }
 }
 
 #[pymodule]

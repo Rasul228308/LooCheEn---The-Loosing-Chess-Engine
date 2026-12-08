@@ -48,7 +48,9 @@ pub struct SearchParams {
     pub forced_chain: bool,
     /// Maximum number of forced-chain steps before an NN eval is forced.
     /// Prevents infinite loops on repeating forced moves. Default 64.
-    pub forced_chain_max: usize,
+    pub max_forced_chain: usize,
+    /// MCTS-solver: prove win/loss on nodes and propagate upwards. Default off.
+    pub mcts_solver: bool,
     #[allow(dead_code)]
     pub search_mode: String,
     #[allow(dead_code)]
@@ -105,7 +107,8 @@ impl SearchParams {
             add_root_noise: get_bool("add_root_noise", true)?,
             forced_root_fast_path: get_bool("forced_root_fast_path", false)?,
             forced_chain: get_bool("forced_chain", false)?,
-            forced_chain_max: get_usize("forced_chain_max", 64)?,
+            max_forced_chain: get_usize("max_forced_chain", 64)?,
+            mcts_solver: get_bool("mcts_solver", false)?,
             search_mode: get_str("search_mode", "selfplay")?,
             subtree_reuse: get("subtree_reuse", 0.25)?,
             num_reads: get_usize("num_reads", 200)?,
@@ -203,6 +206,10 @@ struct SearchNode {
     add_root_noise: bool,
     terminal_known: bool,
     terminal: Option<f32>,
+    /// Proven win/loss from THIS node's side to move (mcts_solver only).
+    /// Some(+1.0) = side to move wins; Some(-1.0) = side to move loses;
+    /// None = not proven (unknown or draw). Draws are never proven.
+    proven: Option<f32>,
 }
 
 impl SearchNode {
@@ -241,6 +248,18 @@ pub struct Search {
     inference_count: u64,
     /// Accepted subtree-reuse promotions (read-only diagnostic accessor).
     reuse_count: u64,
+    /// Forced-root shortcuts taken this run (root has exactly one legal move).
+    forced_root_shortcuts: u64,
+    /// Select-leaf simulations performed on a reused root subtree this run.
+    reads_on_reused_root: u64,
+    /// Total forced-chain steps walked this run (forced_chain flag).
+    forced_chain_steps: u64,
+    /// Nodes proven a win for the side to move (mcts_solver flag).
+    proven_wins: u64,
+    /// Nodes proven a loss for the side to move (mcts_solver flag).
+    proven_losses: u64,
+    /// True when the current root was promoted from a retained subtree.
+    root_reused: bool,
 }
 
 pub struct SearchOutput {
@@ -281,6 +300,12 @@ impl Search {
             t_best_move: 0.0,
             inference_count: 0,
             reuse_count: 0,
+            forced_root_shortcuts: 0,
+            reads_on_reused_root: 0,
+            forced_chain_steps: 0,
+            proven_wins: 0,
+            proven_losses: 0,
+            root_reused: false,
         }
     }
 
@@ -295,6 +320,12 @@ impl Search {
         self.t_terminal = 0.0;
         self.t_best_move = 0.0;
         self.inference_count = 0;
+        // Per-run counters (reuse_count is cumulative and intentionally not reset).
+        self.forced_root_shortcuts = 0;
+        self.reads_on_reused_root = 0;
+        self.forced_chain_steps = 0;
+        self.proven_wins = 0;
+        self.proven_losses = 0;
     }
 
     /// Build a fresh root by replaying moves from a start FEN.
@@ -325,6 +356,7 @@ impl Search {
             add_root_noise: self.params.add_root_noise,
             terminal_known: false,
             terminal: None,
+            proven: None,
         };
         self.nodes.push(root);
         self.root = 0;
@@ -388,6 +420,7 @@ impl Search {
                     self.root_total = child_total;
                     self.root = child;
                     self.reuse_count += 1;
+                    self.root_reused = true;
                     return;
                 }
             }
@@ -436,6 +469,7 @@ impl Search {
             add_root_noise,
             terminal_known: false,
             terminal: None,
+            proven: None,
         };
         self.nodes.push(child);
         let child_idx = self.nodes.len() - 1;
@@ -586,6 +620,7 @@ impl Search {
                     add_root_noise: n.add_root_noise,
                     terminal_known: false,
                     terminal: None,
+                    proven: None,
                 };
                 self.nodes.push(child);
                 let idx = self.nodes.len() - 1;
@@ -710,13 +745,14 @@ impl Search {
             // without an NN eval, up to forced_chain_max steps.
             if self.params.forced_chain
                 && self.nodes[current].action_idxes.len() == 1
-                && forced_chain_steps_this_leaf < self.params.forced_chain_max
+                && forced_chain_steps_this_leaf < self.params.max_forced_chain
             {
                 let sole_action = self.nodes[current].action_idxes[0];
                 if let Some(&slot) = self.nodes[current].action_to_slot.get(&sole_action) {
                     if let Some(child) = self.nodes[current].children[slot] {
                         current = child;
                         forced_chain_steps_this_leaf += 1;
+                        self.forced_chain_steps += 1;
                         continue;
                     }
                 }
@@ -754,6 +790,77 @@ impl Search {
             }
         }
         self.t_backup += ms(t0);
+        if self.params.mcts_solver {
+            self.update_proven(leaf);
+        }
+    }
+
+    /// Recompute `proven` for `node` from its children's proven values (bottom-up).
+    /// Returns the previous proven option so callers can count transitions.
+    fn recompute_proven(&mut self, node: usize) -> Option<f32> {
+        let n = &self.nodes[node];
+        // Terminal node: proven from its own terminal value.
+        if let Some(tv) = n.terminal {
+            self.nodes[node].proven = if tv > 0.0 { Some(1.0) } else { None };
+            return self.nodes[node].proven;
+        }
+        // Non-terminal: propagate from children.
+        if n.action_idxes.is_empty() {
+            self.nodes[node].proven = None;
+            return self.nodes[node].proven;
+        }
+        let mut any_child_loss = false;
+        let mut all_children_win = true;
+        for slot in 0..n.children.len() {
+            if let Some(child) = n.children[slot] {
+                match self.nodes[child].proven {
+                    Some(-1.0) => any_child_loss = true,
+                    Some(1.0) => {}
+                    None | Some(_) => all_children_win = false,
+                }
+            } else {
+                // Unexplored child: cannot prove the parent a loss.
+                all_children_win = false;
+            }
+        }
+        let proven = if any_child_loss {
+            Some(1.0) // any child proven loss for child's side => parent wins
+        } else if all_children_win {
+            Some(-1.0) // all children proven win for child's side => parent loses
+        } else {
+            None
+        };
+        self.nodes[node].proven = proven;
+        proven
+    }
+
+    /// Walk from `leaf` up to the root, recomputing `proven` bottom-up
+    /// (mcts_solver only). Counts first-time proven transitions.
+    fn update_proven(&mut self, leaf: usize) {
+        if !self.params.mcts_solver {
+            return;
+        }
+        let mut path: Vec<usize> = Vec::new();
+        let mut current = leaf;
+        loop {
+            path.push(current);
+            match self.nodes[current].parent {
+                Some(p) => current = p,
+                None => break,
+            }
+        }
+        // Path is leaf -> root; process root last so children are done first.
+        for &node in path.iter().rev() {
+            let old = self.nodes[node].proven; // Option<f32> is Copy
+            let new_proven = self.recompute_proven(node);
+            if old.is_none() && new_proven.is_some() {
+                match new_proven {
+                    Some(1.0) => self.proven_wins += 1,
+                    Some(-1.0) => self.proven_losses += 1,
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Reverse virtual losses along the path from leaf up to (but excluding)
@@ -939,8 +1046,41 @@ impl Search {
         q
     }
 
+    /// Forced-root shortcuts taken this run (root has exactly one legal move).
+    pub fn forced_root_shortcuts(&self) -> u64 {
+        self.forced_root_shortcuts
+    }
+    /// Select-leaf simulations performed on a reused root subtree this run.
+    pub fn reads_on_reused_root(&self) -> u64 {
+        self.reads_on_reused_root
+    }
+    /// Total forced-chain steps walked this run (forced_chain flag).
+    pub fn forced_chain_steps(&self) -> u64 {
+        self.forced_chain_steps
+    }
+    /// Nodes proven a win for the side to move (mcts_solver flag).
+    pub fn proven_wins(&self) -> u64 {
+        self.proven_wins
+    }
+    /// Nodes proven a loss for the side to move (mcts_solver flag).
+    pub fn proven_losses(&self) -> u64 {
+        self.proven_losses
+    }
+    /// Root node's proven value from the side to move (mcts_solver flag).
+    pub fn root_proven(&self) -> Option<f32> {
+        self.nodes[self.root].proven
+    }
+    /// Finite root value estimate (side to move), or NaN when no reads ran.
+    pub fn root_value(&self) -> f32 {
+        self.root_total / self.root_visits.max(1.0)
+    }
+
     /// Run the search from the current root.
     pub fn run(&mut self, py: Python<'_>, num_reads: usize, add_root_noise: bool) -> PyResult<SearchOutput> {
+        // root_reused is set by advance() between runs; capture it before the
+        // per-run counters are reset.
+        let was_reused = self.root_reused;
+        self.root_reused = false;
         self.reset_timers();
         // Phase 6: the TT persists across moves (it is a path-independent
         // eval/prior cache); only the counters reset so per-search stats stay
@@ -988,6 +1128,9 @@ impl Search {
                 self.expand_forced_root(legal[0]);
                 num_reads = 1;
                 status = "search_skipped_forced_root".to_string();
+                // A forced root is a structural fast path, not a re-use of an
+                // existing subtree: it must NOT count as reads_on_reused_root.
+                self.forced_root_shortcuts += 1;
             } else if !self.nodes[self.root].is_expanded {
                 let t0 = Instant::now();
                 let leaf = self.select_leaf();
@@ -1005,6 +1148,12 @@ impl Search {
                     num_reads = num_reads.saturating_sub(1);
                 }
             }
+        }
+
+        // Reads performed on a reused root subtree. The forced-root shortcut
+        // above has its own counter (forced_root_shortcuts) and is excluded.
+        if was_reused && status == "searched" {
+            self.reads_on_reused_root += num_reads as u64;
         }
 
         let mut leaf_batch: Vec<usize> = Vec::with_capacity(self.params.inference_batch_size);
