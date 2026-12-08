@@ -724,6 +724,11 @@ impl Search {
         n.children = vec![None; n.action_idxes.len()];
     }
 
+/// Whether select_leaf may take one more forced-chain step.
+fn forced_chain_can_step(flag: bool, legal_count: usize, steps: usize, cap: usize) -> bool {
+    flag && legal_count == 1 && steps < cap
+}
+
     fn select_leaf(&mut self) -> usize {
         let t0 = Instant::now();
         let mut current = self.root;
@@ -743,10 +748,12 @@ impl Search {
             }
             // Forced-chain extension: walk nodes with exactly one legal move
             // without an NN eval, up to forced_chain_max steps.
-            if self.params.forced_chain
-                && self.nodes[current].action_idxes.len() == 1
-                && forced_chain_steps_this_leaf < self.params.max_forced_chain
-            {
+            if Self::forced_chain_can_step(
+                self.params.forced_chain,
+                self.nodes[current].action_idxes.len(),
+                forced_chain_steps_this_leaf,
+                self.params.max_forced_chain,
+            ) {
                 let sole_action = self.nodes[current].action_idxes[0];
                 if let Some(&slot) = self.nodes[current].action_to_slot.get(&sole_action) {
                     if let Some(child) = self.nodes[current].children[slot] {
@@ -797,39 +804,45 @@ impl Search {
 
     /// Recompute `proven` for `node` from its children's proven values (bottom-up).
     /// Returns the previous proven option so callers can count transitions.
-    fn recompute_proven(&mut self, node: usize) -> Option<f32> {
-        let n = &self.nodes[node];
-        // Terminal node: proven from its own terminal value.
-        if let Some(tv) = n.terminal {
-            self.nodes[node].proven = if tv > 0.0 { Some(1.0) } else { None };
-            return self.nodes[node].proven;
+    /// Pure proven-value rule for one node (mcts_solver).
+    /// `terminal` is this node's exact terminal value (None if nonterminal);
+    /// `child_proven` holds one entry per legal child slot (None = unexplored
+    /// or unknown, Some(0.0) = draw).
+    fn proven_from_children(terminal: Option<f32>, child_proven: &[Option<f32>]) -> Option<f32> {
+        if let Some(tv) = terminal {
+            return if tv > 0.0 { Some(1.0) } else { None };
         }
-        // Non-terminal: propagate from children.
-        if n.action_idxes.is_empty() {
-            self.nodes[node].proven = None;
-            return self.nodes[node].proven;
+        if child_proven.is_empty() {
+            return None;
         }
         let mut any_child_loss = false;
         let mut all_children_win = true;
-        for slot in 0..n.children.len() {
-            if let Some(child) = n.children[slot] {
-                match self.nodes[child].proven {
-                    Some(-1.0) => any_child_loss = true,
-                    Some(1.0) => {}
-                    None | Some(_) => all_children_win = false,
-                }
-            } else {
-                // Unexplored child: cannot prove the parent a loss.
-                all_children_win = false;
+        for child in child_proven {
+            match child {
+                Some(-1.0) => any_child_loss = true,
+                Some(1.0) => {}
+                _ => all_children_win = false,
             }
         }
-        let proven = if any_child_loss {
-            Some(1.0) // any child proven loss for child's side => parent wins
+        if any_child_loss {
+            Some(1.0)
         } else if all_children_win {
-            Some(-1.0) // all children proven win for child's side => parent loses
+            Some(-1.0)
         } else {
             None
-        };
+        }
+    }
+
+    /// Recompute `proven` for `node` from its children's proven values (bottom-up).
+    /// Returns the new proven option so callers can count transitions.
+    fn recompute_proven(&mut self, node: usize) -> Option<f32> {
+        let terminal = self.nodes[node].terminal;
+        let child_proven: Vec<Option<f32>> = self.nodes[node]
+            .children
+            .iter()
+            .map(|slot| slot.map(|child| self.nodes[child].proven).unwrap_or(None))
+            .collect();
+        let proven = Self::proven_from_children(terminal, &child_proven);
         self.nodes[node].proven = proven;
         proven
     }
@@ -880,6 +893,46 @@ impl Search {
         }
     }
 
+    /// Pure visit choice. With mcts_solver ON: prefer a child proven LOSS for
+    /// its own side to move (a win for this node); otherwise avoid children
+    /// proven WIN for their own side (a loss for this node) when any other
+    /// child exists. Flag OFF is the original strict max-visit choice.
+    fn choose_visited_slot(
+        visits: &[f32],
+        created: &[bool],
+        proven: &[Option<f32>],
+        mcts_solver: bool,
+    ) -> usize {
+        let is_loss = |k: usize| created.get(k).copied().unwrap_or(false) && proven.get(k) == Some(&Some(1.0));
+        let is_win = |k: usize| created.get(k).copied().unwrap_or(false) && proven.get(k) == Some(&Some(-1.0));
+        let mut allow = vec![true; visits.len()];
+        if mcts_solver {
+            let mut best_win: Option<(usize, f32)> = None;
+            for (k, &v) in visits.iter().enumerate() {
+                if is_win(k) && best_win.map_or(true, |(_, bv)| v > bv) {
+                    best_win = Some((k, v));
+                }
+            }
+            if let Some((k, _)) = best_win {
+                return k;
+            }
+            if (0..visits.len()).any(|k| !is_loss(k)) {
+                for (k, a) in allow.iter_mut().enumerate() {
+                    *a = !is_loss(k);
+                }
+            }
+        }
+        let mut best = allow.iter().position(|&a| a).unwrap_or(0);
+        let mut best_v = f32::NEG_INFINITY;
+        for (k, &v) in visits.iter().enumerate() {
+            if allow[k] && v > best_v {
+                best_v = v;
+                best = k;
+            }
+        }
+        best
+    }
+
     fn best_visited_move(&self) -> i32 {
         let root = &self.nodes[self.root];
         if root.action_idxes.is_empty() {
@@ -899,14 +952,13 @@ impl Search {
         if sum <= 0.0 {
             return root.action_idxes[0];
         }
-        let mut best = 0usize;
-        let mut best_v = f32::NEG_INFINITY;
-        for (k, &v) in visits.iter().enumerate() {
-            if v > best_v {
-                best_v = v;
-                best = k;
-            }
-        }
+        let created: Vec<bool> = root.children.iter().map(|c| c.is_some()).collect();
+        let proven: Vec<Option<f32>> = root
+            .children
+            .iter()
+            .map(|c| c.map(|child| self.nodes[child].proven).unwrap_or(None))
+            .collect();
+        let best = Self::choose_visited_slot(visits, &created, &proven, self.params.mcts_solver);
         root.action_idxes[best]
     }
 
@@ -1286,4 +1338,145 @@ mod tests {
         assert_ne!(via_kingside.key_history, via_queenside.key_history);
         assert!(!Search::position_compatible(&via_kingside, &via_queenside));
     }
+    /// Walk the unique legal move while the forced-chain cap allows it.
+    fn walk_forced(fen: &str, cap: usize) -> (usize, Board) {
+        let mut b = Board::from_fen(fen).unwrap();
+        let mut steps = 0usize;
+        loop {
+            if terminal::terminal_value(&b).is_some() {
+                break;
+            }
+            let actions = movegen::legal_action_indices(&b);
+            if !Search::forced_chain_can_step(true, actions.len(), steps, cap) {
+                break;
+            }
+            let mv = movegen::decode_action(actions[0], &b);
+            b.make_move(mv);
+            steps += 1;
+        }
+        (steps, b)
+    }
+
+    #[test]
+    fn forced_chain_cap_three_stops_and_leaf_needs_nn_eval() {
+        // Seven consecutive single-legal-move positions; after four plies the
+        // position is still nonterminal, so the leaf needs an NN eval.
+        let fen = "R4b2/4np2/3p4/8/8/1PPP4/8/1N2r3 b - - 1 21";
+        let (steps, board) = walk_forced(fen, 3);
+        assert_eq!(steps, 3, "cap must stop the forced walk at 3");
+        assert_eq!(
+            terminal::terminal_value(&board),
+            None,
+            "leaf must be nonterminal, so the run would call the NN"
+        );
+        assert!(!Search::forced_chain_can_step(true, 1, 3, 3));
+        assert!(Search::forced_chain_can_step(true, 1, 2, 3));
+    }
+
+    #[test]
+    fn proven_any_child_loss_makes_parent_win() {
+        assert_eq!(
+            Search::proven_from_children(None, &[Some(-1.0), None]),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn proven_all_children_win_makes_parent_loss() {
+        assert_eq!(
+            Search::proven_from_children(None, &[Some(1.0), Some(1.0)]),
+            Some(-1.0)
+        );
+    }
+
+    #[test]
+    fn proven_mixed_or_unknown_not_proven() {
+        assert_eq!(
+            Search::proven_from_children(None, &[Some(1.0), None]),
+            None
+        );
+        assert_eq!(
+            Search::proven_from_children(None, &[Some(1.0), Some(-1.0), None]),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn proven_draw_child_blocks_parent_loss() {
+        assert_eq!(
+            Search::proven_from_children(None, &[Some(0.0), Some(1.0)]),
+            None
+        );
+    }
+
+    #[test]
+    fn proven_sign_flips_across_two_plies() {
+        let grandchild = Search::proven_from_children(Some(1.0), &[]);
+        assert_eq!(grandchild, Some(1.0));
+        let parent = Search::proven_from_children(None, &[grandchild]);
+        assert_eq!(parent, Some(-1.0), "parent of a win is a loss");
+        let grandparent = Search::proven_from_children(None, &[parent]);
+        assert_eq!(grandparent, Some(1.0), "grandparent wins");
+    }
+
+    #[test]
+    fn forced_chain_terminal_exact_value_root_wins() {
+        // Four forced plies end with the root side (White) winning.
+        let fen = "7r/4p3/7n/4P1P1/8/8/8/8 w - - 1 23";
+        let (steps, board) = walk_forced(fen, 64);
+        assert_eq!(steps, 4);
+        assert_eq!(terminal::terminal_value(&board), Some(1.0));
+        let mut root_side_value = 1.0f32;
+        for _ in 0..steps {
+            root_side_value = -root_side_value;
+        }
+        assert_eq!(root_side_value, 1.0);
+    }
+
+    #[test]
+    fn forced_chain_terminal_exact_value_root_loses() {
+        // Three forced plies end with the root side (Black) losing.
+        let fen = "4kb2/4p2p/6r1/8/8/2P2n2/3K4/8 b - - 3 41";
+        let (steps, board) = walk_forced(fen, 64);
+        assert_eq!(steps, 3);
+        assert_eq!(terminal::terminal_value(&board), Some(1.0));
+        let mut root_side_value = 1.0f32;
+        for _ in 0..steps {
+            root_side_value = -root_side_value;
+        }
+        assert_eq!(root_side_value, -1.0);
+    }
+
+    #[test]
+    fn best_move_mcts_solver_prefers_win_and_avoids_loss() {
+        // A proven win for the root (child proven loss) beats a 10-visit child.
+        assert_eq!(
+            Search::choose_visited_slot(
+                &[10.0, 2.0],
+                &[true, true],
+                &[Some(1.0), Some(-1.0)],
+                true
+            ),
+            1
+        );
+        // With no win, a proven-loss child is avoided when another exists.
+        assert_eq!(
+            Search::choose_visited_slot(&[10.0, 2.0], &[true, true], &[Some(1.0), None], true),
+            1
+        );
+    }
+
+    #[test]
+    fn best_move_flag_off_is_visit_only() {
+        assert_eq!(
+            Search::choose_visited_slot(
+                &[10.0, 2.0],
+                &[true, true],
+                &[Some(1.0), Some(-1.0)],
+                false
+            ),
+            0
+        );
+    }
+
 }

@@ -206,6 +206,16 @@ impl UctSearch {
         Ok(qs.into_pyarray(py))
     }
 
+    /// Search flag values (defaults: both false).
+    fn forced_chain_flag(&self) -> bool {
+        self.params.forced_chain
+    }
+    fn mcts_solver_flag(&self) -> bool {
+        self.params.mcts_solver
+    }
+    fn max_forced_chain_value(&self) -> usize {
+        self.params.max_forced_chain
+    }
     /// Forced-root shortcuts taken on the last run.
     fn forced_root_shortcuts(&self) -> u64 {
         self.search.as_ref().map(|s| s.forced_root_shortcuts()).unwrap_or(0)
