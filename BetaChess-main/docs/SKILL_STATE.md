@@ -7,7 +7,7 @@ S0 | PASS | 9b166da | docs/logs/s0_cargo_check.log
 S1 | PASS | 9b166da | diagnostics/logs/s2_verify.log ; cargo test 38 passed
 S2 | PASS | c2990b7 | diagnostics/logs/s2b_cargo_test.log ; 48 passed; 10 new tests
 S3 | PASS | 9038041 | diagnostics/logs/search_equiv_old_vs_new_off.txt ; 20/20 moves, max visit diff 0
-S4 | TODO | - | -
+S4 | PASS | pending | diagnostics/logs/oracle_c1.txt ; C2/C3/C4 all mismatches 0
 S5 | TODO | - | -
 S6 | TODO | - | -
 S7 | TODO | - | -
@@ -63,30 +63,19 @@ S10 | TODO | - | -
 - NEW both flags ON vs OFF (information only): 20/20 identical moves, max visit diff 796.000000 (diagnostics/logs/search_equiv_off_vs_both.txt).
 - cargo test still 48 passed (diagnostics/logs/s3_cargo_test.log).
 
+## S4 correctness against independent oracle — PASS
+- C1 | PASS | 300 | 0 : diagnostics/oracle_terminal.py vs python-chess AntichessBoard; fixtures tests/fixtures/terminal_positions.json. No-pieces and no-legal-moves-with-pieces both WIN for side to move; explicit FEN `4kb2/4p2p/6r1/8/2n5/8/8/8 w - - 0 43` expected 1.0, got 1.0.
+- C2 | PASS | 1000 | 0 : diagnostics/oracle_forced_chain.py; max_steps=5 terminal_chains=55.
+- C3 | PASS | 200 | 0 : diagnostics/oracle_contradictions.py; depth 10, 20,000 reads, 901.8 s; python_win=25 python_loss=25 python_unknown=150 rust_win=32 rust_loss=29; contradictions=0.
+- C4a | PASS | 100000 | 0 : eval_key -> encode_board tensor hash, no key maps to two tensors.
+- C4b | PASS | 100000 | 0 : unique_tensors=84032, tensor groups with >1 key=0, share=0.000000. Current key and tensor-hash key have identical equivalence classes, so identical hit rate; measured 400-read fresh-root hit rate tt_hits=0 policy_hits=0 inferences=319 hit_rate=0.000000.
+- Evidence: diagnostics/logs/oracle_c1.txt, oracle_c2.txt, oracle_c3.txt, oracle_c4.txt, oracle_cache_key.json.
+
 S3: real equivalence test with old build via git worktree / separate target dir; PASS.
-S4: correctness against independent oracle (python-chess antichess); planned after S3.
+S4: correctness against independent oracle (python-chess antichess); PASS, all mismatches/collisions 0.
 S5: plumbing through PyO3 binding + CLI flags; planned after S4.
 S6: measurement (150 openings, seed 235, reads 400 and 1600; net full4); planned after S5.
 S7: arena (nohup, sequential pairings); planned after S6.
 S8: value-head readiness evidence (calibration refit, calibrated arena, ablation, oracle inventory, bot-game feasibility); planned after S7.
 S9: docs and defaults (SEARCH_FORCED_REPORT.md <=100 lines; AGENT_STATE.md + NUMERICAL_DECISIONS.md flags "proposed" default OFF); planned after S8.
 S10: decision (mandatory final answer in chat and report); run after S9 completes.
-
-S3 | TODO | - | -
-S4 | TODO | - | -
-S5 | TODO | - | -
-S6 | TODO | - | -
-S7 | TODO | - | -
-S8 | TODO | - | -
-S9 | TODO | - | -
-S10 | TODO | - | -
-
-## S0 baseline snapshot (read-only)
-- git root: /home/youpiter/work/betachess ; source: BetaChess-main/
-- HEAD: c15e026c3739fce1ca37209de3a8a6f1a2c70aba (main)
-- git status --short: clean (no uncommitted edits, no untracked files)
-- git stash list: empty
-- $OLD (last commit before first search.rs edit of SEARCH_FORCED work): c15e026c3739fce1ca37209de3a8a6f1a2c70aba (HEAD — tree clean, no uncommitted SEARCH_FORCED WIP)
-- /tmp/search_wip.patch: created, empty (0 bytes — no uncommitted search.rs edits to back up)
-- cargo check: compiles (0 errors)
-- cargo test: 38 passed, 0 failed
