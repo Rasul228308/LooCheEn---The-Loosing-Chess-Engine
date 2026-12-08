@@ -7,7 +7,7 @@ S0 | PASS | 27ab4b3 | diagnostics/logs/sfv_s0_preflight.log
 S1 | PASS | f601f57 | diagnostics/logs/sfv_s1_flag_effect.txt
 S2 | PASS | 8015fb7 | diagnostics/logs/sfv_s2_value_labels.json ; sfv_s2_summary.txt
 S3 | PASS | 8ca99b3 | docs/NUMERICAL_DECISIONS.md (VALUE_PILOT_SFV S3 section)
-S4 | TODO | - | -
+S4 | PASS | 6f82a02,2469bc3 | diagnostics/logs/sfv_s4d_smoke.txt
 S5 | TODO | - | -
 S6 | TODO | - | -
 S7 | TODO | - | -
@@ -18,6 +18,15 @@ S7 | TODO | - | -
 - full4 sha256 `f0f958a1bcd0115ffb352750fd7b6f260c096905e993c06edd1e9e9aea502721` matches prefix f0f958a1 / suffix 502721.
 - sidecar `full4_iter1.pth.tar.resume.pt` sha256 `e375d9040281fba8b045333caa5a32600fee66b5aa860ff8a58b3e353ef214be` matches e375d904.
 - SFV-1 spec is AGENT_STATE.md lines 803-837 (older 3-arm variant; this skill's S3 spec supersedes it with V0-V3 and flags OFF).
+
+## S4 code + tests
+
+- S4a per-game weighting: `beta_chess/value_weighting.py`; loader field `game_weights`; `build_shards` persists `game_lengths.npy`; `HumanRunConfig.value_weight_scale` and `per_game_value_weighting`.
+- S4b oracle mix: `beta_chess/oracle_mix.py`; source code 9; held-out line `f3d5_new` excluded; cap 5; policy weight 0.
+- S4c `diagnostics/value_eval.py` (gitignored, py_compile + --help PASS).
+- S4d smoke: 2 x 100 steps on 1,024-row pool; PAUSE phase -> `status=PAUSED`; seg1 first attempt killed SIGKILL -> supervisor retried; final `status=COMPLETE resumes=1`; continuity match `1f72cf5d780cc8cc`.
+- Tests: `pytest -q tests/test_value_pilot_weights.py tests/test_oracle_mix.py tests/test_full5_segments.py` => 12 passed, 5 warnings in 10.14s.
+- Evidence `diagnostics/logs/sfv_s4d_smoke.txt`, worker logs under `diagnostics/human_only_run/value_pilots/s4d/`.
 
 ## S3 pre-registration
 
