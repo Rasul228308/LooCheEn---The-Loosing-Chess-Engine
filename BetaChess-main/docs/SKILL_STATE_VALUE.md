@@ -8,7 +8,7 @@ S1 | PASS | f601f57 | diagnostics/logs/sfv_s1_flag_effect.txt
 S2 | PASS | 8015fb7 | diagnostics/logs/sfv_s2_value_labels.json ; sfv_s2_summary.txt
 S3 | PASS | 8ca99b3 | docs/NUMERICAL_DECISIONS.md (VALUE_PILOT_SFV S3 section)
 S4 | PASS | 6f82a02,2469bc3 | diagnostics/logs/sfv_s4d_smoke.txt
-S5 | RUNNING | - | diagnostics/logs/sfv_pilots_all.log
+S5 | RUNNING | ac99279 | diagnostics/logs/sfv_pilots_all.log ; sfv_v2b.log ; sfv_v3_retry.log
 S6 | TODO | - | -
 S7 | TODO | - | -
 
