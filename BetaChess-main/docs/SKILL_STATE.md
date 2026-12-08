@@ -6,7 +6,7 @@
 S0 | PASS | 9b166da | docs/logs/s0_cargo_check.log
 S1 | PASS | 9b166da | diagnostics/logs/s2_verify.log ; cargo test 38 passed
 S2 | PASS | c2990b7 | diagnostics/logs/s2b_cargo_test.log ; 48 passed; 10 new tests
-S3 | RUNNING | - | -
+S3 | PASS | pending | diagnostics/logs/search_equiv_old_vs_new_off.txt ; 20/20 moves, max visit diff 0
 S4 | TODO | - | -
 S5 | TODO | - | -
 S6 | TODO | - | -
@@ -52,7 +52,18 @@ S10 | TODO | - | -
 - Native rebuild command: `python -m maturin build --release --out dist` then pip force-reinstall wheel. Module `betachess_native` imported from venv; defaults printed forced_chain=False, mcts_solver=False, max_forced_chain=64.
 - S2b commit: c2990b7.
 
-S3: real equivalence test with old build via git worktree / separate target dir; planned after S2 passes.
+## S3 real equivalence (flags OFF) — PASS
+- OLD worktree: /tmp/bc_old at $OLD c15e026; built with CARGO_TARGET_DIR=/tmp/bc_old_target into /tmp/bc_old_dist; installed with pip --target /tmp/bc_old_site.
+- OLD module: /tmp/bc_old_site/betachess_native/__init__.py mtime 1796733564.374536 (no S2 getters).
+- NEW module: /home/youpiter/work/venv/lib/python3.14/site-packages/betachess_native/__init__.py mtime 1796733490.6642127 (has forced/mcts getters).
+- Checkpoint sha256 f0f958a1...502721 verified by diagnostics/search_equiv.py.
+- 20 fixed positions seed 235 (5 one legal, 5 >=2 captures, 5 no captures, 5 within 6 plies of game end), reads=400, tau=0, no Dirichlet, one worker: diagnostics/logs/search_equiv_positions.json.
+- OLD vs OLD run: 20/20 identical moves, max visit diff 0.000000 (diagnostics/logs/search_equiv_old_vs_old.txt).
+- NEW flags OFF vs OLD: 20/20 identical moves, max visit diff 0.000000 (diagnostics/logs/search_equiv_old_vs_new_off.txt).
+- NEW both flags ON vs OFF (information only): 20/20 identical moves, max visit diff 796.000000 (diagnostics/logs/search_equiv_off_vs_both.txt).
+- cargo test still 48 passed (diagnostics/logs/s3_cargo_test.log).
+
+S3: real equivalence test with old build via git worktree / separate target dir; PASS.
 S4: correctness against independent oracle (python-chess antichess); planned after S3.
 S5: plumbing through PyO3 binding + CLI flags; planned after S4.
 S6: measurement (150 openings, seed 235, reads 400 and 1600; net full4); planned after S5.
