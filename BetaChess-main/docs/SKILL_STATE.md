@@ -7,7 +7,7 @@ S0 | PASS | 9b166da | docs/logs/s0_cargo_check.log
 S1 | PASS | 9b166da | diagnostics/logs/s2_verify.log ; cargo test 38 passed
 S2 | PASS | c2990b7 | diagnostics/logs/s2b_cargo_test.log ; 48 passed; 10 new tests
 S3 | PASS | 9038041 | diagnostics/logs/search_equiv_old_vs_new_off.txt ; 20/20 moves, max visit diff 0
-S4 | PASS | pending | diagnostics/logs/oracle_c1.txt ; C2/C3/C4 all mismatches 0
+S4 | PASS | 07e8197 | diagnostics/logs/oracle_c1.txt ; C2/C3/C4 all mismatches 0
 S5 | TODO | - | -
 S6 | TODO | - | -
 S7 | TODO | - | -
