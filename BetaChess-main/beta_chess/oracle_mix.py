@@ -72,6 +72,7 @@ def write_oracle_training_shard(
     *,
     holdout_line: str = "f3d5_new",
     cap: int = 5,
+    lambda_h: float = 1.0,
 ) -> dict:
     """Build an oracle-only shard dir with source tag ``oracle``."""
     rows = repeat_capped(load_oracle_rows(corpus, holdout_line=holdout_line), cap=cap)
@@ -101,11 +102,12 @@ def write_oracle_training_shard(
                     + "\n"
                 )
         manifest = build_shards(
-            [tmp], out_dir, lambda_h=1.0, source_label=ORACLE_SOURCE
+            [tmp], out_dir, lambda_h=float(lambda_h), source_label=ORACLE_SOURCE
         )
     finally:
         tmp.unlink(missing_ok=True)
     manifest["cap"] = int(cap)
+    manifest["lambda_h"] = float(lambda_h)
     manifest["holdout_line"] = holdout_line
     manifest["exact_rows"] = sum(1 for row in rows if row["wdl_stm"] is not None)
     return manifest
