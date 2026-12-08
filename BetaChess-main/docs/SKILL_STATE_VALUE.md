@@ -27,6 +27,11 @@ S7 | TODO | - | -
 - Per-game weights require `game_lengths.npy`; created alongside the six existing shard dirs from their JSONL (illegal=0 for all, row order preserved).
 - Entry probe = 1.438111 (expected 1.438111121); selftest actual train 2 steps + boundary PASS.
 - ETA: UNKNOWN at launch (R4 no polling). User says CHECK RUN.
+- V0: COMPLETE, 3/3 boundaries, sidecars 5000 steps each. probe CE 1.431154, 1.431673, 1.437137.
+- V1: COMPLETE, 3/3 boundaries, sidecars 5000 steps each. probe CE 1.431245, 1.430595, 1.432332.
+- V2: FAILED. Segment 1 first attempt aborted on speed gate `6.90 < 8.00` over 1000-5000. Supervisor resumed from crash checkpoint; resulting sidecar had `optimizer_steps=5001`, boundary manifest wrongly recorded 5000. Segment 2 refused with `bad sidecar optimizer_steps=5001` (exit 6). V2 has 2/3 boundaries and is not a valid 15,000-step pilot.
+- Driver patched (gitignored): throughput RuntimeError now exits 6 (fatal, no auto-resume); boundary sidecar steps must equal 5,000.
+- V3 launched separately after V2 failure: PID 278932, log `diagnostics/logs/sfv_v3.log`, status RUNNING.
 
 ## S4 code + tests
 
