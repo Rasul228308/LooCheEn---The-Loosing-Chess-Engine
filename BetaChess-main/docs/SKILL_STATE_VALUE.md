@@ -5,8 +5,8 @@ Resume at first state not PASS.
 
 S0 | PASS | 27ab4b3 | diagnostics/logs/sfv_s0_preflight.log
 S1 | PASS | f601f57 | diagnostics/logs/sfv_s1_flag_effect.txt
-S2 | PASS | pending | diagnostics/logs/sfv_s2_value_labels.json ; sfv_s2_summary.txt
-S3 | TODO | - | -
+S2 | PASS | 8015fb7 | diagnostics/logs/sfv_s2_value_labels.json ; sfv_s2_summary.txt
+S3 | PASS | pending | docs/NUMERICAL_DECISIONS.md (VALUE_PILOT_SFV S3 section)
 S4 | TODO | - | -
 S5 | TODO | - | -
 S6 | TODO | - | -
@@ -18,6 +18,12 @@ S7 | TODO | - | -
 - full4 sha256 `f0f958a1bcd0115ffb352750fd7b6f260c096905e993c06edd1e9e9aea502721` matches prefix f0f958a1 / suffix 502721.
 - sidecar `full4_iter1.pth.tar.resume.pt` sha256 `e375d9040281fba8b045333caa5a32600fee66b5aa860ff8a58b3e353ef214be` matches e375d904.
 - SFV-1 spec is AGENT_STATE.md lines 803-837 (older 3-arm variant; this skill's S3 spec supersedes it with V0-V3 and flags OFF).
+
+## S3 pre-registration
+
+- Written as proposed in `docs/NUMERICAL_DECISIONS.md` section "VALUE_PILOT_SFV S3 pre-registration".
+- V0/V1/V2/V3, pool dirs, 17,145,534 available rows, S2a result (0 FSF rows approved), oracle 0.394%, gates G1-G5, abort rules, overfit-gap logging.
+- No code run, no training, no arena.
 
 ## S2 value-label feasibility
 

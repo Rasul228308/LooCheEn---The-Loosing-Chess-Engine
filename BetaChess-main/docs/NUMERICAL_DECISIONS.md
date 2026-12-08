@@ -576,3 +576,33 @@ here, as required by AGENTS.md A5. Plan doc: `docs/FULL_RUN5_PROPOSAL.md`.
 | S2b oracle cap | each oracle row <=5 times across the pilot; training-eligible 3,047 rows (3,363 minus 316 held-out) => 15,235 row instances | `diagnostics/logs/sfv_s2_summary.txt` | proposed |
 | S2b oracle share | 15,235 / 3,866,847 = 0.394%; all-3,363 upper bound 16,815 / 3,866,847 = 0.435% | same | proposed |
 | S2c tablebase | 2-3 piece LCTB 3.57 MB measured; 4+ piece UNKNOWN | `diagnostics/logs/s8_oracle_inventory.json` | executed |
+
+## VALUE_PILOT_SFV S3 pre-registration — 2026-12-09 (proposed)
+
+Status: proposed, NOT approved. No training, arena, pointer change, or promotion.
+
+| Item | Value |
+|---|---|
+| Base | `model_data/full4_iter1.pth.tar` sha256 `f0f958a1...502721` + sidecar `full4_iter1.pth.tar.resume.pt` sha256 `e375d904...f214be` |
+| Steps | 15,000 per pilot, sequential V0, V1, V2, V3; batch 256; AMP on; grad clip 1.0 |
+| Optimizer | AdamW sidecar resume; LR 3e-4 constant, no new warmup; policy loss unchanged |
+| Value knobs | `legal_mass_lambda` 1.0; same policy data pool in all arms |
+| V0 | value weight 0.035 (current), no per-game weighting |
+| V1 | value weight 0.3, row value weight = 1/sqrt(game length), renormalised to batch mean 1 in the loader |
+| V2 | value weight 1.0, same per-game weighting as V1 |
+| V3 | V2 + FSF-labelled rows in S2a-approved buckets (cap 10% of rows) + oracle rows (cap 5 repeats). S2a approved 0 buckets, so FSF rows = 0; V3 = V2 + oracle only |
+| Oracle training rows | 3,047 (3,363 minus held-out line `f3d5_new` 316); 15,235 instances max; 0.394% of 3,866,847-row reference pool |
+| Pool minimum | >= 3,840,000 rows = 15,000 x 256; actual candidate pool 17,145,534 rows |
+| Regular pool dirs | `datasets/human_antichess_preflight/prepared/monthly_p1_2026-07_optionB/train_shards_u8` (4,372,768), `.../monthly_p1_2026-08_optionB/train_shards_u8` (4,414,574), `.../monthly_p1_2026-09_optionB/train_shards_u8` (4,359,164). Full4 used 2026-04/05/06, so these are unused. |
+| Top-stratum dirs | `.../prepared/top_stratum_v2_2026-07_casefold/train_shards_u8` (1,524,375), `.../top_stratum_v2_2026-08_casefold/train_shards_u8` (1,357,325), `.../top_stratum_v2_2026-09_casefold/train_shards_u8` (1,117,328) |
+| Pool total | 13,146,506 regular + 3,999,028 top = 17,145,534 rows |
+
+Gates (all must hold to count as a gain):
+- G1 held-out value CE below the per-phase constant in plies 11-60 (state buckets met).
+- G2 policy validation CE regression <= 0.003 vs full4 (1.425459).
+- G3 held-out oracle exact-WDL accuracy and CE reported; V3 credit only on held-out line `f3d5_new`.
+- G4 arena 300 games, 400 reads, flags OFF: pilot vs full4, Elo with 95% CI.
+- G5 best pilot only: FSF n1000 rung 300 games at 1,600 reads vs old score 0.2683.
+
+Abort rules: NaN loss; probe CE above step-0 value at 2 consecutive probes after 5k steps; steps/s < 8 over steps 3,000-6,000; grad-clip fraction logged (info only).
+Per run: log train value CE vs validation value CE (overfit gap).
