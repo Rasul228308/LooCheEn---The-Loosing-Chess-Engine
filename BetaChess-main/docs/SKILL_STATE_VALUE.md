@@ -8,7 +8,7 @@ S1 | PASS | f601f57 | diagnostics/logs/sfv_s1_flag_effect.txt
 S2 | PASS | 8015fb7 | diagnostics/logs/sfv_s2_value_labels.json ; sfv_s2_summary.txt
 S3 | PASS | 8ca99b3 | docs/NUMERICAL_DECISIONS.md (VALUE_PILOT_SFV S3 section)
 S4 | PASS | 6f82a02,2469bc3 | diagnostics/logs/sfv_s4d_smoke.txt
-S5 | TODO | - | -
+S5 | RUNNING | - | diagnostics/logs/sfv_pilots_all.log
 S6 | TODO | - | -
 S7 | TODO | - | -
 
@@ -18,6 +18,15 @@ S7 | TODO | - | -
 - full4 sha256 `f0f958a1bcd0115ffb352750fd7b6f260c096905e993c06edd1e9e9aea502721` matches prefix f0f958a1 / suffix 502721.
 - sidecar `full4_iter1.pth.tar.resume.pt` sha256 `e375d9040281fba8b045333caa5a32600fee66b5aa860ff8a58b3e353ef214be` matches e375d904.
 - SFV-1 spec is AGENT_STATE.md lines 803-837 (older 3-arm variant; this skill's S3 spec supersedes it with V0-V3 and flags OFF).
+
+## S5 pilots (RUNNING)
+
+- One sequential driver: `diagnostics/human_only_run/value_pilots/run_sfv_pilots.sh`, PID file `diagnostics/logs/sfv_pilots.pid`.
+- Order V0, V1, V2, V3. 3 segments x 5,000 steps, batch 256, AMP, clip 1.0, LR 3e-4 constant, from full4 + sidecar.
+- Pool: monthly_p1_2026-07/08/09 `train_shards_u8` (13,146,506 rows) + top_stratum_v2_2026-07/08/09 `train_shards_u8` (3,999,028 rows); V3 adds oracle shard 15,235 rows (13,550 exact).
+- Per-game weights require `game_lengths.npy`; created alongside the six existing shard dirs from their JSONL (illegal=0 for all, row order preserved).
+- Entry probe = 1.438111 (expected 1.438111121); selftest actual train 2 steps + boundary PASS.
+- ETA: UNKNOWN at launch (R4 no polling). User says CHECK RUN.
 
 ## S4 code + tests
 
