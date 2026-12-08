@@ -82,6 +82,7 @@ SOURCE_CODES = {
     # tagged "lichess"). Reserved so a future bot ingestion becomes a
     # first-class source with independent quota/weights, no loader surgery.
     "lichess_bot": 8,
+    "oracle": 9,
 }
 SOURCE_CODE_TO_LABEL = {code: label for label, code in SOURCE_CODES.items()}
 

@@ -112,6 +112,7 @@ def build_shards(
     cap: int | None = None,
     seed: int = 235,
     lambda_h: float = 0.035,
+    source_label: str = "human",
     quiet: bool = False,
 ) -> dict:
     """Encode prepared JSONL.gz rows into uint8 memmap-able shards.
@@ -119,6 +120,9 @@ def build_shards(
     Returns the manifest dict. Idempotent only in the sense that it overwrites
     the named files; callers should build into a fresh directory.
     """
+    if source_label not in SOURCE_CODES:
+        raise ValueError(f"unknown source label {source_label!r}")
+    source_code = SOURCE_CODES[source_label]
     paths = [str(p) for p in paths]
     out = Path(out_dir)
     building = Path(str(out) + ".building")
@@ -145,6 +149,7 @@ def build_shards(
     policy_weights = np.empty(capacity, dtype=np.float32)
     value_weights = np.empty(capacity, dtype=np.float32)
     sources = np.empty(capacity, dtype=np.int8)
+    game_lengths = np.empty(capacity, dtype=np.int32)
     legal_indices = array("q")
     legal_row_ptr = array("q", [0])
 
@@ -177,7 +182,8 @@ def build_shards(
                     * float(row["speed_factor"])
                 )
                 value_weights[n] = float(row["outcome_reliability"]) * float(lambda_h)
-                sources[n] = SOURCE_HUMAN
+                sources[n] = source_code
+                game_lengths[n] = int(row.get("game_length_plies") or 1)
                 legal = legal_action_indices(board)
                 legal_indices.extend(int(a) for a in legal)
                 legal_row_ptr.append(len(legal_indices))
@@ -197,6 +203,7 @@ def build_shards(
     np.save(building / "policy_weights.npy", policy_weights[:n])
     np.save(building / "value_weights.npy", value_weights[:n])
     np.save(building / "sources.npy", sources[:n])
+    np.save(building / "game_lengths.npy", game_lengths[:n])
 
     manifest = {
         "version": 1,
