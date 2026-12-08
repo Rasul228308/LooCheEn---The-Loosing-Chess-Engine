@@ -9,7 +9,7 @@ S2 | PASS | c2990b7 | diagnostics/logs/s2b_cargo_test.log ; 48 passed; 10 new te
 S3 | PASS | 9038041 | diagnostics/logs/search_equiv_old_vs_new_off.txt ; 20/20 moves, max visit diff 0
 S4 | PASS | 07e8197 | diagnostics/logs/oracle_c1.txt ; C2/C3/C4 all mismatches 0
 S5 | PASS | 761e61f | diagnostics/logs/s5_module.txt ; s5_smoke.txt
-S6 | PASS | PENDING | diagnostics/logs/search_forced_measure.json ; search_pool_stats.json
+S6 | PASS | 92950d1 | diagnostics/logs/search_forced_measure.json ; search_pool_stats.json
 S7 | TODO | - | -
 S8 | TODO | - | -
 S9 | TODO | - | -
