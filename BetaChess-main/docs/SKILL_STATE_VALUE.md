@@ -4,8 +4,8 @@ Format: `S<n> | status | commit | evidence file`
 Resume at first state not PASS.
 
 S0 | PASS | 27ab4b3 | diagnostics/logs/sfv_s0_preflight.log
-S1 | PASS | pending | diagnostics/logs/sfv_s1_flag_effect.txt
-S2 | TODO | - | -
+S1 | PASS | f601f57 | diagnostics/logs/sfv_s1_flag_effect.txt
+S2 | PASS | pending | diagnostics/logs/sfv_s2_value_labels.json ; sfv_s2_summary.txt
 S3 | TODO | - | -
 S4 | TODO | - | -
 S5 | TODO | - | -
@@ -18,6 +18,24 @@ S7 | TODO | - | -
 - full4 sha256 `f0f958a1bcd0115ffb352750fd7b6f260c096905e993c06edd1e9e9aea502721` matches prefix f0f958a1 / suffix 502721.
 - sidecar `full4_iter1.pth.tar.resume.pt` sha256 `e375d9040281fba8b045333caa5a32600fee66b5aa860ff8a58b3e353ef214be` matches e375d904.
 - SFV-1 spec is AGENT_STATE.md lines 803-837 (older 3-arm variant; this skill's S3 spec supersedes it with V0-V3 and flags OFF).
+
+## S2 value-label feasibility
+
+- S2a: 20,000 validation rows; FSF depths 8/10 at 60.62 pos/s (40,000 evals in 659.8 s).
+- AUC (held half, win vs rest), bucket | FSF d8 | FSF d10 | full4 | delta d10:
+  1-10 0.5433 | 0.5463 | 0.5901 | -0.0438;
+  11-30 0.6850 | 0.7036 | 0.7184 | -0.0148;
+  31-60 0.7640 | 0.7727 | 0.8116 | -0.0389;
+  61+ 0.7174 | 0.7277 | 0.7677 | -0.0400.
+- Rule FSF AUC >= full4 + 0.05: no bucket qualifies. FSF-labelled training rows = 0.
+- CE (binary win-vs-rest, held half), bucket | FSF d8 | FSF d10 | full4 | constant:
+  1-10 0.6941 | 0.6927 | 0.7037 | 0.6932;
+  11-30 0.6377 | 0.6196 | 0.6628 | 0.6929;
+  31-60 0.5343 | 0.5311 | 0.6140 | 0.6923;
+  61+ 0.5708 | 0.5687 | 0.6086 | 0.6793.
+- S2b: oracle training-eligible 3,047 of 3,363 rows (held-out `f3d5_new` 316). Cap 5 => 15,235 / 3,866,847 = 0.394%; all-3,363 upper bound 0.435%. Human share 99.606%.
+- S2c: tablebase 2-3 piece LCTB 3.57 MB measured; 4+ piece UNKNOWN.
+- Evidence `diagnostics/logs/sfv_s2_value_labels.json`, `sfv_s2_summary.txt`, `sfv_s2_value_labels.log`.
 
 ## S1 flag-effect sanity (existing JSON only)
 

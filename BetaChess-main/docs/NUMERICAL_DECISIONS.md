@@ -563,3 +563,16 @@ here, as required by AGENTS.md A5. Plan doc: `docs/FULL_RUN5_PROPOSAL.md`.
 | S8 oracle inventory | 3,363 rows, 2,305 exact WDL, holdout line `f3d5_new` 316 rows | `diagnostics/logs/s8_oracle_inventory.json` | executed |
 | S8 label throughput | self-play 23,951 labels/h/worker; full4-vs-FSF 169,538/h; FSF depth 8 202.96 pos/s | `diagnostics/logs/s8_v5_bot_feasibility.json` | executed |
 | S8 play.py default proposal | `--reads 1600`, flags OFF (flags not proven non-inferior) | `docs/SEARCH_FORCED_REPORT.md` | proposed, not applied |
+
+## VALUE_PILOT_SFV — 2026-12-09 (proposed)
+
+| Name (unit) | Value | Location / evidence | Status |
+|---|---|---|---|
+| S2a sample | 20,000 validation rows, 5,000 per ply bucket, seed 235, 2,500 per bucket from each 50/50 game half | `diagnostics/sfv_s2_value_labels.py` | proposed |
+| S2a FSF label | `Fairy-Stockfish` antichess, depth 8 and 10, one thread, nice 10, persistent UCI; cp / mate ±10000 | same | executed |
+| S2a FSF map | logistic `p=sigmoid(a*cp/100+b)` fit on calibration half of games; AUC and BCE scored on held half; target win vs rest (`z>0.5`) | same | executed |
+| S2a FSF throughput | 60.62 positions/s (both depths, 40,000 evals in 659.8 s) | `diagnostics/logs/sfv_s2_value_labels.json` | executed |
+| S2a FSF use rule | per bucket only if FSF AUC >= full4 AUC + 0.05; result: no bucket qualifies, approved FSF rows = 0 | `diagnostics/logs/sfv_s2_summary.txt` | executed |
+| S2b oracle cap | each oracle row <=5 times across the pilot; training-eligible 3,047 rows (3,363 minus 316 held-out) => 15,235 row instances | `diagnostics/logs/sfv_s2_summary.txt` | proposed |
+| S2b oracle share | 15,235 / 3,866,847 = 0.394%; all-3,363 upper bound 16,815 / 3,866,847 = 0.435% | same | proposed |
+| S2c tablebase | 2-3 piece LCTB 3.57 MB measured; 4+ piece UNKNOWN | `diagnostics/logs/s8_oracle_inventory.json` | executed |
