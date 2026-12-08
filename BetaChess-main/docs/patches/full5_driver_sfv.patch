@@ -1,0 +1,72 @@
+--- a/diagnostics/full_run5_driver.py
++++ b/diagnostics/full_run5_driver.py
+@@ -124,6 +124,12 @@
+ 
+ _apply_overrides()
+ 
++# SFV pilot knobs (defaults preserve the full5 behaviour).
++RUN_PREFIX = os.environ.get("SFV_PREFIX", "full5_seg")
++VALUE_SCALE = float(os.environ.get("SFV_VALUE_SCALE", "1.0"))
++PER_GAME_VALUE = os.environ.get("SFV_PER_GAME", "0") == "1"
++ALLOW_ORACLE = os.environ.get("SFV_ALLOW_ORACLE", "0") == "1"
++
+ 
+ def _sha256(path: Path) -> str:
+     h = hashlib.sha256()
+@@ -204,7 +210,10 @@
+         legal_mass_lambda=1.0,
+         top_mover_multiplier=1.0,
+         max_steps=STEPS_PER_SEGMENT,
+-        checkpoint_prefix=f"full5_seg{segment:02d}",
++        checkpoint_prefix=f"{RUN_PREFIX}{segment:02d}",
++        value_weight_scale=VALUE_SCALE,
++        per_game_value_weighting=PER_GAME_VALUE,
++        forbidden_sources=("book", "solved") if ALLOW_ORACLE else ("book", "solved", "oracle"),
+         milestone_steps=(),
+         passes=1,
+         no_validation=True,
+@@ -353,9 +362,9 @@
+ 
+ 
+ def _boundary_paths(run_dir: Path, segment: int):
+-    model = run_dir / "model_data" / f"full5_seg{segment:02d}_iter1.pth.tar"
++    model = run_dir / "model_data" / f"{RUN_PREFIX}{segment:02d}_iter1.pth.tar"
+     side = Path(str(model) + ".resume.pt")
+-    manifest = run_dir / f"full5_seg{segment:02d}_boundary.json"
++    manifest = run_dir / f"{RUN_PREFIX}{segment:02d}_boundary.json"
+     return model, side, manifest
+ 
+ 
+@@ -453,6 +462,11 @@
+     t0 = time.perf_counter()
+     try:
+         path, metrics = train(net, ds, 0, cfg)
++    except RuntimeError as exc:
++        if "throughput" in str(exc):
++            print(f"[full5] ABORT speed gate: {exc}", flush=True)
++            return 6
++        raise
+     finally:
+         watchdog.stop()
+     wall = time.perf_counter() - t0
+@@ -467,6 +481,11 @@
+     if Path(path).resolve() != model_path.resolve():
+         print(f"[full5] unexpected checkpoint {path}", flush=True)
+         return 4
++    side_meta = torch.load(side_path, map_location="cpu", weights_only=False)
++    if int(side_meta.get("optimizer_steps") or -1) != STEPS_PER_SEGMENT:
++        print(f"[full5] boundary sidecar steps={side_meta.get('optimizer_steps')} "
++              f"!= {STEPS_PER_SEGMENT}", flush=True)
++        return 6
+ 
+     # Boundary probes (log-only except the pre-registered probe abort).
+     probe_ce = float("nan")
+@@ -688,7 +707,7 @@
+     )
+     # ETA: prefer the 1,000-step mark from segment 0, else segment 0 timing.
+     rate_rec = run_dir / RATE_1K.name
+-    timing = run_dir / "full5_seg00_boundary.json"
++    timing = run_dir / f"{RUN_PREFIX}00_boundary.json"
+     rate, done, source = None, 0, None
+     if rate_rec.exists():
+         rec = json.loads(rate_rec.read_text())

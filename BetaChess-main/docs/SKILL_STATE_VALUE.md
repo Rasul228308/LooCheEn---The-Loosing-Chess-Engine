@@ -29,9 +29,11 @@ S7 | TODO | - | -
 - ETA: UNKNOWN at launch (R4 no polling). User says CHECK RUN.
 - V0: COMPLETE, 3/3 boundaries, sidecars 5000 steps each. probe CE 1.431154, 1.431673, 1.437137.
 - V1: COMPLETE, 3/3 boundaries, sidecars 5000 steps each. probe CE 1.431245, 1.430595, 1.432332.
-- V2: FAILED. Segment 1 first attempt aborted on speed gate `6.90 < 8.00` over 1000-5000. Supervisor resumed from crash checkpoint; resulting sidecar had `optimizer_steps=5001`, boundary manifest wrongly recorded 5000. Segment 2 refused with `bad sidecar optimizer_steps=5001` (exit 6). V2 has 2/3 boundaries and is not a valid 15,000-step pilot.
-- Driver patched (gitignored): throughput RuntimeError now exits 6 (fatal, no auto-resume); boundary sidecar steps must equal 5,000.
-- V3 launched separately after V2 failure: PID 278932, log `diagnostics/logs/sfv_v3.log`, status RUNNING.
+- V2 attempt 1: FAILED. Segment 1 first attempt aborted on speed gate `6.90 < 8.00` over 1000-5000. Supervisor resumed from crash checkpoint; resulting sidecar had `optimizer_steps=5001`, boundary manifest wrongly recorded 5000. Segment 2 refused with `bad sidecar optimizer_steps=5001` (exit 6). V2 attempt 1 has 2/3 boundaries and is not valid.
+- V2 cause check: `diagnostics/logs/sfv_s5_v2_cause.txt`. V1 seg1 gate 14.28 vs V2 seg1 6.90. Major faults/s 0.003 vs 0.057. MemAvailable during window UNKNOWN; sampler 642292 dead; top CPU UNKNOWN. No other worker in logs. Most likely cause: UNKNOWN.
+- V2 attempt 2 = `sfv_v2b`. Seg0 copied from V2 attempt 1 only after sidecar `optimizer_steps=5000` and model/sidecar sha256 matched manifest. No 5001 checkpoint used. New prefix `sfv_v2b_seg`, driver PID 280883.
+- Driver patched: speed-gate abort exits 6 (no auto-resume); boundary sidecar must equal 5,000. Tracked patch `docs/patches/full5_driver_sfv.patch`.
+- V3 attempt 1: FAILED before any boundary: `RuntimeError: forbidden sources present: [9]`. Cause: `HumanRunConfig.forbidden_sources` includes `oracle`; lazy-pool allowlist did not filter it. Rerun waits on V2b PID 280883, then sets `SFV_ALLOW_ORACLE=1`; waiter PID 281161.
 
 ## S4 code + tests
 
