@@ -10,7 +10,7 @@ S3 | PASS | 9038041 | diagnostics/logs/search_equiv_old_vs_new_off.txt ; 20/20 m
 S4 | PASS | 07e8197 | diagnostics/logs/oracle_c1.txt ; C2/C3/C4 all mismatches 0
 S5 | PASS | 761e61f | diagnostics/logs/s5_module.txt ; s5_smoke.txt
 S6 | PASS | 92950d1 | diagnostics/logs/search_forced_measure.json ; search_pool_stats.json
-S7 | TODO | - | -
+S7 | RUNNING | - | diagnostics/logs/search_forced_arena.log ; pid 98155
 S8 | TODO | - | -
 S9 | TODO | - | -
 S10 | TODO | - | -
@@ -90,6 +90,13 @@ S10 | TODO | - | -
 - Pool uniqueness by ply bucket: <=10 rows=746283 unique=78273 rows_share_ge_10=0.825643 rows_share_ge_100=0.637120 mean var repeated=0.598088; 11-30 rows=1503848 unique=1151891 ge10=0.126233 ge100=0.040597 var=0.439165; 31-60 rows=1347158 unique=1337396 ge10=0.001584 ge100=0.0000794 var=0.167672; 61+ rows=269558 unique=268920 ge10=0 ge100=0 var=0.178585.
 - Evidence: diagnostics/logs/search_forced_measure.json, search_forced_measure.log, search_pool_stats.json, s6_pool.log, s6_cargo_test.log (48 passed).
 - evaluation/arena.py and evaluation/arena_tournament.py gained optional per-side search-stat collection (seconds, NN evals, forced steps, proven counts) for S7; behaviour otherwise unchanged.
+
+## S7 arena — RUNNING (WAITING FOR CHECK RUN)
+- Driver: diagnostics/search_forced_arena.sh, launched with nohup; shell wrapper pid 98150, script pid recorded in diagnostics/logs/search_forced_arena.pid = 98155.
+- Sequential pairings; each writes diagnostics/logs/search_forced_<tag>.json plus a sha256 line in search_forced_arena.sha256.
+- P1 fc only 400 vs OFF 400: DONE, W/D/L 137/25/138, score=0.498333, Elo=-1.2, LLR=-0.103 inconclusive; 300 games in 572.6 s (1886 games/h). Stop rule not triggered (>=0.40). File search_forced_p1_fc_400.json.
+- Remaining: P2 solver only 400, P3 both 400, P4 both 1600, P5 time-matched (R chosen from {400,450,500,600,800}), P6 both 400 vs random 100 games, P7 both 1600 vs FSF n100/n1000.
+- Per-pairing search stats now include seconds/move and NN evals/move per side, forced_chain_steps/game, proven wins/losses/game (evaluation/arena.py + arena_tournament.py change committed in 92950d1).
 
 S3: real equivalence test with old build via git worktree / separate target dir; PASS.
 S4: correctness against independent oracle (python-chess antichess); PASS, all mismatches/collisions 0.
