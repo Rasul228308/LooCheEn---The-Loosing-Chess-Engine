@@ -11,9 +11,9 @@ S4 | PASS | 07e8197 | diagnostics/logs/oracle_c1.txt ; C2/C3/C4 all mismatches 0
 S5 | PASS | 761e61f | diagnostics/logs/s5_module.txt ; s5_smoke.txt
 S6 | PASS | 92950d1 | diagnostics/logs/search_forced_measure.json ; search_pool_stats.json
 S7 | PASS | 92950d1 | diagnostics/logs/search_forced_p1..p7*.json ; driver search_forced_arena.sh
-S8 | PASS | PENDING | diagnostics/logs/s8_v1_value_calibration.json ; s8_v2..s8_v5
-S9 | TODO | - | -
-S10 | TODO | - | -
+S8 | PASS | 2c22849 | diagnostics/logs/s8_v1_value_calibration.json ; s8_v2..s8_v5
+S9 | PASS | 2c22849 | docs/SEARCH_FORCED_REPORT.md ; AGENT_STATE/NUMERICAL_DECISIONS updated
+S10 | PASS | 2c22849 | docs/SEARCH_FORCED_REPORT.md ; final answer CONDITIONAL
 
 ## S0 baseline snapshot (read-only)
 - git root: /home/youpiter/work/betachess ; source: BetaChess-main/
