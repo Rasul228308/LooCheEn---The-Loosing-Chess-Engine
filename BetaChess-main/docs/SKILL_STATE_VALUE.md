@@ -8,7 +8,7 @@ S1 | PASS | f601f57 | diagnostics/logs/sfv_s1_flag_effect.txt
 S2 | PASS | 8015fb7 | diagnostics/logs/sfv_s2_value_labels.json ; sfv_s2_summary.txt
 S3 | PASS | 8ca99b3 | docs/NUMERICAL_DECISIONS.md (VALUE_PILOT_SFV S3 section)
 S4 | PASS | 6f82a02,2469bc3 | diagnostics/logs/sfv_s4d_smoke.txt
-S5 | RUNNING | ac99279 | diagnostics/logs/sfv_pilots_all.log ; sfv_v2b.log ; sfv_v3_retry.log
+S5 | AUDIT HOLD | ac99279 | diagnostics/logs/sfv_pilots_all.log ; sfv_v2b.log ; sfv_v3_retry.log ; sfv_s5_source_audit.log
 S6 | TODO | - | -
 S7 | TODO | - | -
 
@@ -34,6 +34,35 @@ S7 | TODO | - | -
 - V2 attempt 2 = `sfv_v2b`. Seg0 copied from V2 attempt 1 only after sidecar `optimizer_steps=5000` and model/sidecar sha256 matched manifest. No 5001 checkpoint used. New prefix `sfv_v2b_seg`, driver PID 280883.
 - Driver patched: speed-gate abort exits 6 (no auto-resume); boundary sidecar must equal 5,000. Tracked patch `docs/patches/full5_driver_sfv.patch`.
 - V3 attempt 1: FAILED before any boundary: `RuntimeError: forbidden sources present: [9]`. Cause: `HumanRunConfig.forbidden_sources` includes `oracle`; lazy-pool allowlist did not filter it. Rerun waits on V2b PID 280883, then sets `SFV_ALLOW_ORACLE=1`; waiter PID 281161.
+
+## S5 audit (2026-12-09, read-only; S6/S7 blocked)
+
+- Session start: PIDs 280883 and 281161 absent; `sfv_v2b` and `sfv_v3` both `COMPLETE resumes=0`.
+  V3 had already run with the oracle override, so no waiter pause/release and no sampler were needed.
+- V2b: 15,000 steps, 3/3 boundaries, `optimizer_steps=5000`; steps/s 11.577 (seg0, copied
+  from V2 attempt 1), 16.090, 17.878; probe CE 1.430628, 1.432166, 1.431823.
+- V3: 15,000 steps, 3/3 boundaries, `optimizer_steps=5000`; steps/s 18.056, 17.928, 18.092;
+  probe CE 1.429871, 1.429443, 1.433203; pool_rows 17,160,769, sources `{6: 17145534, 9: 15235}`.
+- Source id table (`beta_chess/data_loader.py:71`): 0 selfplay, 1 lichess, 2 book, 3 solved,
+  4 legacy, 5 opening_book, 6 human, 7 unknown, 8 lichess_bot, 9 oracle. V3 pool contains only
+  6 (17,145,534 rows) and 9 (15,235); book/solved/other = 0.
+- Override scope (`diagnostics/full_run5_driver.py:216`):
+  `forbidden_sources=("book","solved") if ALLOW_ORACLE else ("book","solved","oracle")`.
+  `SFV_ALLOW_ORACLE=1` therefore un-forbids only id 9; book/solved stay fatal.
+- Held-out position test (`diagnostics/logs/sfv_s5_source_audit.log`, halfmove channel excluded):
+  316 unique `f3d5_new` positions vs all 17,160,769 V3 rows -> 7 matching rows, not 0:
+  p1_2026-08 rows 3348653-3348655 (3) and top_2026-08 rows 859347-859350 (4), depths 1-4 of the
+  same line, value weight 0.035. Oracle shard itself: 0 held-out rows. Detail
+  `diagnostics/logs/sfv_s5_leak_detail.log`.
+- Oracle cap: 3,047 unique positions, exactly 5 instances each, `repeats_gt5=0` (S2b row-level cap
+  holds). Raw position overlap with human rows is intrinsic (common openings; 239 oracle positions
+  occur >5 times across the pool), not oracle-label leakage.
+- FSF rows = 0 (S2a: no bucket qualified); no FSF source tag exists in the pool.
+- Existing six-pool gate `diagnostics/logs/p4_integrity_gates.json` is newer than every shard
+  `_COMPLETE.json`: `ok=true`, failures empty, all 15 overlap pairs 0, dup legal 0, held-out/API/bot 0.
+- Blocked: literal gate "intersection 0" fails with 7 human rows. No retrain is approved and data
+  deletion is forbidden. Proposed (not executed): score G3 on the 309 uncontaminated held-out
+  positions and report 316-side by side; user decision required before S6.
 
 ## S4 code + tests
 
