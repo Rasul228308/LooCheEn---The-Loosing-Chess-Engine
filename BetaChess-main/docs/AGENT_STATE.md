@@ -874,9 +874,15 @@ S6 status: value eval DONE; 5-set policy eval + king top-1 DONE
 (`diagnostics/logs/sfv_s6_policy_eval.json`). Validation policy CE full4
 1.425459, V0 1.422599, V1 1.420350, V2b 1.422279, V3 1.419813: every arm
 passes G2 (<= +0.003). King top-1 (3,553 rows): full4 0.5820, V0 0.7019,
-V1 0.6907, V2b 0.6941, V3 0.6062. Arena chain (V2b, V1, V3, V0 vs full4,
-300 games, 400 reads, flags OFF) launched in background: launcher PID
-422028, script PID 422030; results pending a later CHECK RUN, no polling.
+V1 0.6907, V2b 0.6941, V3 0.6062. G3 direction: CE lower is better, sign/AUC
+higher is better. Arena chain DONE: V2b, V1, V3, V0 vs full4, 300 games each,
+400 reads, flags OFF; 1,200 games in 1,532.5 s. Bradley-Terry anchored at
+full4 = 0: V2b +71.6 [+34.9, +108.8], V3 +54.9 [+19.7, +91.2], V1 -9.3
+[-45.5, +26.7], V0 -17.4 [-51.4, +18.5]; all SPRT inconclusive. Combine JSON
+`diagnostics/logs/sfv_s6_arena_tournament.json` sha256 `651cebb5...e0891075`.
+Label parity test (`diagnostics/logs/sfv_s6_label_parity.log`): 500 book rows,
+0 mismatches (234 with move evidence); 500 Watkins nodes, 480 inline-child
+nodes verified, 15 leaf + 5 transposition cuts unverifiable, 0 mismatches.
 Report `docs/VALUE_PILOT_REPORT.md`. Oracle inventory (step 3) DONE; see
 `diagnostics/logs/sfv_s6_oracle_inventory.json`: book 3,363 rows / 3,026 exact;
 Watkins 9 trees / 443,321,479 nodes; LCTB 2-4 piece 2,802 files / 404.1 MB;

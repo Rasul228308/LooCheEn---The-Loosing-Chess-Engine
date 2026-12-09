@@ -635,19 +635,23 @@ legal_mass_lambda 1.0, V2b value settings (effective weight 1.0, per-game
 | Knob | 5% variant | 10% variant | 20% variant |
 |---|---:|---:|---:|
 | Human rows (pool) | 17,145,534 | 17,145,534 | 17,145,534 |
-| Oracle rows (book+Watkins+endgame) | 902,397 | 1,905,059 | 4,286,384 |
+| Oracle rows (book+Watkins) | 902,397 | 1,905,059 | 4,286,384 |
 | Book rows | 14,660 | 14,660 | 14,660 |
-| Watkins rows (70% of rest) | 621,416 | 1,323,279 | 2,990,207 |
-| Endgame rows (30% of rest) | 266,321 | 567,120 | 1,281,517 |
+| Watkins rows (all non-book) | 887,737 | 1,890,399 | 4,271,724 |
+| Watkins unique needed at cap 5 | 177,548 | 378,080 | 854,345 |
+| Endgame rows | 0 | 0 | 0 (decoder UNKNOWN) |
 
 Share is the fraction of the final pool: oracle = human_rows * s / (1 - s).
-Mix: book gets all clean positions (2,932 x5); Watkins and endgames split the
-remaining oracle share 70/30. Max repeats per position: 5 (book, Watkins,
-endgame). If no verified LCTB decoder exists, endgame share = 0 and Watkins
-takes the full non-book oracle share. Book rows must first drop any position
-key seen in validation / account_validation / both_heldout (115 positions
-dropped; 2,932 kept). API position overlap is UNKNOWN because API shards store
-states only.
+Real mix: book gets all clean positions (2,932 x5, 14,660 rows); Watkins takes
+the full remaining oracle share. Endgames are NOT usable: the LCTB files are
+encoded, the decoded position count and depth-to-result semantics are UNKNOWN,
+and the production loader reports NUM_TBS=0. Endgame share = 0 until a decoder
+and a label test exist. Max repeats per position: 5 (book, Watkins). Book rows
+must first drop any position key seen in validation / account_validation /
+both_heldout (115 positions dropped; 2,932 kept). API position overlap is
+UNKNOWN because API shards store states only. Watkins unique positions are
+UNKNOWN; the cap-5 need is 0.04-0.20% of the 430,757,147 train nodes, but
+transpositions make the true unique count smaller than the node count.
 
 Source ids: 9 oracle (Watkins win-trees), 2 book (corrected labels), 3 solved
 (LCTB). One narrowed override per id: `SFV_ALLOW_ORACLE`, `SFV_ALLOW_BOOK`,
@@ -667,7 +671,8 @@ Gates: G1 value CE <= V2b (0.899068) overall and no bucket worse by >0.002
 <=0.003 vs full4 1.425459; G3 clean-312 oracle CE/sign >= V2b (0.679921 /
 0.9776); G4 arena 300 games, 400 reads, flags OFF vs full4; G5 FSF n1000 rung
 >= 0.2683; G6 held-out opening-line exact accuracy on clean 312, by phase >=
-V2b; G7 held-out endgame exact accuracy by phase >= V2b. Risk gates: human
+V2b; G7 held-out endgame exact accuracy by phase >= V2b (blocked until an LCTB
+decoder and label test exist; not a gate while endgame share = 0). Risk gates: human
 held-out validation and both_heldout value loss not worse than V2b.
 
 Time: 15,000 / 18.1 steps/s = 828.7 s = 13.8 min; with evaluation ~18-20 min
