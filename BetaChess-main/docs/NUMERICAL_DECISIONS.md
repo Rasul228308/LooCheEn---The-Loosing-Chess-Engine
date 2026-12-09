@@ -606,3 +606,74 @@ Gates (all must hold to count as a gain):
 
 Abort rules: NaN loss; probe CE above step-0 value at 2 consecutive probes after 5k steps; steps/s < 8 over steps 3,000-6,000; grad-clip fraction logged (info only).
 Per run: log train value CE vs validation value CE (overfit gap).
+
+## VALUE_PILOT_SFV S6 + V4 proposal — 2026-12-09 (proposed, not approved)
+
+Status: S6 evaluation executed (inference only). V4 is a proposal; no training.
+
+| Item | Value | Evidence |
+|---|---|---|
+| Clean held-out oracle | 312 of 316; 7 leaked training rows collapse to 4 unique position keys | `diagnostics/logs/sfv_s5_leak_detail.log` |
+| All-316 secondary | 316 rows, 160 win / 156 loss (corrected labels) | `diagnostics/logs/sfv_s6_value_eval_oracle_stm.json` |
+| Label bug | `oracle_mix.py:28` inverts every black-to-move row; 1,301 / 2,710 exact positions (6,505 rows) inverted in V3 | `datasets/opening_book/book_positions.jsonl` |
+| Corrected map | `classification`: won -> +1, lost -> -1, unproven -> None | row `c3e5` depth 1 |
+| V3 oracle share | 15,235 / 17,160,769 rows = 0.088778% | `diagnostics/logs/sfv_s5_source_audit.log` |
+| V3 oracle value-weight share | 13,550 / 17,159,084 = 0.078967% | oracle shard `value_weights.npy` |
+| V3 stored weight | human 0.035, oracle exact 0.035, oracle non-exact 0; x28.5714 => 1.0 / 1.0 / 0 | `human_shards.py:178`, `trainer.py:1014` |
+| best validation value CE | V2b 0.899068, V1 0.900554, full4 0.901960, V0 0.904366, V3 0.906361 | `diagnostics/logs/sfv_s6_value_eval.json` |
+| G3 clean CE (primary) | full4 0.669328, V1 0.678112, V2b 0.679921, V0 0.685600, V3 0.701175 | same |
+| G3 all-316 CE | full4 0.671611, V1 0.679724, V2b 0.681617, V0 0.687540, V3 0.703342 | same |
+| G1 outcome | no arm beats the per-phase constant in plies 1-10/11-30/31-60; only 61+ beats it | same |
+
+### V4 proposal (V2b + real oracle share)
+
+Base `model_data/full4_iter1.pth.tar` sha256 `f0f958a1...502721` + sidecar
+`e375d904...f214be`. 15,000 steps, batch 256, LR 3e-4 constant, no new warmup,
+legal_mass_lambda 1.0, V2b value settings (effective weight 1.0, per-game
+1/sqrt(length) normalised to batch mean 1), policy weight 0 on oracle rows.
+
+| Knob | 5% variant | 10% variant | 20% variant |
+|---|---:|---:|---:|
+| Human rows (pool) | 17,145,534 | 17,145,534 | 17,145,534 |
+| Oracle rows (book+Watkins+endgame) | 902,397 | 1,905,059 | 4,286,384 |
+| Book rows | 14,660 | 14,660 | 14,660 |
+| Watkins rows (70% of rest) | 621,416 | 1,323,279 | 2,990,207 |
+| Endgame rows (30% of rest) | 266,321 | 567,120 | 1,281,517 |
+
+Share is the fraction of the final pool: oracle = human_rows * s / (1 - s).
+Mix: book gets all clean positions (2,932 x5); Watkins and endgames split the
+remaining oracle share 70/30. Max repeats per position: 5 (book, Watkins,
+endgame). If no verified LCTB decoder exists, endgame share = 0 and Watkins
+takes the full non-book oracle share. Book rows must first drop any position
+key seen in validation / account_validation / both_heldout (115 positions
+dropped; 2,932 kept). API position overlap is UNKNOWN because API shards store
+states only.
+
+Source ids: 9 oracle (Watkins win-trees), 2 book (corrected labels), 3 solved
+(LCTB). One narrowed override per id: `SFV_ALLOW_ORACLE`, `SFV_ALLOW_BOOK`,
+`SFV_ALLOW_SOLVED`; each removes exactly one label from `forbidden_sources`
+(default stays `book,solved,oracle`). Tests: one test per env var asserting
+one-hot un-forbidding.
+
+Splits: book holdout = line `f3d5_new` 316 rows (clean 312 evaluated), train
+11 lines / 2,932 positions / 14,660 rows. Watkins holdout = `f3d5_new.proof`
+12,564,332 nodes, train 8 trees 430,757,147 nodes; unique positions train /
+held-out UNKNOWN. LCTB holdout = 20% of files by sha256(file name), train 80%;
+2,802 LCTB files total (2-piece 72, 3-piece 504, 4-piece 2,226); unique
+positions UNKNOWN until a decoder is verified.
+
+Gates: G1 value CE <= V2b (0.899068) overall and no bucket worse by >0.002
+(constant comparison still reported); G2 policy validation CE regression
+<=0.003 vs full4 1.425459; G3 clean-312 oracle CE/sign >= V2b (0.679921 /
+0.9776); G4 arena 300 games, 400 reads, flags OFF vs full4; G5 FSF n1000 rung
+>= 0.2683; G6 held-out opening-line exact accuracy on clean 312, by phase >=
+V2b; G7 held-out endgame exact accuracy by phase >= V2b. Risk gates: human
+held-out validation and both_heldout value loss not worse than V2b.
+
+Time: 15,000 / 18.1 steps/s = 828.7 s = 13.8 min; with evaluation ~18-20 min
+per variant, about 1 h for three variants.
+
+Risk: book/endgame positions are not sampled from human play, so their ply,
+piece-count and phase distribution differs from human games. The human
+validation / both_heldout value gate is the protection: any drift that hurts
+human-like positions fails V4 even if oracle CE improves.

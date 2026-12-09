@@ -835,3 +835,53 @@ Time estimate: 15,000 steps per arm at the measured 14.98-17.42 steps/s is
 Add 300-game arena (~10 min) and the 300-game FSF n1000 rung (~5 min), so the
 pilot is about 80-85 min on one GPU, one writer. No training, arena, promotion,
 or pointer change is approved by this document.
+
+## VALUE_PILOT_SFV S6 evaluation (2026-12-09, inference only; no training)
+
+Leak decision executed as approved: G3 is scored on CLEAN positions as primary
+and all 316 as secondary. Clean definition = position key (first 4 FEN fields,
+halfmove excluded) absent from every V3 training row of any source. Measured
+clean = 312, not the expected 309: the 7 leaked training rows collapse to 4
+unique position keys (depths 1-4 of `f3d5_new`; depths 1-3 duplicated across
+p1_2026-08 and top_2026-08). No retraining, no data deletion.
+
+Value (fast value-head eval, `diagnostics/logs/sfv_s6_value_eval.json`):
+validation CE full4 0.901960, V0 0.904366, V1 0.900554, V2b 0.899068, V3
+0.906361. Train-minus-validation gap between -0.003016 and -0.003695 (no
+overfit). G1 fails for every arm including full4: CE is above the per-phase
+constant in plies 1-10, 11-30 and 31-60; only 61+ beats it. The S3 absolute
+thresholds (0.793008 / 0.794362 / 0.834330) are far below measured CE and are
+withdrawn as written.
+
+Oracle, corrected labels (`sfv_s6_value_eval_oracle_stm.json`): clean-312 CE
+full4 0.669328, V1 0.678112, V2b 0.679921, V0 0.685600, V3 0.701175; all-316
+0.671611 / 0.679724 / 0.681617 / 0.687540 / 0.703342. full4 wins; V3 is worst.
+Command-level cause: `beta_chess/oracle_mix.py:28` keys `wdl_stm` on
+(classification, side_to_move) although `classification` is already relative to
+the side to move. Every black-to-move row was inverted; 1,301 of 2,710 exact
+positions (6,505 rows) were wrong in V3. Correct map: won -> +1, lost -> -1,
+unproven -> None. Fix plus tests are part of the V4 proposal; V3 stays as run.
+
+Composition (step 1): V3 sources `{6 human: 17,145,534; 9 oracle: 15,235}`
+(`data_loader.py:71-85`; `sfv_pilots_all.log`). FSF-labelled rows = 0, under any
+source id. V3 = V2b + 0.09% oracle; the FSF label effect was NOT tested. Oracle
+row share 0.088778%; oracle value-loss weight share 0.078967% (13,550 exact
+rows at stored 0.035 vs 17,145,534 human at 0.035). Stored weight is identical
+for human and exact oracle (0.035); value_weight_scale 28.5714 makes both
+effective 1.0. Non-exact oracle rows carry weight 0.
+
+S6 status: value eval DONE; 5-set policy eval + king top-1 DONE
+(`diagnostics/logs/sfv_s6_policy_eval.json`). Validation policy CE full4
+1.425459, V0 1.422599, V1 1.420350, V2b 1.422279, V3 1.419813: every arm
+passes G2 (<= +0.003). King top-1 (3,553 rows): full4 0.5820, V0 0.7019,
+V1 0.6907, V2b 0.6941, V3 0.6062. Arena chain (V2b, V1, V3, V0 vs full4,
+300 games, 400 reads, flags OFF) launched in background: launcher PID
+422028, script PID 422030; results pending a later CHECK RUN, no polling.
+Report `docs/VALUE_PILOT_REPORT.md`. Oracle inventory (step 3) DONE; see
+`diagnostics/logs/sfv_s6_oracle_inventory.json`: book 3,363 rows / 3,026 exact;
+Watkins 9 trees / 443,321,479 nodes; LCTB 2-4 piece 2,802 files / 404.1 MB;
+`/home/youpiter/work/BOOKS` empty; endgame positions UNKNOWN without a decoder.
+
+V4 proposal is recorded in `docs/NUMERICAL_DECISIONS.md` section "VALUE_PILOT_SFV
+S6 + V4 proposal". No training is approved. Next gate: `APPROVE TRAIN V4
+<variant>`; variants 5%, 10%, 20% oracle share.
