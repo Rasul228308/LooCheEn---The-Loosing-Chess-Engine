@@ -41,6 +41,9 @@ class HumanRunConfig:
     # renormalised to mean 1 in every batch.  The shards bake lambda_h=0.035,
     # so V1 (0.3) uses scale 8.571428571 and V2 (1.0) uses 28.571428571.
     value_weight_scale: float = 1.0
+    # VALUE_V4W S1c: global policy-loss scale. Oracle rows carry policy_weight
+    # 0 in their shard, so a global 0.25 masks them while human policy is 0.25.
+    policy_weight_scale: float = 1.0
     per_game_value_weighting: bool = False
     skip_dedup: bool = True
     # Multi-directory human pool (D6). Empty keeps the legacy single-dir path.
@@ -121,6 +124,9 @@ class HumanRunConfig:
     # Model weights are loaded separately; scheduler state is deliberately not
     # restored so a constant-LR continuation uses no new warmup.
     init_optimizer_sidecar: str | None = None
+    # Optional parameter-name prefixes to unfreeze (empty = train everything).
+    # Used by V4 W1 (value head only); frozen modules stay in eval mode.
+    trainable_prefixes: tuple = ()
     # Extra model-only checkpoints at exact optimizer steps (pilot spread rule).
     milestone_steps: tuple = ()
     # Smoke test only: keep the final crash checkpoint so a resume can be tested.
@@ -168,11 +174,13 @@ def get_human_run(cfg=None) -> HumanRunConfig:
             warmup_steps=int(_pick(hr, "warmup_steps")),
             warmup_start_factor=float(_pick(hr, "warmup_start_factor")),
             init_optimizer_sidecar=_pick(hr, "init_optimizer_sidecar"),
+            trainable_prefixes=tuple(_pick(hr, "trainable_prefixes")),
             min_steps_per_s=float(_pick(hr, "min_steps_per_s")),
             min_steps_per_s_start=int(_pick(hr, "min_steps_per_s_start")),
             min_steps_per_s_end=int(_pick(hr, "min_steps_per_s_end")),
             lambda_h=float(_pick(hr, "lambda_h")),
             value_weight_scale=float(_pick(hr, "value_weight_scale")),
+            policy_weight_scale=float(_pick(hr, "policy_weight_scale")),
             per_game_value_weighting=bool(_pick(hr, "per_game_value_weighting")),
             pool_shard_dirs=tuple(_pick(hr, "pool_shard_dirs")),
             top_mover_multiplier=float(_pick(hr, "top_mover_multiplier")),

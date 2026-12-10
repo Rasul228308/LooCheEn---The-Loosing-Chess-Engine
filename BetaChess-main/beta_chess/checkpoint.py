@@ -112,12 +112,36 @@ def save_resume_sidecar(
     return path
 
 
+def _filter_optimizer_state(state, keep_indices):
+    """Keep only saved param indices in ``keep_indices`` (old -> new order)."""
+    state = dict(state)
+    first = state.get("param_groups", [{}])[0].get("params", [])
+    if [int(p) for p in first] == list(range(len(keep_indices))):
+        # Already an optimizer over the filtered parameter list (W1 segments 1+).
+        return state
+    old_to_new = {int(old): new for new, old in enumerate(keep_indices)}
+    groups = []
+    for group in state.get("param_groups", []):
+        g = dict(group)
+        g["params"] = [old_to_new[int(p)] for p in group.get("params", [])
+                       if int(p) in old_to_new]
+        if g["params"]:
+            groups.append(g)
+    state["param_groups"] = groups
+    state["state"] = {
+        old_to_new[int(k)]: v for k, v in state.get("state", {}).items()
+        if int(k) in old_to_new
+    }
+    return state
+
+
 def load_resume_sidecar(
     checkpoint_path,
     optimizer=None,
     scaler=None,
     scheduler=None,
     restore_rng=False,
+    optimizer_param_indices=None,
 ):
     """Load a D5c sidecar; returns its dict, or None when absent/corrupt.
 
@@ -132,7 +156,10 @@ def load_resume_sidecar(
         print(f"[resume] failed to load sidecar {path}: {exc}")
         return None
     if optimizer is not None and state.get("optimizer_state_dict") is not None:
-        optimizer.load_state_dict(state["optimizer_state_dict"])
+        osd = state["optimizer_state_dict"]
+        if optimizer_param_indices is not None:
+            osd = _filter_optimizer_state(osd, optimizer_param_indices)
+        optimizer.load_state_dict(osd)
     if scaler is not None and state.get("scaler_state_dict"):
         scaler.load_state_dict(state["scaler_state_dict"])
     if scheduler is not None and state.get("scheduler_state_dict") is not None:

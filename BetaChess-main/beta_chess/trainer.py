@@ -290,6 +290,35 @@ def evaluate_policy_probe(net, loader, device):
     return total / max(1, count)
 
 
+def _set_trainable_prefixes(net, prefixes):
+    """Freeze all parameters except those whose names start with a prefix."""
+    prefixes = tuple(prefixes or ())
+    if not prefixes:
+        return None
+    for name, param in net.named_parameters():
+        param.requires_grad = any(name.startswith(p) for p in prefixes)
+    _sync_frozen_eval(net)
+    trainable = [p for p in net.parameters() if p.requires_grad]
+    n_train = sum(p.numel() for p in trainable)
+    n_total = sum(p.numel() for p in net.parameters())
+    print(f"[freeze] prefixes={prefixes} trainable_params={n_train} "
+          f"total_params={n_total} ratio={n_train / max(1, n_total):.6f}", flush=True)
+    return trainable
+
+
+def _sync_frozen_eval(net):
+    """Keep frozen BatchNorm/dropout modules in eval after every net.train()."""
+    for module in net.modules():
+        if module is net:
+            continue
+        if any(p.requires_grad for p in module.parameters(recurse=False)):
+            continue
+        if isinstance(module, (torch.nn.BatchNorm1d, torch.nn.BatchNorm2d,
+                               torch.nn.BatchNorm3d, torch.nn.Dropout,
+                               torch.nn.Dropout2d)):
+            module.eval()
+
+
 def train(net, dataset, iteration=0, cfg=None):
     if cfg is None:
         from config import load_config
@@ -394,11 +423,11 @@ def train(net, dataset, iteration=0, cfg=None):
 
     # Forbidden-source tripwire: fail closed if a disallowed source is present.
     if getattr(hr, "forbidden_sources", None):
-        _forbidden = {SOURCE_CODES.get(s, -1) for s in hr.forbidden_sources}
-        _source_codes = _source_histogram if _lazy_pool else np.unique(cd.sources)
-        _bad = [int(c) for c in _source_codes if int(c) in _forbidden]
-        if _bad and getattr(hr, "tripwire_forbidden_source", False):
-            raise RuntimeError(f"forbidden sources present: {_bad}")
+        _source_codes = _source_histogram.keys() if _lazy_pool else np.unique(cd.sources)
+        if getattr(hr, "tripwire_forbidden_source", False):
+            from beta_chess.source_policy import assert_no_forbidden_sources
+
+            assert_no_forbidden_sources(_source_codes, hr.forbidden_sources)
 
     _replay_provenance_summary = None
 
@@ -511,8 +540,11 @@ def train(net, dataset, iteration=0, cfg=None):
         torch.set_num_threads(min(8, os.cpu_count() or 4))
 
     criterion = ChessLoss().to(DEVICE)
+    _trainable_params = _set_trainable_prefixes(
+        net, getattr(hr, "trainable_prefixes", ()))
+    _opt_params = _trainable_params if _trainable_params is not None else list(net.parameters())
     optimizer = optim.AdamW(
-        net.parameters(),
+        _opt_params,
         lr=t.learning_rate,
         weight_decay=t.weight_decay,
         amsgrad=t.use_amsgrad,
@@ -552,8 +584,14 @@ def train(net, dataset, iteration=0, cfg=None):
     _init_sidecar = getattr(hr, "init_optimizer_sidecar", None)
     if _init_sidecar:
         _sidecar_base = str(_init_sidecar).removesuffix(".resume.pt")
+        _opt_indices = None
+        if _trainable_params is not None:
+            _trainable_ids = {id(p) for p in _trainable_params}
+            _opt_indices = [i for i, p in enumerate(net.parameters())
+                            if id(p) in _trainable_ids]
         _init_state = load_resume_sidecar(
-            _sidecar_base, optimizer=optimizer, scaler=scaler, scheduler=None
+            _sidecar_base, optimizer=optimizer, scaler=scaler, scheduler=None,
+            optimizer_param_indices=_opt_indices,
         )
         if _init_state is None:
             raise RuntimeError(f"cannot restore optimizer sidecar {_init_sidecar}")
@@ -944,6 +982,7 @@ def train(net, dataset, iteration=0, cfg=None):
 
         for epoch in range(start_epoch, _epochs):
             net.train()
+            _sync_frozen_eval(net)
             total_train_loss = 0.0
             total_train_policy_loss = 0.0
             total_train_value_loss = 0.0
@@ -1003,6 +1042,10 @@ def train(net, dataset, iteration=0, cfg=None):
                 value = (1.0 - q_loss_weight) * z_value + q_loss_weight * q_value
                 policy_weight = policy_weight.to(DEVICE, non_blocking=True).float()
                 value_weight = value_weight.to(DEVICE, non_blocking=True).float()
+                # Global per-row policy scale (VALUE_V4W S1c). Oracle rows carry
+                # policy_weight 0 in the shard, so 0.25 * 0 == 0: masked.
+                if getattr(hr, "policy_weight_scale", 1.0) != 1.0:
+                    policy_weight = policy_weight * float(hr.policy_weight_scale)
                 if hr.per_game_value_weighting:
                     game_weights = game_weights.to(DEVICE, non_blocking=True).float()
                     gw_mean = game_weights.mean()

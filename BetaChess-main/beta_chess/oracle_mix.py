@@ -1,11 +1,14 @@
 """Oracle value rows for the VALUE_PILOT_SFV V3 mix.
 
-The opening-book corpus stores proof classifications, not always exact
-side-to-move WDL.  The inventory rule is used here:
+The opening-book corpus stores proof classifications already relative to the
+side to move (``won`` means the side to move wins).  The inventory rule is:
 
-    (won, white) or (lost, black) -> WDL_STM +1
-    (lost, white) or (won, black) -> WDL_STM -1
-    anything else                 -> value weight 0 (not trained on)
+    won  -> WDL_STM +1
+    lost -> WDL_STM -1
+    anything else -> no label (value weight 0, not trained on)
+
+The old implementation also keyed on ``side_to_move``; that inverted every
+black-to-move row and is fixed here (V4 S3).
 
 Training rows repeat each non-held-out position at most ``cap`` times.  The
 held-out opening line is removed before any repeat.
@@ -27,10 +30,9 @@ ORACLE_SOURCE = "oracle"
 
 def wdl_stm(row: dict) -> float | None:
     cls = str(row.get("classification", "")).lower()
-    side = str(row.get("side_to_move", "")).lower()
-    if (cls, side) in (("won", "white"), ("lost", "black")):
+    if cls == "won":
         return 1.0
-    if (cls, side) in (("lost", "white"), ("won", "black")):
+    if cls == "lost":
         return -1.0
     return None
 
