@@ -112,3 +112,4 @@ S7 | TODO | - | -
 - FSF label path: NOT implemented in training. Fairy-Stockfish appears only in `diagnostics/s8_v5.py` and `diagnostics/fairy_ladder.py`.
 - Segmented trainer with PAUSE: implemented. `beta_chess/segmented_run.py:20` `supervise_segments`, honours `pause_path`, tested in `tests/test_full5_segments.py`.
 - Existing row value weight: `human_shards.py:178` `outcome_reliability * lambda_h`; `lambda_h` default 0.035 (`human_shards.py:113`).
+- v4w round 1 | steps/s 18.485 | Elo 44.246163583163714 [[-11.566241310451979, 100.05856847677939]] | BREAK | BEST v2b 9514e07a7846 | stall 0

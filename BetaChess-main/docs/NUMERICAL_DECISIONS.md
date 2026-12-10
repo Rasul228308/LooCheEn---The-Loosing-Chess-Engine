@@ -47,9 +47,11 @@ promoted to defaults.
 | Human value `lambda_h` | 0.02 / 0.035 / 0.05 | `actual_loss.py` default 0.035 | proposed | agent-selected sweep; no approval | gradient monotone in synthetic test |
 | Human outcome reliability | 1.0 normal; 0.5 resign/timeout and 0.5 human-vs-bot opponent | `weight_resolver_v2.py` | implemented | agent-chosen; no approval | v2 value weights 1.0/0.5 = 778,624/198,903 rows |
 | Human-vs-bot handling | human side only; bot-mover rows excluded; bot-vs-bot rejected | `prepare_human_v2.py` | implemented | user requirement | v2 human-vs-bot games 0 |
-| Oracle value `lambda_o` | 0.10 | `actual_loss.py`, audit | proposed | agent-selected smoke value | sweep 0.05/0.10/0.20 only in smoke |
+| Oracle value `lambda_o` | defined by loss share | `actual_loss.py` | proposed | agent-selected: oracle rows get enough weight to make up ~half of value loss | cap of 5 repeats per position; policy weight 0 for oracle rows |
 | Oracle row quota | 10% / max 25 per 256 | audit contract | proposed | agent-derived from safe bound | 25/256 = 9.765625% |
+| Oracle policy weight | 0 for oracle rows (no human move label); human rows keep normal policy loss | `human_loader.py` | proposed | oracle rows have no human move label; policy doesn't drift | |
 | Oracle family caps | 8 rows/family/batch, 20%/1024-batch window, min 5 families | audit contract | proposed | agent feasibility rule | multi-family mode only |
+| Value-only training | two arms: (1) freeze trunk/policy head, train only value head; (2) leave trunk free; control arm: plain continued training on human data | `trainer.py` | proposed | evaluates whether gain comes from oracle rows or just more steps |
 | Fresh/replay row fraction | 0.80/0.20 | `build_pool*.py`, `human_pool.py` | implemented | agent-chosen; no explicit approval | row-level, not fresh-game-level |
 | Sampling seed | 235 | `build_pool*.py`, `human_pool.py` | implemented | agent-chosen; no explicit approval | deterministic manifests |
 | Pool capacity | 50k games / 5M positions / 2 GiB | `human_pool.py` | implemented | agent-chosen | v2 actual 19,474 games / 977,527 rows |
@@ -194,7 +196,7 @@ mask; forced means `legal_count <= 1`; top-k only counts rows with
 ## Unsupported / unknown history
 
 - Per-game cap 120, 85/15 split, 0.80/0.20 fresh/replay, `lambda_h` values,
-  `lambda_o=0.10`, 10% oracle quota, 3e-4 LR, 8-batch smoke: these are
+  `lambda_o` defined by loss share (~half value loss), 10% oracle quota with 5-repeat cap, 3e-4 LR, 8-batch smoke: these are
   **agent-origin proposals**, not user-approved values. They remain pending.
 - The prior `<60 s` initial-clock filter is **superseded** by the Lichess
   estimated-duration rule. Its rejection counts are historical, not current.
@@ -625,60 +627,57 @@ Status: S6 evaluation executed (inference only). V4 is a proposal; no training.
 | G3 all-316 CE | full4 0.671611, V1 0.679724, V2b 0.681617, V0 0.687540, V3 0.703342 | same |
 | G1 outcome | no arm beats the per-phase constant in plies 1-10/11-30/31-60; only 61+ beats it | same |
 
-### V4 proposal (V2b + real oracle share)
+### V4 execution (V2b + own 3/4-piece TB + verified book oracle)
 
-Base `model_data/full4_iter1.pth.tar` sha256 `f0f958a1...502721` + sidecar
-`e375d904...f214be`. 15,000 steps, batch 256, LR 3e-4 constant, no new warmup,
-legal_mass_lambda 1.0, V2b value settings (effective weight 1.0, per-game
-1/sqrt(length) normalised to batch mean 1), policy weight 0 on oracle rows.
+Status: S0/S1 PASS; S2 FAIL (own TB vs LCTB mismatch 2/10,000);
+S3 FAIL (human held-out overlap 1,134 rows); S4 partial. No S6 arm has been launched.
+Source ids used by the pool: human 6, book oracle 9, own tablebase solved 3.
+All rows below are proposed unless the evidence column says executed.
 
-| Knob | 5% variant | 10% variant | 20% variant |
-|---|---:|---:|---:|
-| Human rows (pool) | 17,145,534 | 17,145,534 | 17,145,534 |
-| Oracle rows (book+Watkins) | 902,397 | 1,905,059 | 4,286,384 |
-| Book rows | 14,660 | 14,660 | 14,660 |
-| Watkins rows (all non-book) | 887,737 | 1,890,399 | 4,271,724 |
-| Watkins unique needed at cap 5 | 177,548 | 378,080 | 854,345 |
-| Endgame rows | 0 | 0 | 0 (decoder UNKNOWN) |
+| Item | Value | Evidence |
+|---|---|---|
+| V4 base | V2b final `sfv_v2b_seg02_iter1.pth.tar` sha256 `9514e07a...45ebfcf2`; sidecar `e08098f1...56004a`, optimizer_steps 5000 | `diagnostics/logs/v4_s0_preflight.txt` |
+| Arms | W0 human-only control; W1 oracle mix + value head only (`outblock.value`, 135,523 / 2,743,821 trainable); W2 oracle mix unfrozen | `beta_chess/trainer.py`, `diagnostics/v4_run_driver.py` |
+| Steps | 3 arms x 3 segments x 5,000 = 15,000 each; batch 256; LR 3e-4 constant (decay start 50k, end 65k) | `diagnostics/v4_run_driver.py` |
+| Human pool | same V2b top/replay months 2026-07/08/09, top 3,999,028 + replay 13,146,506 = 17,145,534 rows; replay index sha256 `299dba7a...b323fc7` | V2b spec; W0 dry log |
+| Oracle target | 1,905,060 rows = 10% of final pool; book 1,333,542 rows (7%), tablebase 571,518 rows (3%) | `diagnostics/v4_s3_build_pool.py` |
+| Book unique | 293,894 verified FEN+STM; 266,709 selected at cap 5 (target); 5 OK trees e3Nc6/e3b5/e3c5/e3e6/e3g5 | `datasets/oracle_v4/s1_book_samples.csv` sha256 `81325713...59d71c` |
+| Tablebase unique | 3/4-piece own-TB positions; target 114,304 unique = 571,518 / 5; 20% of colour/mirror equivalence classes held out | `diagnostics/v4_s2_tb_dataset.py` |
+| Repeat cap | 5 per unique position; policy weight 0; value base lambda_h 0.035 | `beta_chess/v4_mixture.py` |
+| Global scale | 28.571428571; human effective value 1.0; oracle wrapper 9.0 -> book/tb effective 9.0 | trainer + `V4MixtureDataset` |
+| Value-loss target | oracle rows ~50% of value-loss mass in first 1,000 steps (10% rows x 9 weight / (90% x 1 + 10% x 9)) | S4 measure to confirm |
+| Policy | oracle policy weight 0; human policy weights unchanged (same shards, same V2b plan seed 235) | `build_shards(rating_factor=0)` |
+| Held-out book | e3c6 whole tree not sampled; f3d5_new line 316 filtered; existing clean 312 is f3d5_new minus 4 leaked keys | `v4_s3_build_pool.py`, `sfv_s6_oracle_eval_build.py` |
+| Held-out TB | 20% canonical-class hash plus horizontal/colour/vertical equivalents (absolute encoder) | `v4_s3_build_pool.py` |
+| Leak gate | 0 keys of any pool source intersect held-out; API 0, bot 0, held-out accounts 0, frozen 0, duplicate legal 0 | `v4_s3_leak_check.py`, `v4_s3_human_leak.py` |
+| G1 | held-out oracle CE <= 0.7 x V2b 0.679921 = 0.475945; sign >= 0.9776 | proposed |
+| G2 | human validation value CE <= V2b 0.899068 + 0.005; policy validation CE <= V2b 1.422279 + 0.003 | proposed |
+| G3 | 300 games 400 reads flags OFF vs V2b and full4; success lower CI > -20 and point Elo > 0, else no strength evidence | proposed |
+| G4 | FSF n1000 at 1,600 reads, 300 games best arm vs V2b old score 0.2683 | proposed |
+| Abort | NaN; probe CE above step-0 at two consecutive probes after 5k; <8 steps/s over steps 3,000-6,000 | proposed |
+| Time | 15,000 / ~18 steps/s ~14 min per arm plus eval; Oracle path expected slower than V2b 11.6-17.9 steps/s | proposed |
 
-Share is the fraction of the final pool: oracle = human_rows * s / (1 - s).
-Real mix: book gets all clean positions (2,932 x5, 14,660 rows); Watkins takes
-the full remaining oracle share. Endgames are NOT usable: the LCTB files are
-encoded, the decoded position count and depth-to-result semantics are UNKNOWN,
-and the production loader reports NUM_TBS=0. Endgame share = 0 until a decoder
-and a label test exist. Max repeats per position: 5 (book, Watkins). Book rows
-must first drop any position key seen in validation / account_validation /
-both_heldout (115 positions dropped; 2,932 kept). API position overlap is
-UNKNOWN because API shards store states only. Watkins unique positions are
-UNKNOWN; the cap-5 need is 0.04-0.20% of the 430,757,147 train nodes, but
-transpositions make the true unique count smaller than the node count.
+Risk: oracle rows have a different ply/piece distribution. The human validation
+gate G2 protects human-like value and policy; G3 protects strength.
 
-Source ids: 9 oracle (Watkins win-trees), 2 book (corrected labels), 3 solved
-(LCTB). One narrowed override per id: `SFV_ALLOW_ORACLE`, `SFV_ALLOW_BOOK`,
-`SFV_ALLOW_SOLVED`; each removes exactly one label from `forbidden_sources`
-(default stays `book,solved,oracle`). Tests: one test per env var asserting
-one-hot un-forbidding.
+## VALUE_V4W_LOOP execution — 2026-12-10 (executed) + V5 proposal (proposed)
 
-Splits: book holdout = line `f3d5_new` 316 rows (clean 312 evaluated), train
-11 lines / 2,932 positions / 14,660 rows. Watkins holdout = `f3d5_new.proof`
-12,564,332 nodes, train 8 trees 430,757,147 nodes; unique positions train /
-held-out UNKNOWN. LCTB holdout = 20% of files by sha256(file name), train 80%;
-2,802 LCTB files total (2-piece 72, 3-piece 504, 4-piece 2,226); unique
-positions UNKNOWN until a decoder is verified.
+Status: S3 round 1 executed and stopped BREAK; S5 audit executed. Nothing approved.
 
-Gates: G1 value CE <= V2b (0.899068) overall and no bucket worse by >0.002
-(constant comparison still reported); G2 policy validation CE regression
-<=0.003 vs full4 1.425459; G3 clean-312 oracle CE/sign >= V2b (0.679921 /
-0.9776); G4 arena 300 games, 400 reads, flags OFF vs full4; G5 FSF n1000 rung
->= 0.2683; G6 held-out opening-line exact accuracy on clean 312, by phase >=
-V2b; G7 held-out endgame exact accuracy by phase >= V2b (blocked until an LCTB
-decoder and label test exist; not a gate while endgame share = 0). Risk gates: human
-held-out validation and both_heldout value loss not worse than V2b.
+| Item | Value | Evidence |
+|---|---|---|
+| Round pool | 6,912,000 human + 768,000 Watkins oracle = 7,680,000 rows; 6 x 5,000 steps, batch 256, LR 3e-4 constant, clip 1.0 | `diagnostics/v4w_round_data.py`, `v4w_loop.py` |
+| Scales | value 28.571428571, policy 0.25, per-game 1, oracle allowed; oracle lambda_h 0.105, rating_factor 0, reliability 1 | `loop_state.json`, `full_run5_driver.py` |
+| Decision thresholds | IMPROVE Elo>0; STALL Elo<=0 and CI contains 0; DEGRADE CI<0; BREAK probe policy CE > BEST+0.01, value CE > BEST+0.02 | `diagnostics/v4w_loop.py` |
+| Round 1 result | Elo +44.246 [-11.566,+100.059]; policy CE 1.433899 > 1.422279+0.01; BREAK | `round_1/decision.json`, report |
+| S5 LCTB check | seed 236, 5,000 positions, 3/4 pc, depth 12, node cap 10,000, 3 workers; 1,059 resolved, 0 contradictions, 39/50x50 unresolved | `datasets/oracle_v4/v4w_s5_tb_crosscheck_summary.txt` |
+| S5 decoder verdict | FAIL: `8/8/8/8/8/4kp2/8/5K2 b - - 0 1` brute Win 15 nodes, own Draw | `diagnostics/logs/v4w_s5_tb_summary.json` |
+| S5 book sample | per-file cap 25, stride size//1000, seed 0xC0FFEE+size; 262 sampled, 223 legal+flip, 39 replay failures | `v4w_s5_book_certs.json` |
+| V5 shares (proposed) | 90% human 6,912,000; 10% oracle 768,000 = 384,000 book (266,709 uniq) + 384,000 endgame (114,304 uniq) | `v4w_s5_v5_proposal.json` |
+| V5 weights (proposed) | human value 1.0, oracle value 0.105, human policy 0.25, oracle policy 0; endgame conditional on decoder fix | same |
+| V5 time (proposed) | 30,000 steps at 18.485 steps/s = 27.0 min train; ~82 min with eval+arena | same |
 
-Time: 15,000 / 18.1 steps/s = 828.7 s = 13.8 min; with evaluation ~18-20 min
-per variant, about 1 h for three variants.
+V5 gate: ship **book-only** first; no endgame rows until the own decoder passes a
+5,000-position check with 0 contradictions and the book certificate replay gap
+(39/262) is fixed. Prior `s3_tb_rows` labels (114,304) are untrusted.
 
-Risk: book/endgame positions are not sampled from human play, so their ply,
-piece-count and phase distribution differs from human games. The human
-validation / both_heldout value gate is the protection: any drift that hurts
-human-like positions fails V4 even if oracle CE improves.

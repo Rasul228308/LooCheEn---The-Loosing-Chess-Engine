@@ -891,3 +891,27 @@ Watkins 9 trees / 443,321,479 nodes; LCTB 2-4 piece 2,802 files / 404.1 MB;
 V4 proposal is recorded in `docs/NUMERICAL_DECISIONS.md` section "VALUE_PILOT_SFV
 S6 + V4 proposal". No training is approved. Next gate: `APPROVE TRAIN V4
 <variant>`; variants 5%, 10%, 20% oracle share.
+
+## VALUE_V4W_LOOP — 2026-12-10 (executed, BREAK round 1)
+
+- Skill run: 1 of 8 rounds; driver stopped after segment 5 (25,000/30,000 steps)
+  on probe 1.447298 > 1.441823. User approved evaluating the completed seg5
+  checkpoint; no retrain.
+- Candidate r1 seg05 sha256 `bba21c25...8515235`, sidecar `60778c22...707faf6`,
+  sidecar_steps 5000. BEST remains V2b sha256 `9514e07a...45ebfcf2`.
+- Eval r1: value CE validation 0.909558 (V2b 0.899068), train200k 0.906778
+  (0.895739), oracle clean 0.976035 (0.999570), oracle train 0.563792
+  (gap +0.412243), AUC 0.7009 (0.7373), ECE 0.0976 (0.0984), policy CE
+  1.433899 (1.422279), king top-1 0.590205 (0.694061).
+- Arena r1 vs BEST: 156/26/118, score 0.563333, Elo +44.246 [-11.566, +100.059];
+  vs random 98/1/1. Decision **BREAK**: policy CE > BEST + 0.01 by 0.001620.
+  `loop_state.json` stop_reason `STOP_BREAK`, rounds 1, stall 0.
+- S4 charts `diagnostics/logs/charts/v4w_s4_01..09*.png`; search sanity BEST vs
+  iter236 100 games 800 reads tau 0: 88/2/10, score 0.89, +363.199 Elo, 124.3 s.
+- S5: books 82 / 47,892,666 nodes / 20,708,979 certifiable; spot verify 223/223
+  legal+flip, 39/262 replay failures. Own LCTB decoder FAIL: 5,000 check
+  1,059 resolved / 0 contradictions, but confirmed error `8/8/8/8/8/4kp2/8/5K2
+  b - - 0 1` (brute Win, own Draw). Watkins unique UNKNOWN; 30k sample 14,295
+  unique, depth 0-40. V5 proposal only, book-only first.
+- Report `docs/VALUE_V4W_LOOP_REPORT.md`. No promotion, no pointer change, no
+  push. Next gate: fix LCTB/book replay, then `APPROVE TRAIN V5 <share>`.
