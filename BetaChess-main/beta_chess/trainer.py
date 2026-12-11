@@ -63,7 +63,13 @@ from beta_chess.data_loader import (
 )
 from beta_chess.human_run_config import get_human_run
 from beta_chess.human_shards import open_pool_dataset
-from beta_chess.loss import ChessLoss, get_q_loss_weight, legal_masked_policy_ce, wdl_to_q
+from beta_chess.loss import (
+    ChessLoss,
+    get_q_loss_weight,
+    legal_masked_kl,
+    legal_masked_policy_ce,
+    wdl_to_q,
+)
 from beta_chess.memory_guard import check_available
 from beta_chess.metrics import legal_count
 from beta_chess.model import ChessNet
@@ -334,6 +340,18 @@ def train(net, dataset, iteration=0, cfg=None):
     _lazy_pool = bool(getattr(dataset, "is_lazy_human_pool", False))
     _legal_masked = bool(hr.legal_masked_policy)
     _legal_mass_lambda = float(getattr(hr, "legal_mass_lambda", 0.0) or 0.0)
+    # VALUE_V4W S3: frozen policy KL anchor on oracle rows only.
+    _kl_teacher = None
+    _kl_weight = float(getattr(hr, "policy_kl_weight", 0.0) or 0.0)
+    _kl_path = getattr(hr, "policy_kl_teacher", None)
+    if _kl_path and _kl_weight > 0.0:
+        _kl_teacher = ChessNet()
+        if not load_model_checkpoint(_kl_teacher, str(_kl_path), strict=True):
+            raise RuntimeError(f"cannot load KL teacher {_kl_path}")
+        _kl_teacher.to(DEVICE).eval()
+        for _kl_param in _kl_teacher.parameters():
+            _kl_param.requires_grad_(False)
+        print(f"[KL] teacher={_kl_path} weight={_kl_weight}", flush=True)
     _manifest_identity = os.environ.get("BETACHESS_SOURCE_INPUT_MANIFEST_HASH")
 
     # Resolve CLI-overridable values: runtime overrides win over settings.json.
@@ -619,6 +637,8 @@ def train(net, dataset, iteration=0, cfg=None):
     _nonfinite_grads = 0
     _clip_count = 0
     _amp_skips = 0
+    _kl_sum = 0.0
+    _kl_count = 0
     _uw_policy_sum = 0.0
     _uw_policy_count = 0
     _ep_policy_masked_sum = 0.0
@@ -1097,6 +1117,27 @@ def train(net, dataset, iteration=0, cfg=None):
                         _per_example = None
                 t2 = time.perf_counter()
 
+                _kl_value = None
+                if _kl_teacher is not None:
+                    _oracle_rows = sources_batch.to(torch.long) == 9
+                    if bool(_oracle_rows.any()):
+                        with torch.no_grad():
+                            _teacher_policy, _, _ = _kl_teacher(state[_oracle_rows])
+                        _teacher_full = torch.zeros_like(policy_pred)
+                        _teacher_full[_oracle_rows] = _teacher_policy
+                        _kl_rows = legal_masked_kl(
+                            policy_pred.float(),
+                            _teacher_full.float(),
+                            legal_indices,
+                            legal_row_ptr,
+                            row_mask=_oracle_rows,
+                        )
+                        _kl_term = _kl_weight * _kl_rows[_oracle_rows].mean()
+                        loss = loss + _kl_term
+                        _kl_value = float(_kl_term.detach())
+                        _kl_sum += _kl_value
+                        _kl_count += 1
+
                 if _contrib.diagnostics_active(recorder, _per_example):
                     # Device-side grouped accumulation: the per-example loss
                     # vectors stay on DEVICE and are grouped by compact integer
@@ -1338,6 +1379,7 @@ def train(net, dataset, iteration=0, cfg=None):
                             f"policy={float(policy_loss.item()):.4f} "
                             f"value={float(value_loss.item()):.4f} "
                             f"lr={float(_lr):.2e} grad_norm={float(grad_total):.3f} "
+                            f"kl={_kl_value if _kl_value is not None else 'na'} "
                             f"clip_frac={_clip_frac:.4f} amp_skips={_amp_skips} "
                             f"scale={float(scaler.get_scale()):.1f} "
                             f"rss={_rss/1e9:.2f}G anon={_rss_anon/1e9:.2f}G "
@@ -1893,6 +1935,7 @@ def train(net, dataset, iteration=0, cfg=None):
             ),
             "grad_norm_nonfinite": int(_grad_summary["nonfinite"]),
             "clip_fraction": round(float(_clip_count) / max(1, _optimizer_steps), 6),
+            "kl_mean": round(_kl_sum / _kl_count, 6) if _kl_count else None,
             "amp_skips": int(_amp_skips),
             "unweighted_policy_ce_mean": (
                 round(_uw_policy_sum / max(1, _uw_policy_count), 6)

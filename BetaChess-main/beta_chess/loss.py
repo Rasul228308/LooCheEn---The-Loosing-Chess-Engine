@@ -101,6 +101,53 @@ def legal_masked_policy_ce(target_policy, policy_pred, legal_indices, legal_row_
     return base + _legal_log_partition(policy_pred, legal_indices, legal_row_ptr)
 
 
+def _legal_masked_logp(policy_logp, legal_indices, legal_row_ptr):
+    """Dense legal-masked log-softmax rebuilt from head log-probabilities.
+
+    Illegal entries get a large negative sentinel; legal entries are
+    renormalised by the legal-set log-partition. Rows with an empty legal
+    set stay at the sentinel (callers mask them out).
+    """
+    policy_logp = policy_logp.float()
+    batch = policy_logp.shape[0]
+    lengths = legal_row_ptr[1:] - legal_row_ptr[:-1]
+    out = torch.full_like(policy_logp, -1e9)
+    if int(lengths.sum()) == 0:
+        return out
+    row_ids = torch.repeat_interleave(
+        torch.arange(batch, device=legal_row_ptr.device), lengths
+    )
+    flat = policy_logp.reshape(-1)
+    vals = flat[row_ids * MOVE_REPRESENTATION_SIZE + legal_indices]
+    sums = torch.zeros(batch, device=policy_logp.device, dtype=policy_logp.dtype)
+    sums = sums.index_add_(0, row_ids, vals.exp())
+    log_z = torch.where(
+        lengths > 0,
+        sums.clamp_min(1e-8).log(),
+        torch.zeros_like(sums),
+    )
+    out[row_ids, legal_indices] = vals - log_z[row_ids]
+    return out
+
+
+def legal_masked_kl(student_logp, teacher_logp, legal_indices, legal_row_ptr,
+                    row_mask=None):
+    """KL(teacher || student) over each row's legal action set.
+
+    Both inputs are policy-head log-probabilities. Each side is renormalised
+    over the legal set before the KL sum, so illegal logits cannot contribute.
+    ``row_mask`` (bool, (B,)) zeroes rows that carry no teacher target
+    (e.g. non-oracle rows).
+    """
+    student = _legal_masked_logp(student_logp, legal_indices, legal_row_ptr)
+    teacher = _legal_masked_logp(teacher_logp, legal_indices, legal_row_ptr)
+    p = teacher.exp()
+    kl = (p * (teacher - student)).sum(dim=1)
+    if row_mask is not None:
+        kl = kl * row_mask.to(kl.dtype)
+    return kl
+
+
 def dense_policy_ce(target_policy, policy_pred):
     """Dense policy cross-entropy (compat path for tests/standalone use).
 

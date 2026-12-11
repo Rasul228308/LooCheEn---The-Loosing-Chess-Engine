@@ -145,6 +145,9 @@ def build_shards(
         shape=(capacity, INPUT_CHANNELS, 8, 8),
     )
     moves = np.empty(capacity, dtype=np.int64)
+    policy_indices = array("q")
+    policy_probs = array("f")
+    policy_row_ptr = array("q", [0])
     values = np.empty(capacity, dtype=np.float32)
     policy_weights = np.empty(capacity, dtype=np.float32)
     value_weights = np.empty(capacity, dtype=np.float32)
@@ -174,7 +177,26 @@ def build_shards(
                     illegal += 1
                     continue
                 states[n] = _quantize_state(board)
-                moves[n] = encode_action(move, board)
+                # Optional multi-move policy target (VALUE_V4W oracle rows):
+                # uniform over the listed proven-winning moves. Human rows
+                # omit the field and keep the historical one-hot played move.
+                targets = row.get("policy_targets_uci")
+                encoded = []
+                if targets:
+                    for target_uci in targets:
+                        try:
+                            target_move = board.parse_uci(str(target_uci))
+                        except ValueError:
+                            continue
+                        if target_move in board.legal_moves:
+                            encoded.append(encode_action(target_move, board))
+                if not encoded:
+                    encoded = [encode_action(move, board)]
+                moves[n] = encoded[0]
+                prob = 1.0 / len(encoded)
+                policy_indices.extend(int(a) for a in encoded)
+                policy_probs.extend(float(prob) for _ in encoded)
+                policy_row_ptr.append(len(policy_indices))
                 values[n] = float(row["wdl_stm"])
                 policy_weights[n] = (
                     float(row["rating_factor"])
@@ -199,6 +221,12 @@ def build_shards(
     np.save(building / "legal_indices.npy", legal_idx)
     np.save(building / "legal_row_ptr.npy", legal_ptr)
     np.save(building / "moves.npy", moves[:n])
+    np.save(building / "policy_indices.npy",
+            np.frombuffer(policy_indices, dtype=np.int64))
+    np.save(building / "policy_probs.npy",
+            np.frombuffer(policy_probs, dtype=np.float32))
+    np.save(building / "policy_row_ptr.npy",
+            np.frombuffer(policy_row_ptr, dtype=np.int64))
     np.save(building / "values.npy", values[:n])
     np.save(building / "policy_weights.npy", policy_weights[:n])
     np.save(building / "value_weights.npy", value_weights[:n])
@@ -311,11 +339,26 @@ def open_pool(
                 f"game_lengths rows {lengths.size} != shard rows {rows} ({lengths_path})"
             )
         game_weights = game_value_weights(lengths)
+    if (out / "policy_indices.npy").exists():
+        policy_indices = np.asarray(_load("policy_indices"), dtype=np.int64)
+        policy_probs = np.asarray(_load("policy_probs"), dtype=np.float32)
+        policy_row_ptr_full = np.asarray(
+            _load("policy_row_ptr"), dtype=np.int64
+        )
+        if (policy_row_ptr_full.size != _shard_rows(out)[1] + 1
+                or int(policy_row_ptr_full[-1]) != policy_indices.size
+                or int(policy_row_ptr_full[0]) != 0):
+            raise RuntimeError(f"invalid policy CSR in {out}")
+        policy_row_ptr = policy_row_ptr_full[: rows + 1]
+    else:
+        policy_indices = np.asarray(_load("moves")[:rows], dtype=np.int64)
+        policy_probs = np.ones(rows, dtype=np.float32)
+        policy_row_ptr = np.arange(rows + 1, dtype=np.int64)
     return ColumnarData(
         states=states,
-        policy_indices=np.asarray(_load("moves")[:rows], dtype=np.int64),
-        policy_probs=np.ones(rows, dtype=np.float32),
-        policy_row_ptr=np.arange(rows + 1, dtype=np.int64),
+        policy_indices=policy_indices,
+        policy_probs=policy_probs,
+        policy_row_ptr=policy_row_ptr,
         values=_load("values")[:rows],
         q_values=_load("values")[:rows],
         policy_weights=_load("policy_weights")[:rows],

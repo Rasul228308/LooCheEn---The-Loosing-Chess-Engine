@@ -113,3 +113,15 @@ S7 | TODO | - | -
 - Segmented trainer with PAUSE: implemented. `beta_chess/segmented_run.py:20` `supervise_segments`, honours `pause_path`, tested in `tests/test_full5_segments.py`.
 - Existing row value weight: `human_shards.py:178` `outcome_reliability * lambda_h`; `lambda_h` default 0.035 (`human_shards.py:113`).
 - v4w round 1 | steps/s 18.485 | Elo 44.246163583163714 [[-11.566241310451979, 100.05856847677939]] | BREAK | BEST v2b 9514e07a7846 | stall 0
+
+## V4W loop R2 preflight (read-only, 2026-12-11)
+1. git: root /home/youpiter/work/betachess; bbd3397 present (git cat-file -t=commit); untracked prior files v4_mixture.py, SKILL_STATE_V4.md, VALUE_V4W_LOOP_R2_REPORT.md, test_v4_mixture.py left untouched.
+2. BEST V2b model sha256 9514e07a7846db52aa2f7352b670eb8539e5f4c2094b2c4441298ec045ebfcf2; sidecar sha e08098f181d4245c7a5ac24dc1e1e3f8aeb9e47e0094bc1bc308e354fc56004a optimizer_steps 5000; boundary probe CE 1.4318228881835937.
+3. full4 reference model_data/full4_iter1.pth.tar sha256 f0f958a1bcd0115ffb352750fd7b6f260c096905e993c06edd1e9e9aea502721; sidecar steps 52000.
+4. Env: df /mnt/c 94G avail; RTX 2070 8192 MiB, no compute process; RAM available 22902 MB; nproc 4; torch only in /home/youpiter/work/venv/bin/python (2.14.1+cu126, cuda True).
+5. loop_state reset: BEST=V2b, stall_count=0, start round 2, rounds_done_note 'round 1 = BREAK (policy drift), not accepted'.
+6. (a) Value weights: human lambda_h 0.035 x value_scale 28.571428571 = effective 1.0; oracle lambda_h 0.105 x 28.571428571 = effective 3.0; per-game value weighting ON (SFV_PER_GAME=1).
+7. (b) Loss (beta_chess/loss.py): human policy CE weight 1.0 (SFV_POLICY_SCALE=1.0), oracle policy CE weight 0.1 on WON target rows only, legal-masked KL anchor weight 0.3 toward frozen BEST policy on all oracle rows; legal_mass_lambda=1.0.
+8. (c) Trainer (beta_chess/trainer.py): driver full_run5_driver.py runs 6 segments x 5000 steps, batch 256, AMP, clip 1.0, constant LR 3e-4, no warmup; each segment resumes from previous sidecar; PAUSE checked at segment boundary.
+9. (d) Arena (evaluation/arena_tournament.py): candidate vs BEST 300 games = 150 openings x both colours, --reads 400 --workers 4 --seed 235; search flags OFF; vs random 100 games via diagnostics/v4w_arena_extra.py; FSF n1000 (1600 reads, 300 games) only rounds 4 and 7.
+10. Cheap checks run before arena: pilot_eval policy CE + king top-1 (3553 rows), value CE 100k validation subset, oracle CE book clean 312 / f3d5 316 / same-tree 2000 / train 20k, vs-random 100; HARD break thresholds policy CE or value CE > BEST+0.05, king < BEST-0.15, random wins <90.

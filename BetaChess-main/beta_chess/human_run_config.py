@@ -44,6 +44,10 @@ class HumanRunConfig:
     # VALUE_V4W S1c: global policy-loss scale. Oracle rows carry policy_weight
     # 0 in their shard, so a global 0.25 masks them while human policy is 0.25.
     policy_weight_scale: float = 1.0
+    # VALUE_V4W S3: frozen policy KL anchor on oracle rows only.
+    # ``policy_kl_teacher`` is a checkpoint path; 0 weight disables the term.
+    policy_kl_teacher: str | None = None
+    policy_kl_weight: float = 0.0
     per_game_value_weighting: bool = False
     skip_dedup: bool = True
     # Multi-directory human pool (D6). Empty keeps the legacy single-dir path.
@@ -181,6 +185,8 @@ def get_human_run(cfg=None) -> HumanRunConfig:
             lambda_h=float(_pick(hr, "lambda_h")),
             value_weight_scale=float(_pick(hr, "value_weight_scale")),
             policy_weight_scale=float(_pick(hr, "policy_weight_scale")),
+            policy_kl_teacher=_pick(hr, "policy_kl_teacher"),
+            policy_kl_weight=float(_pick(hr, "policy_kl_weight")),
             per_game_value_weighting=bool(_pick(hr, "per_game_value_weighting")),
             pool_shard_dirs=tuple(_pick(hr, "pool_shard_dirs")),
             top_mover_multiplier=float(_pick(hr, "top_mover_multiplier")),
