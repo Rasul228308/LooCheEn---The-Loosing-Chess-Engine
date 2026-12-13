@@ -179,4 +179,118 @@ Repair proposal (NOT implemented, books stay blocked):
 Expected effect: the 39/262 gap should go to 0 by construction; no book rows
 fed to training until a re-run shows 0 replay failures on the fixed sample.
 
+## 7.8 Watkins unique positions per tree and depth
+
+Status: PARTIAL (sampled). Full exact unique count is not feasible inside the
+90 min cap: 443,321,479 header nodes across 9 trees, and the win-tree format
+stores moves plus child/sibling links, not position keys. Full dedupe needs a
+board replay of every node.
+
+Method: deterministic random root-to-leaf walks (`random.Random(235)`), 100,000
+sampled nodes per tree; key = FEN + side to move; `skipped=0` for all trees.
+Files:
+- `docs/v4w_watkins_unique_depth.csv` (per tree)
+- `docs/v4w_watkins_unique_depth_by_depth.csv` (per tree x depth bin)
+
+Per tree (header nodes exact, sample 100,000):
+
+| tree | header nodes | unique in sample | fraction | mean depth | max depth |
+|---|---:|---:|---:|---:|---:|
+| c3e5.rev | 7,789,430 | 27,556 | 0.2756 | 15.962 | 40 |
+| e3Nc6.done | 11,095,996 | 11,485 | 0.1149 | 14.536 | 38 |
+| e3b5.done | 85,944,996 | 25,503 | 0.2550 | 15.461 | 40 |
+| e3c5.done | 228,501,054 | 30,030 | 0.3003 | 15.465 | 42 |
+| e3c6.done | 2,168,148 | 17,515 | 0.1752 | 15.031 | 40 |
+| e3e6.done | 46,946,886 | 4,254 | 0.0425 | 14.457 | 38 |
+| e3g5.done | 46,907,821 | 14,100 | 0.1410 | 15.440 | 42 |
+| easy12.done | 1,402,816 | 15,601 | 0.1560 | 16.017 | 40 |
+| f3d5_new.proof | 12,564,332 | 14,757 | 0.1476 | 15.759 | 40 |
+
+Aggregate sample by depth bin (all 9 trees, 900,000 sampled nodes):
+
+| depth | sampled | unique | fraction |
+|---|---:|---:|---:|
+| 0-4 | 153,988 | 1,426 | 0.0093 |
+| 5-9 | 148,600 | 14,564 | 0.0980 |
+| 10-14 | 137,491 | 25,029 | 0.1820 |
+| 15-19 | 130,221 | 29,455 | 0.2262 |
+| 20-24 | 127,876 | 30,410 | 0.2378 |
+| 25-29 | 124,730 | 30,579 | 0.2452 |
+| 30-34 | 73,510 | 25,916 | 0.3526 |
+| 35-39 | 3,556 | 3,394 | 0.9544 |
+| 40-49 | 28 | 28 | 1.0000 |
+| >=50 | 0 | 0 | UNKNOWN |
+
+Interpretation: duplicate positions are common near the root and fall sharply
+with depth; beyond depth 35 almost every sampled node is unique. The earlier
+30,000-row sample (`diagnostics/logs/v4w_s5_watkins_summary.json`) reported
+unique fraction 0.4765; that sample mixed tree sizes and is not directly
+comparable. Exact per-tree whole-tree counts and exact depth histograms remain
+UNKNOWN. Next run can resume by increasing `WANT` and using the same seed.
+
+
 @193@
+
+## 7.4 Memory report
+
+Measured 2026-12-13T23:21Z, round 4 phase `train` (GPU RTX 2070, 8 GB).
+Sources: `/proc/<pid>/smaps_rollup`, `/proc/<pid>/status`, `pmap -x`, and
+`health.jsonl`. All values are measured; arena workers are UNKNOWN here because
+this snapshot is before the round-4 arena phase.
+
+| role | PID | RSS MB | PSS MB | PSS anon MB | PSS file MB | private dirty MB | shared clean MB | RssFile MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| loop driver | 78312 | 423.0 | 315.1 | 281.0 | 34.2 | 281.0 | 142.0 | 147.6 |
+| trainer (`full_run5 --worker`) | 86707 | 1964.0 | 1774.6 | 1416.4 | 282.2 | 1492.5 | 263.4 | 471.5 |
+| DataLoader worker 0 | 86917 | 1685.0 | 1416.7 | 1282.8 | 133.9 | 1282.1 | 400.5 | 390.0 |
+| DataLoader worker 1 | 86933 | 1690.0 | 1421.7 | 1288.1 | 133.6 | 1287.1 | 400.4 | 389.9 |
+
+Totals: RSS 5,762 MB; PSS 4,928 MB; RSS minus PSS = 834 MB (shared pages
+counted once in PSS, twice or more in RSS). This is accounting, not a leaked
+copy: no process holds a second in-RAM copy of the 17M-row pool.
+
+Details:
+- `VmRSS`/`VmHWM` trainer 1,964/1,964 MB; workers 1,685/1,698 MB. `VmLck=0`,
+  `VmPin=0` for all three: pinned host memory is not visible as locked pages.
+  Pinned prefetch buffers are small by construction: 2 workers x prefetch 4 x
+  batch 256 x 1,024 state bytes = 2.1 MB, plus policy tensors (< 10 MB total).
+- `pmap -x`: trainer address space 54,008,952 kB, RSS 2,010,960 kB, dirty
+  1,528,188 kB; worker address space about 71,755,660 kB, RSS 1,617,672 kB,
+  dirty 1,245,828 kB. The large address space is CUDA/runtime mappings, not RAM.
+- Memmapped file pages in RSS: `RssFile` 471.5 MB trainer, 390 MB per worker;
+  PSS file only 282/134 MB because the two workers share clean file pages.
+  The human pool is opened with `mmap_mode="r"` (`beta_chess/human_shards.py:271`,
+  `open_pool(..., memmap_arrays=True)`), so the corpus is not loaded into RAM.
+- Frozen KL model: checkpoint 10.5 MB, loaded once in the trainer as a second
+  `ChessNet` on GPU (`beta_chess/trainer.py:344-352`); workers do not load it.
+  Resident/PSS contribution is below the 1 MB rounding of this table; exact
+  CPU/GPU bytes UNKNOWN.
+- DataLoader workers: 2 (`num_workers=2`, `full_run5_driver.py:211`), one per
+  worker process above. Each builds `BoardData` for all six human shard dirs
+  plus the oracle shard on first access.
+- Arrays that exist twice: `q_values` and `values` both map the same
+  `values.npy` (`human_shards.py:328` called twice); `sources` is a Python
+  string list and `source_codes` an int8 copy of the same labels
+  (`data_loader.py:1729-1730`). Both are real duplicate representations, but
+  file pages are shared, so PSS does not charge the mapped file twice.
+- Per-worker array sizes at 17,145,534 replay rows (float32 unless noted):
+  `values` 68.6 MB, `q_values` second mapping 68.6 MB, `game_weights` 68.6 MB,
+  `moves_left` 68.6 MB (all NaN), `policy_weights` 68.6 MB,
+  `value_weights` 68.6 MB, `source_codes` 17.1 MB, `sources` list about
+  137 MB of pointers plus shared label strings.
+
+Concrete reductions (not implemented; no code changed):
+1. Drop the `sources` Python list and use `source_codes` in the sampler:
+   about 137 MB per DataLoader worker, 274 MB for two workers, plus the
+   transient `tolist()` spike at startup.
+2. Do not allocate `moves_left` as a full NaN array when no row uses it:
+   a zero-stride scalar or lazy accessor saves 68.6 MB per worker, 137 MB total.
+3. Map `values.npy` once and use it for both `values` and `q_values`: up to
+   68.6 MB RSS per worker, 137 MB total; PSS saving is smaller because the
+   pages are shared.
+4. Avoid the `np.ascontiguousarray(cd.sources).astype(np.int8)` copy when the
+   source array is already int8: 17.1 MB per worker, 34 MB total.
+
+Peak measured during the data build (23:20Z): data worker RSS 2,231 MB,
+PSS 2,156 MB; it dropped to 0 when the build exited. MemAvailable stayed above
+21.8 GB; swap 39.6 MB; disk free 91.15 GB.

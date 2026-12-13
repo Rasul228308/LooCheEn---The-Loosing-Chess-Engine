@@ -149,7 +149,8 @@ S7 | TODO | - | -
 ## V4W round-4 launch (2026-12-14 UTC)
 
 - Driver PID `78312` (detached, ppid 1638), pidfile `diagnostics/human_only_run/value_pilots/v4w/loop.pid`.
-- Watchdog PID `78398` (detached, ppid 1638), pidfile `diagnostics/human_only_run/value_pilots/v4w/watchdog.pid`.
+- Watchdog PID `86613` (detached, ppid 1638), pidfile `diagnostics/human_only_run/value_pilots/v4w/watchdog.pid`.
+- Watchdog-only restart at 23:20 UTC to load descendant-aware code `eeaffa9`; old watchdog PID 78398. Driver untouched; not a `WATCHDOG RESTART n` of the round.
 - Driver command: `/home/youpiter/work/venv/bin/python diagnostics/v4w_loop.py --max-rounds 33 --start-round 4 --wall-hours 48`
 - BEST at launch: `v4w_r3` `30a853718441f4d3d574fc3afa6b87ea1f5343d4099a19f0b7a261663244725f`.
 - PAUSE file (touch to stop at next round boundary): `diagnostics/human_only_run/value_pilots/v4w/PAUSE`.
