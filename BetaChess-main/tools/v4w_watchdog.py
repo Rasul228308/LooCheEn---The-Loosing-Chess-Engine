@@ -26,6 +26,7 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -525,17 +526,24 @@ def alert(text: str) -> None:
 
 
 def restart_driver() -> int | None:
-    cmd = (
-        f"cd {ROOT} && nohup {PYTHON} {DRIVER} --max-rounds 33 "
-        f"--start-round 4 --wall-hours 48 >> {NOHUP_LOG} 2>&1 & echo $!"
+    """Restart detached (setsid), so the restart survives the watchdog shell."""
+    inner = (
+        f"echo $$ > {shlex.quote(str(PIDFILE))}; "
+        f"exec {shlex.quote(str(PYTHON))} {shlex.quote(str(DRIVER))} "
+        f"--max-rounds 33 --start-round 4 --wall-hours 48 "
+        f">> {shlex.quote(str(NOHUP_LOG))} 2>&1"
     )
-    out = subprocess.run(["bash", "-lc", cmd], capture_output=True, text=True, timeout=30)
-    try:
-        pid = int(out.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return None
-    PIDFILE.write_text(f"{pid}\n")
-    return pid
+    cmd = f"cd {shlex.quote(str(ROOT))} && setsid -f bash -c {shlex.quote(inner)}"
+    subprocess.run(["bash", "-lc", cmd], capture_output=True, text=True, timeout=30)
+    for _ in range(20):
+        try:
+            pid = int(PIDFILE.read_text().strip())
+            if Path(f"/proc/{pid}").exists():
+                return pid
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.2)
+    return None
 
 
 def act(line: dict, streak: dict, wstate: dict) -> bool:
