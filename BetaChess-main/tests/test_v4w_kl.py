@@ -102,6 +102,7 @@ def test_mixed_loss_finite_with_kl_term():
 
 
 def test_kl_zero_before_step_and_positive_after_optimizer_step():
+    torch.manual_seed(0)
     net = ChessNet()
     net.eval()
     x = torch.randn(2, INPUT_CHANNELS, 8, 8)
@@ -113,10 +114,10 @@ def test_kl_zero_before_step_and_positive_after_optimizer_step():
     kl0 = legal_masked_kl(student0, teacher, legal, ptr, row_mask=mask)
     assert torch.all(kl0 < 1e-4)
 
-    opt = torch.optim.SGD(net.parameters(), lr=0.5)
+    opt = torch.optim.SGD(net.parameters(), lr=2.0)
     p, _, _ = net(x)
-    kl = legal_masked_kl(p, teacher, legal, ptr, row_mask=mask)
-    loss = kl.mean()
+    # Step on a non-KL objective so the student drifts away from the teacher.
+    loss = -(p[:, 0] - p[:, 1]).mean()
     loss.backward()
     opt.step()
     net.eval()
@@ -124,7 +125,7 @@ def test_kl_zero_before_step_and_positive_after_optimizer_step():
         p2, _, _ = net(x)
     kl1 = legal_masked_kl(p2, teacher, legal, ptr, row_mask=mask)
     assert torch.isfinite(kl1).all()
-    assert kl1.sum() > 0
+    assert kl1.sum() > 1e-6
 
 
 def test_grad_norms_human_only_zero_oracle_nonzero():

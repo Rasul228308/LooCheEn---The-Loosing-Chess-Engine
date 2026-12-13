@@ -144,7 +144,8 @@ def legal_masked_kl(student_logp, teacher_logp, legal_indices, legal_row_ptr,
     p = teacher.exp()
     kl = (p * (teacher - student)).sum(dim=1)
     if row_mask is not None:
-        kl = kl * row_mask.to(kl.dtype)
+        row_mask = row_mask.to(device=kl.device, dtype=kl.dtype)
+        kl = kl * row_mask
     return kl
 
 
