@@ -161,5 +161,5 @@ S7 | TODO | - | -
 - Alert file: `diagnostics/human_only_run/value_pilots/v4w/ALERT.txt`.
 - Watchdog state: `diagnostics/human_only_run/value_pilots/v4w/watchdog_state.json` (fail streaks, restart count).
 - Restart BOTH after a WSL reboot: `bash tools/start_v4w.sh` (add `CLEAR_STOP=1` only for a deliberate resume after a normal stop).
-- ETA first 1,000 steps: data build started 23:03 UTC; training ~19-20 steps/s, so first 1,000 steps ~50-60 s after train phase starts (estimated 23:15 UTC, UNKNOWN until measured).
+- ETA first 1,000 steps (measured): training phase started 23:20:21 UTC; first 1,000 steps reached ~23:22 UTC at about 10-12 steps/s (UNKNOWN exact second; step lines are not timestamped). Observed 1,000-step wall ~85 s. Round-4 30,000 steps estimated 40-55 min, checks/arena ~8 min, so round ETA ~00:10-00:25 UTC.
 - Round 4 started from `loop_state.before_round4.json` backup; `stop_reason` was cleared from `CAP_ROUNDS` to null.
