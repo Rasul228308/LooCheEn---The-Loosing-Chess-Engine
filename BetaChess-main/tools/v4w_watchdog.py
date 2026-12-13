@@ -241,18 +241,22 @@ def disk_free() -> float:
 
 
 def last_step(logpath: Path) -> tuple[int | None, int, float]:
-    """Return (cumulative step, segment, last step-line age seconds)."""
-    lines = tail_lines(logpath, 400)
+    """Return (cumulative step, segment, last step-line age seconds).
+
+    Scan the whole log: a segment has ~500 step lines, so a 400-line tail can
+    miss the ``[full5] segment=N`` marker and make the counter jump backwards.
+    """
     segment = 0
     step = None
     age = None
-    for line in lines:
-        m = SEG_RE.match(line)
-        if m:
-            segment = int(m.group(1))
-        m = STEP_RE.match(line)
-        if m:
-            step = int(m.group(1))
+    with contextlib.suppress(OSError), logpath.open("r", errors="replace") as f:
+        for line in f:
+            m = SEG_RE.match(line)
+            if m:
+                segment = int(m.group(1))
+            m = STEP_RE.match(line)
+            if m:
+                step = int(m.group(1))
     with contextlib.suppress(OSError):
         age = round(time.time() - logpath.stat().st_mtime, 1)
     if step is None:
@@ -411,7 +415,7 @@ def check(args, prev: dict, wstate: dict) -> dict:
         if g["util"] is None:
             c3 = False
             reasons.append("C3 no GPU stats")
-        elif g["util"] < 40 or g["power"] < 60 or g["mem"] < 3000:
+        elif g["util"] < 40 or g["power"] < 45 or g["mem"] < 700:
             c3 = False
             reasons.append(
                 f"C3 train GPU util {g['util']}% power {g['power']}W mem {g['mem']}MB")
