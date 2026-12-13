@@ -136,6 +136,22 @@ def proc_children(pid: int) -> list[int]:
     return kids
 
 
+def proc_descendants(pid: int) -> list[int]:
+    """All descendants, breadth-first; used for trainer/arena worker memory."""
+    out: list[int] = []
+    seen: set[int] = set()
+    stack = [pid]
+    while stack:
+        parent = stack.pop()
+        for kid in proc_children(parent):
+            if kid in seen:
+                continue
+            seen.add(kid)
+            out.append(kid)
+            stack.append(kid)
+    return out
+
+
 def proc_mem(pid: int) -> dict:
     rss = pss = None
     try:
@@ -172,6 +188,24 @@ def cpu_pct(pid: int, seconds: float = 2.0) -> float | None:
     b = cpu_ticks(pid)
     if b is None:
         return None
+    return _pct(a, b, seconds)
+
+
+def cpu_pct_many(pids: list[int], seconds: float = 2.0) -> float | None:
+    """Max CPU% over a process family; one sleep for all (arena has 4 workers)."""
+    first = {p: cpu_ticks(p) for p in pids}
+    time.sleep(seconds)
+    vals = []
+    for p, a in first.items():
+        if a is None:
+            continue
+        b = cpu_ticks(p)
+        if b is not None:
+            vals.append(_pct(a, b, seconds))
+    return max(vals) if vals else None
+
+
+def _pct(a: int, b: int, seconds: float) -> float:
     try:
         hz = os.sysconf("SC_CLK_TCK")
     except (ValueError, OSError):
@@ -358,6 +392,18 @@ def check(args, prev: dict, wstate: dict) -> dict:
     if not c2:
         failed.add("C2")
 
+    family = [pid] + proc_descendants(pid) if pid and alive else []
+    procs = {}
+    if pid and alive:
+        procs[str(pid)] = {"role": "driver", **proc_mem(pid)}
+        for kid in family[1:]:
+            role = "arena" if "arena" in proc_cmdline(kid) else "worker"
+            procs[str(kid)] = {"role": role, **proc_mem(kid)}
+    rss = sum(v["rss_mb"] for v in procs.values() if v["rss_mb"] is not None)
+    pss = sum(v["pss_mb"] for v in procs.values() if v["pss_mb"] is not None)
+    cpu_val = args.fake_cpu if args.fake_cpu is not None else (
+        cpu_pct_many(family) if family else None)
+
     g = gpu_stats(args.fake_gpu)
     # --- C3 real work ---
     c3 = True
@@ -373,8 +419,7 @@ def check(args, prev: dict, wstate: dict) -> dict:
         if io_bound:
             warn_reasons.append("C3 IO_BOUND: low GPU util but steps advance")
     else:
-        pct = args.fake_cpu if args.fake_cpu is not None else (
-            cpu_pct(pid) if pid and alive else None)
+        pct = cpu_val
         if phase in ("checks", "arena") and (pct is None or pct < 50):
             c3 = False
             reasons.append(f"C3 {phase} CPU {pct}% < 50%")
@@ -414,15 +459,7 @@ def check(args, prev: dict, wstate: dict) -> dict:
     if not c5:
         failed.add("C5")
 
-    # --- memory report ---
-    procs = {}
-    if pid and alive:
-        procs[str(pid)] = {"role": "driver", **proc_mem(pid)}
-        for kid in proc_children(pid):
-            role = "arena" if "arena" in proc_cmdline(kid) else "worker"
-            procs[str(kid)] = {"role": role, **proc_mem(kid)}
-    rss = sum(v["rss_mb"] for v in procs.values() if v["rss_mb"] is not None)
-    pss = sum(v["pss_mb"] for v in procs.values() if v["pss_mb"] is not None)
+    # --- memory report (procs gathered above, includes arena/trainer workers) ---
 
     # --- verdict / streak ---
     streak = dict(wstate.get("fail_streak", {}))
@@ -461,8 +498,7 @@ def check(args, prev: dict, wstate: dict) -> dict:
         "gpu_power_w": g["power"],
         "gpu_mem_mb": g["mem"],
         "gpu_temp_c": g["temp"],
-        "cpu_pct": args.fake_cpu if args.fake_cpu is not None else (
-            cpu_pct(pid) if pid and alive else None),
+        "cpu_pct": cpu_val,
         "rss_mb": round(rss, 1),
         "pss_mb": round(pss, 1),
         "mem_available_mb": mem_avail,
