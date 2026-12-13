@@ -294,3 +294,37 @@ Concrete reductions (not implemented; no code changed):
 Peak measured during the data build (23:20Z): data worker RSS 2,231 MB,
 PSS 2,156 MB; it dropped to 0 when the build exited. MemAvailable stayed above
 21.8 GB; swap 39.6 MB; disk free 91.15 GB.
+
+## 7.7 LCTB brute-force test
+
+Command (single worker, nice/ionice):
+`nice -n 19 ionice -c3 python diagnostics/v4_s2_tb_crosscheck.py --limit 5000 --seed 235 --depth 12 --node-cap 10000 --workers 1 --out /tmp/opencode/lctb5000.csv --summary /tmp/opencode/lctb5000_summary.txt`
+
+Result (fresh 5,000-position run, 895.1 s):
+`FINAL {'agree': 1059, 'contradiction': 0, 'unresolved': 3941, 'decoder_none': 0}`
+- 3-piece: agree 471, contradiction 0, unresolved 2,029.
+- 4-piece: agree 588, contradiction 0, unresolved 1,912.
+- Unresolved share: 3,941/5,000 = 78.82%. No decoder miss (`decoder_none=0`).
+
+Interpretation: on every position the brute force could resolve inside depth 12 /
+node cap 10,000, it agrees with LCTB. There are zero contradictions, so this test
+does not show a data or convention bug. The 78.82% unresolved are not
+contradictions; they are positions where the bounded brute force returned
+`None`. Raising depth/node cap would reduce them but is not needed to test
+parity because unresolved is not a mismatch.
+
+KPK side-to-move convention test:
+- FEN `8/8/8/8/8/4kp2/8/5K2 b - - 0 1`; pieces `pieces bPf3 bKe3 wKf1 O`
+  (black to move marker) -> LCTB `Result is 1 Win index 72890`.
+- Same board, white to move; pieces `pieces bPf3 bKe3 wKf1` ->
+  LCTB `Result is 1 Win index 7066`.
+- Python brute force depth 30: black-to-move Win (15 nodes); white-to-move Win
+  (3 nodes).
+Both conventions agree Win. The earlier claim that external LCTBv1 returns
+Draw on this KPK position is NOT reproduced; the source of that claim is
+UNKNOWN. No convention flip is needed on this test.
+
+Decision: keep books/endgames BLOCKED for training. This test passes the
+no-contradiction criterion but does not provide 0 unresolved; do not feed
+endgames or books to training until a parity run with 0 mismatches (and an
+agreed unresolved policy) exists. LCTB correction code is unchanged.
