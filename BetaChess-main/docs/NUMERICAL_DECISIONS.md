@@ -681,3 +681,8 @@ V5 gate: ship **book-only** first; no endgame rows until the own decoder passes 
 5,000-position check with 0 contradictions and the book certificate replay gap
 (39/262) is fixed. Prior `s3_tb_rows` labels (114,304) are untrusted.
 
+
+| 2026-12-14 V4W close | BEST r3 `30a85371` vs V2b +88.7 [31.6,145.9], vs full4 +128.3 [69.1,187.4]; r3 vs r2 +60.8 [4.6,117.0] | docs/VALUE_V4W_SESSION_REPORT.md |
+| 2026-12-14 king drift | king top-1 .6941/.5902/.5764/.5314 for V2b/r1/r2/r3; KL 0.3 + oracle policy 0.1 reduced but did not stop drift | baseline_*/pilot_eval.json |
+| 2026-12-14 book replay | 39/262 FEN failures due to non-tree book parent links (e.g. e2e3_a7a5 node 34); fix NOT applied | diagnostics/logs/v4w_s5_book_certs.json |
+| 2026-12-14 LCTB | known KPK position still Draw vs brute Win; 5000-position 0-contradiction test NOT run | diagnostics/v4_s2_decode_check.py |
