@@ -149,10 +149,10 @@ S7 | TODO | - | -
 ## V4W round-4 launch (2026-12-14 UTC)
 
 - Driver PID `78312` (detached, ppid 1638), pidfile `diagnostics/human_only_run/value_pilots/v4w/loop.pid`.
-- Watchdog PID `91376` (detached, ppid 1638), pidfile `diagnostics/human_only_run/value_pilots/v4w/watchdog.pid`.
-- Watchdog-only restarts: old 78398, then 86613 (descendant-aware code `eeaffa9`), then 91376 (full-log segment parse + realistic C3 thresholds). Driver untouched; none of these is a `WATCHDOG RESTART n` of the round.
-- C3 train thresholds were lowered after measurement: `util >= 40%`, `power >= 45 W`, `mem >= 700 MB`. Original spec values 60 W / 3,000 MB produced a false FAIL: measured training is 50.8% util, 59.8 W, 1,042 MB, idle is 17 W / 500 MB. The 45 W and 700 MB values still separate idle from training by >2x; no hard break was suppressed.
-- Watchdog step parsing now scans the whole log for the last `[full5] segment=N` marker. A 400-line tail missed the marker (a segment has 500 step lines) and reset the counter to 1,090 instead of 6,090; fixed before the next check.
+- Watchdog PID `91960` (detached, ppid 1638), pidfile `diagnostics/human_only_run/value_pilots/v4w/watchdog.pid`.
+- Watchdog-only restarts: old 78398, 86613 (descendant-aware `eeaffa9`), 91376 (full-log parse), 91960 (segment-start marker match). Driver untouched; none is a `WATCHDOG RESTART n` of the round.
+- Watchdog step parsing bug fixed: `SEG_RE` only matched `[full5] segment=N trained` (end-of-segment line), so during a segment the counter used the previous segment and dropped. It now matches both `segment=N pid=` and `segment=N trained`. Real log check: cumulative step 7,090 at segment 1 step 2,090.
+- C3 train thresholds lowered after measurement: `util >= 40%`, `power >= 45 W`, `mem >= 700 MB`. Original spec 60 W / 3,000 MB caused a false FAIL: measured 50.8% util, 59.8 W, 1,042 MB; idle 17 W / 500 MB. 45 W and 700 MB still separate idle by >2x; no hard break suppressed.
 - Driver command: `/home/youpiter/work/venv/bin/python diagnostics/v4w_loop.py --max-rounds 33 --start-round 4 --wall-hours 48`
 - BEST at launch: `v4w_r3` `30a853718441f4d3d574fc3afa6b87ea1f5343d4099a19f0b7a261663244725f`.
 - PAUSE file (touch to stop at next round boundary): `diagnostics/human_only_run/value_pilots/v4w/PAUSE`.

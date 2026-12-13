@@ -49,7 +49,7 @@ TRAIN_DELTA_MIN = 3000
 MAX_RESTARTS_PER_ROUND = 2
 
 STEP_RE = re.compile(r"^\[human\] step=(\d+)\s+loss=(\S+)")
-SEG_RE = re.compile(r"^\[full5\] segment=(\d+) trained")
+SEG_RE = re.compile(r"^\[full5\] segment=(\d+)\b")
 FATAL = ("Traceback", "CUDA error", "out of memory", "OutOfMemory", "Killed")
 
 
