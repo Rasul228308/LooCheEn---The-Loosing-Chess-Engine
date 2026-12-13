@@ -22,16 +22,15 @@ fi
 if [ -f "$V4W/loop.pid" ] && kill -0 "$(cat "$V4W/loop.pid")" 2>/dev/null; then
   echo "driver already running pid $(cat "$V4W/loop.pid")"
 else
-  nohup "$PY" diagnostics/v4w_loop.py --max-rounds 33 --start-round 4 \
-    --wall-hours 48 >> "$V4W/loop_nohup.log" 2>&1 &
-  echo $! > "$V4W/loop.pid"
+  setsid -f bash -c "echo \$\$ > '$V4W/loop.pid'; exec '$PY' '$ROOT/diagnostics/v4w_loop.py' --max-rounds 33 --start-round 4 --wall-hours 48 >> '$V4W/loop_nohup.log' 2>&1"
+  sleep 2
   echo "driver pid $(cat "$V4W/loop.pid")"
 fi
 
 if [ -f "$V4W/watchdog.pid" ] && kill -0 "$(cat "$V4W/watchdog.pid")" 2>/dev/null; then
   echo "watchdog already running pid $(cat "$V4W/watchdog.pid")"
 else
-  nohup "$PY" tools/v4w_watchdog.py >> "$V4W/watchdog_nohup.log" 2>&1 &
-  echo $! > "$V4W/watchdog.pid"
+  setsid -f bash -c "echo \$\$ > '$V4W/watchdog.pid'; exec '$PY' '$ROOT/tools/v4w_watchdog.py' >> '$V4W/watchdog_nohup.log' 2>&1"
+  sleep 2
   echo "watchdog pid $(cat "$V4W/watchdog.pid")"
 fi
