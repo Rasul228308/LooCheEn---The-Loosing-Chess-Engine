@@ -145,3 +145,17 @@ S7 | TODO | - | -
   `/home/youpiter/work/venv/bin/python -c "import json;p='diagnostics/human_only_run/value_pilots/v4w/loop_state.json';s=json.load(open(p));s['stop_reason']=None;json.dump(s,open(p,'w'),indent=2)"`.
   Wrapper: `tools/start_v4w.sh` (driver + watchdog, one line).
 - Sidecar anomaly resolved: `optimizer_steps` = optimizer steps in that segment run (boundary value 5,000 for every round, V2b included), not lifetime steps. Adam state present: 98 state entries with `exp_avg`/`exp_avg_sq`, 1 param group, lr 3e-4, GradScaler present. Not a blocker.
+
+## V4W round-4 launch (2026-12-14 UTC)
+
+- Driver PID `78312` (detached, ppid 1638), pidfile `diagnostics/human_only_run/value_pilots/v4w/loop.pid`.
+- Watchdog PID `78398` (detached, ppid 1638), pidfile `diagnostics/human_only_run/value_pilots/v4w/watchdog.pid`.
+- Driver command: `/home/youpiter/work/venv/bin/python diagnostics/v4w_loop.py --max-rounds 33 --start-round 4 --wall-hours 48`
+- BEST at launch: `v4w_r3` `30a853718441f4d3d574fc3afa6b87ea1f5343d4099a19f0b7a261663244725f`.
+- PAUSE file (touch to stop at next round boundary): `diagnostics/human_only_run/value_pilots/v4w/PAUSE`.
+- Health log: `diagnostics/human_only_run/value_pilots/v4w/health.jsonl` (one JSON line / 600 s).
+- Alert file: `diagnostics/human_only_run/value_pilots/v4w/ALERT.txt`.
+- Watchdog state: `diagnostics/human_only_run/value_pilots/v4w/watchdog_state.json` (fail streaks, restart count).
+- Restart BOTH after a WSL reboot: `bash tools/start_v4w.sh` (add `CLEAR_STOP=1` only for a deliberate resume after a normal stop).
+- ETA first 1,000 steps: data build started 23:03 UTC; training ~19-20 steps/s, so first 1,000 steps ~50-60 s after train phase starts (estimated 23:15 UTC, UNKNOWN until measured).
+- Round 4 started from `loop_state.before_round4.json` backup; `stop_reason` was cleared from `CAP_ROUNDS` to null.
