@@ -129,3 +129,19 @@ S7 | TODO | - | -
 - v4w round 3 | steps/s 19.651 | Elo None [None] | king top-1 0.5313819307627358 | policy CE 1.4192509385742775 | human value CE 0.89686 | oracle CE train 0.602953 / same 0.569271 / f3d5 1.016977 / book 1.017917 | WARNs HARD: king top-1 0.5314 < BEST 0.6941 -0.15 | BREAK | BEST v4w_r2 cae618d8624a64749037056b487d876d216d444e007c8643932c1b7e809ac565 | stall 0
 - v4w round 3 | steps/s 19.651 | Elo 60.83639306076589 [[4.626096229834356, 117.04668989169744]] | king top-1 0.5313819307627358 | policy CE 1.4192509385742775 | human value CE 0.89686 | oracle CE train 0.602953 / same 0.569271 / f3d5 1.016977 / book 1.017917 | WARNs king_top1 -0.0450 | IMPROVE | BEST v4w_r3 30a853718441f4d3d574fc3afa6b87ea1f5343d4099a19f0b7a261663244725f | stall 0
 - NOTE: the r3 line above with `HARD: king ... BREAK` is superseded. Baseline cache was keyed to V2b; corrected r3 = IMPROVE +60.836 [4.626,117.047], BEST v4w_r3 30a853718441f4d3d574fc3afa6b87ea1f5343d4099a19f0b7a261663244725f.
+
+## V4W loop round-4 preflight facts (2026-12-14, read-only)
+
+- (a) Loop log: `BetaChess-main/diagnostics/human_only_run/value_pilots/v4w/loop.log`.
+  Training step line (watchdog regex; 1 line per 10 steps):
+  `[human] step=<int> loss=<float> policy=<float> value=<float> lr=<float> grad_norm=<float> clip_frac=<float> amp_skips=<int> scale=<float> rss=<float>G anon=<float>G file=<float>G`
+  Segment marker: `[full5] segment=<int> trained wall=<f>s steps_s=<f> majflt=<i> majflt_s=<f>`.
+  Counter resets to 1 at every segment; cumulative = `segment*5000 + step`.
+- (b) Phase info: `loop_state.json` keys `phase` (`data|train|checks|arena|decide`), `phase_started_utc`, `round`.
+  Before this session no phase key existed; added in 2.4.
+- (c) Launch (driver auto-resumes from `loop_state.json`):
+  `cd /home/youpiter/work/betachess/BetaChess-main && nohup /home/youpiter/work/venv/bin/python diagnostics/v4w_loop.py --max-rounds 33 --start-round 4 --wall-hours 48 >> diagnostics/human_only_run/value_pilots/v4w/loop_nohup.log 2>&1 & echo $! > diagnostics/human_only_run/value_pilots/v4w/loop.pid`
+- (d) Resume after a crash: same command as (c). If `stop_reason` is set, clear it first:
+  `/home/youpiter/work/venv/bin/python -c "import json;p='diagnostics/human_only_run/value_pilots/v4w/loop_state.json';s=json.load(open(p));s['stop_reason']=None;json.dump(s,open(p,'w'),indent=2)"`.
+  Wrapper: `tools/start_v4w.sh` (driver + watchdog, one line).
+- Sidecar anomaly resolved: `optimizer_steps` = optimizer steps in that segment run (boundary value 5,000 for every round, V2b included), not lifetime steps. Adam state present: 98 state entries with `exp_avg`/`exp_avg_sq`, 1 param group, lr 3e-4, GradScaler present. Not a blocker.
