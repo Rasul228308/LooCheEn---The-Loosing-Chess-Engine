@@ -188,3 +188,20 @@ S7 | TODO | - | -
 - Driver PID `167639`; watchdog PID `167857`; watchdog fail streak and restart
   counter reset after a stale FAIL killed the first resumed driver. Watchdog
   restart 1 of round 5 is recorded in `ALERT.txt`.
+
+- WATCHDOG RESTART 1 round 5 at 2026-12-14T06:52:15Z (new pid 169980)
+
+- WATCHDOG RESTART 2 round 5 at 2026-12-14T07:02:27Z (new pid 171969)
+- v4w round 5 | steps/s 12.401 | Elo 10.426196175570936 [[-44.9651635012389, 65.81755585238089]] | king top-1 0.5496763298620884 (0.0182943990993526 vs BEST) | policy CE 1.4064649585735216 | human value CE 0.891368 | oracle CE train 0.632611 / same 0.563187 / f3d5 1.007579 / book 1.008249 | control 0 oracle 1 | WARNs none | IMPROVE | BEST v4w_r5 48ee23eaad3d24e2d85dc5e2e0b87c0d0af225a6a156365777635eb6c2c83ff1 | stall 0 | degrade 0
+- v4w round 6 | steps/s 11.765 | Elo -0.0 [[-55.366636924541204, 55.366636924541204]] | king top-1 0.5386996904024768 (-0.010976639459611581 vs BEST) | policy CE 1.4114986960889868 | human value CE 0.895345 | oracle CE train 0.590526 / same 0.564202 / f3d5 0.996159 / book 0.996913 | control 0 oracle 1 | WARNs none | STALL | BEST v4w_r5 48ee23eaad3d24e2d85dc5e2e0b87c0d0af225a6a156365777635eb6c2c83ff1 | stall 1 | degrade 0
+
+- WATCHDOG RESTART 1 round 7 at 2026-12-14T09:41:29Z (new pid 199717)
+
+- WATCHDOG RESTART 2 round 7 at 2026-12-14T09:51:37Z (new pid 201490)
+
+## Round-7 stop and final report (2026-12-14)
+
+- Round 7 seg 0 probe 1.417266; seg 1 probe 1.427225 > baseline 1.413790 + 0.01; ABORT rc=7; loop stop `BREAK_RUNTIME` 09:25:39Z.
+- Watchdog restarts at 09:41:29Z and 09:51:37Z refused (`loop already stopped`); restart limit reached 10:01:46Z.
+- BEST remains `v4w_r5` `48ee23eaad3d24e2d85dc5e2e0b87c0d0af225a6a156365777635eb6c2c83ff1`; stall=1; control not run.
+- Final report: `docs/VALUE_V4W_LOOP_FINAL_REPORT.md`.
