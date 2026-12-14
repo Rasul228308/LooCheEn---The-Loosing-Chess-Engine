@@ -104,3 +104,15 @@ def test_bad_sidecar_rejected(tmp_path):
     torch.save({"optimizer_state_dict": {"state": {}, "param_groups": []}}, bad)
     assert "no Adam state" in loop_mod.validate_sidecar(bad)
     assert "missing sidecar" in loop_mod.validate_sidecar(tmp_path / "nope.pt")
+
+
+def test_nonfinite_grad_skip_is_not_a_hard_break(tmp_path):
+    log = tmp_path / "loop.log"
+    log.write_text(
+        "[human] non-finite grad norm at step 4844 (consecutive 1); "
+        "GradScaler will skip\n"
+        "[human] step=4850 loss=0.7557 policy=0.5582 value=0.1976\n")
+    assert loop_mod.fatal_log_hit(log) is None
+
+    log.write_text("[human] step=4850 loss=nan policy=0.5 value=0.2\n")
+    assert "loss=nan" in loop_mod.fatal_log_hit(log)
