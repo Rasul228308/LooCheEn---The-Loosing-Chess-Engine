@@ -239,3 +239,22 @@ S7 | TODO | - | -
 - Launch `tools/start_v4w.sh`; resume `python diagnostics/v4w_loop.py
   --start-round <next> --max-new-rounds 3`; PAUSE
   `diagnostics/human_only_run/value_pilots/v4w/PAUSE`.
+
+## S4 pool + S5 GPU diagnostics done, paused before launch (2026-12-14)
+
+- Watkins registry: `diagnostics/human_only_run/value_pilots/v4w/watkins_registry.json`,
+  8 train trees + `f3d5_new.proof` holdout, 500 nodes/tree, >=242 black-to-move,
+  0 label mismatches per tree; odd depth WON / even LOST confirmed.
+- Method B (random descents, 29,465 nodes/s measured on 1M easy12 nodes).
+- Round-7 pool: 768,000 rows, unique 254,486, mean repeats 3.018, max 4,
+  won=lost=384,000, policy targets 384,000, forbidden/heldout/bot/frozen 0,
+  sources {6,9}, gate ok, RSS 2.55GB. Receipt sha256
+  `0f19bf045c869a8d6c20392729a7a5c6c7d5df651438b99972189f6d9f063f50`.
+- Bug fixed: old sampler labelled node-1 children as depth 1, so rounds 1-6
+  oracle labels were inverted and WON policy targets were opponent replies.
+- S5 D1/D2/D3 written to `docs/V4W_ORACLE_DIAGNOSIS.md`. Headline: every
+  available set is all-lost (legacy) or colour-aligned (per tree), so oracle CE
+  measures a turn alias, not strength; CE does not track Elo. D2 cosine +0.189,
+  oracle value grad norm 11.0x human, 55.0% share at 10% rows. D3 oracle share
+  24.4% of total loss (value 0.0639, KL 0.0213).
+- Commit `78de428`. Launch of rounds 7-9 is paused pending explicit user approval.
