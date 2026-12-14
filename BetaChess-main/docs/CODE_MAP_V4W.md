@@ -17,11 +17,15 @@ Key: `run` :112, `fatal_log_hit` :135, `allowed_log_hit` :166,
 
 ### `diagnostics/v4w_round_data.py` (pool builder)
 Builds the human+oracle row pool for one round, gates it, writes
-`round_<k>_data.json`. Oracle pool = DFS over Watkins trees, global-unique.
+`round_<k>_data.json`. Oracle pool = METHOD B random descents over the
+registry-approved Watkins trees (29,465 nodes/s measured on `easy12.done`, so
+a 40M-node DFS pass is not viable); labels start at tree node 1, depth 1 =
+WON for the side to move.
 Key: `key_of_fen` :88, `digest` :92, `build_forbidden` :118,
-`build_human_meta` :162, `allocate_human` :199, `_train_trees` :234,
-`_child_indices` :240, `sample_oracle` :253, `build_same_tree_holdout` :481,
-`write_oracle_shard` :623, `run_gates` :661, `main` :865.
+`build_human_meta` :162, `allocate_human` :199, `oracle_rows_for_share` :239,
+`_registry_entries` :245, `_train_trees` :255, `_child_indices` :265,
+`sample_oracle` :278, `build_same_tree_holdout` :523,
+`write_oracle_shard` :665, `run_gates` :703, `main` :908.
 
 ### `diagnostics/full_run5_driver.py` (6 x 5,000-step trainer driver)
 Runs/resumes one 5,000-step segment, writes atomic model+sidecar+manifest,
@@ -70,8 +74,10 @@ restart after WSL reboot.
 | `BUCKET_TARGET 192000` | v4w_round_data.py:50 | 768k/4 ply buckets |
 | `COLLECT_FACTOR 1.6` | v4w_round_data.py:51 | over-collect |
 | `LAMBDA_H_ORACLE 0.105` | v4w_round_data.py:52 | 3.0/28.57 |
-| `node_cap 40M`, `collect_seconds 720` | v4w_round_data.py:318,255 | DFS caps |
-| `visit_cap 400k/8M` | v4w_round_data.py:326 | shallow/deep |
+| `MAX_KEY_REPEATS 4` | v4w_round_data.py:234 | cap per FEN key |
+| `TREE_WEIGHT_POWER 0.5` | v4w_round_data.py:235 | sqrt(node count) |
+| `collect_seconds 1500`, `walks_cap 30M` | v4w_round_data.py:278 | method-B caps |
+| `--oracle-share 0.05/0.10/0.20` | v4w_round_data.py:908 | 0.10 -> 768k of 7.68M |
 | `BASE_SHA f0f958a1...502721` | full_run5_driver.py:77 | REVIEW: hard-coded full4 sha |
 | `SIDECAR_SHA e375d904...` | full_run5_driver.py:79 | REVIEW: only the default base |
 | `SIDECAR_STEPS 52000` | full_run5_driver.py:80 | default base only |
@@ -97,8 +103,11 @@ restart after WSL reboot.
 - `v4w_loop.py:558-564`: hard-break compares against per-BEST cached metrics
   recomputed only when the BEST sha changes; a stale `best_metrics` would
   move the bar.
-- `v4w_round_data.py:253`: DFS uses strict global uniqueness; with 9 trees
-  the deep buckets can exhaust and resample repeats (`ORACLE KEYS REUSED`).
+- `v4w_round_data.py:278`: method-B walks reuse earlier-round keys by design
+  (overlap reported only); the ply 1-10 bucket has few unique lost rows, so
+  that bucket leans on the 4-repeat cap. Watch `max_repeats` in the log.
+- `v4w_round_data.py:253` (old DFS sampler): seeded at node-1 children with
+  depth 1, which inverted the WON/LOST label; fixed in the method-B rewrite.
 - `trainer.py:1190`: grad-skip counter is per-invocation, not global.
 - `v4w_watchdog.py:329`: `check` trusts `loop_state.json` phase; a crashed
   driver leaves the last phase and the watchdog must use log age, not phase.
