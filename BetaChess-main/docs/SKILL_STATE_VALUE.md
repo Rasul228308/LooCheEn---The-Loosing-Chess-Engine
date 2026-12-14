@@ -163,3 +163,28 @@ S7 | TODO | - | -
 - Restart BOTH after a WSL reboot: `bash tools/start_v4w.sh` (add `CLEAR_STOP=1` only for a deliberate resume after a normal stop).
 - ETA first 1,000 steps (measured): training phase started 23:20:21 UTC; first 1,000 steps reached ~23:22 UTC at about 10-12 steps/s (UNKNOWN exact second; step lines are not timestamped). Observed 1,000-step wall ~85 s. Round-4 30,000 steps estimated 40-55 min, checks/arena ~8 min, so round ETA ~00:10-00:25 UTC.
 - Round 4 started from `loop_state.before_round4.json` backup; `stop_reason` was cleared from `CAP_ROUNDS` to null.
+- v4w round 4 | steps/s 18.235 | Elo -26.689101306661755 [[-82.2177999024084, 28.83959728908487]] | king top-1 0.5460174500422178 (0.014635519279482034 vs BEST) | policy CE 1.4082924871036333 | human value CE 0.89549 | oracle CE train 0.59034 / same 0.557095 / f3d5 1.000102 / book 1.0014 | control 0 oracle 1 | WARNs none | STALL | BEST v4w_r3 30a853718441f4d3d574fc3afa6b87ea1f5343d4099a19f0b7a261663244725f | stall 1 | degrade 0
+
+- WATCHDOG RESTART 1 round 5 at 2026-12-14T00:54:14Z (new pid 109416)
+
+- WATCHDOG RESTART 2 round 5 at 2026-12-14T01:04:22Z (new pid 111263)
+
+- WATCHDOG RESTART 1 round 4 at 2026-12-14T06:40:33Z (new pid 167066)
+
+- WATCHDOG RESTART 1 round 4 at 2026-12-14T06:41:24Z (new pid 167639)
+
+## Round-5 recovery (2026-12-14)
+
+- 00:34:26Z: loop stopped `BREAK_RUNTIME` on log line
+  `[human] non-finite grad norm at step 4844 (consecutive 1); GradScaler will skip`.
+  The loss stayed finite and step 4850 trained; this was a false hard break.
+- Fix: `fatal_log_hit` no longer treats a GradScaler-skipped grad norm as fatal;
+  it hard-breaks only on a non-finite `loss=` value (test in `tests/test_v4w_round4.py`).
+- Fix: `next_start_round` resumes at first unfinished round; a stale
+  `--start-round 4` can no longer rerun finished round 4.
+- Commits `8514736`, `d7a36f1`; tests 11 passed.
+- 06:41:13Z: round 5 resumed, segment 0 checkpoint reused; seg0 probe 1.420501,
+  human value CE 0.894366, steps/s 18.16. Segment 1 started 06:41:58Z.
+- Driver PID `167639`; watchdog PID `167857`; watchdog fail streak and restart
+  counter reset after a stale FAIL killed the first resumed driver. Watchdog
+  restart 1 of round 5 is recorded in `ALERT.txt`.
