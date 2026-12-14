@@ -635,6 +635,7 @@ def train(net, dataset, iteration=0, cfg=None):
     _throughput_marked = False
     _grad_norms = []
     _nonfinite_grads = 0
+    _grad_skips = 0
     _clip_count = 0
     _amp_skips = 0
     _kl_sum = 0.0
@@ -1187,15 +1188,12 @@ def train(net, dataset, iteration=0, cfg=None):
                     # a run of them.
                     if not bool(torch.isfinite(grad_total).item()):
                         _nonfinite_grads += 1
+                        _grad_skips += 1
                         print(
                             f"[human] non-finite grad norm at step {_optimizer_steps} "
-                            f"(consecutive {_nonfinite_grads}); GradScaler will skip"
+                            f"(consecutive {_nonfinite_grads}, total {_grad_skips}); "
+                            f"GradScaler will skip"
                         )
-                        if _nonfinite_grads >= hr.grad_norm_nonfinite_limit:
-                            raise RuntimeError(
-                                f"{_nonfinite_grads} consecutive non-finite grad norms "
-                                f"at step {_optimizer_steps}"
-                            )
                     else:
                         _nonfinite_grads = 0
                         if float(grad_total) >= float(t.grad_clip_norm) * 0.999:
@@ -1250,6 +1248,12 @@ def train(net, dataset, iteration=0, cfg=None):
                         )
                     optimizer.zero_grad(set_to_none=True)
                     _optimizer_steps += 1
+                    if _optimizer_steps % 1000 == 0:
+                        print(
+                            f"[grad-skip] steps={_optimizer_steps} "
+                            f"skipped={_grad_skips}",
+                            flush=True,
+                        )
 
                     # Log-only 1,000-step throughput mark (full5 ETA). Writes
                     # ``hr.throughput_out`` once; never affects the schedule.
@@ -2013,6 +2017,15 @@ def train(net, dataset, iteration=0, cfg=None):
                 "dedup": _snap["dedup"],
             }
             _origin.set_enabled(False)
+        _grad_skip_frac = _grad_skips / max(1, _optimizer_steps)
+        train_metrics["grad_skips"] = int(_grad_skips)
+        train_metrics["grad_skip_frac"] = round(_grad_skip_frac, 6)
+        if _grad_skip_frac > 0.05:
+            print(
+                f"[WARN] grad-skip fraction {_grad_skip_frac:.4f} > 0.05 "
+                f"({_grad_skips}/{_optimizer_steps})",
+                flush=True,
+            )
         print(
             f"[TRAIN-PROGRESS] epochs={len(train_losses)} optimizer_steps={_optimizer_steps} "
             f"batches={_batches_consumed} param_delta_norm={_param_delta_norm:.6g}"

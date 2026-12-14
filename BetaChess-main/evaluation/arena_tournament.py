@@ -208,6 +208,7 @@ def _empty_side_stats():
         "reads_on_reused_root": 0,
         "proven_wins": 0,
         "proven_losses": 0,
+        "reads_saved": 0,
     }
 
 
@@ -442,6 +443,7 @@ def _play_task(task):
         white_reads=task.get("white_reads"),
         black_reads=task.get("black_reads"),
         stats_out=game_stats,
+        forced_root_fast_path=bool(task.get("forced_root_fast_path")),
     )
     if result == "1/2-1/2":
         white_score = 0.5
@@ -508,6 +510,8 @@ def run_tournament(
     baseline_reads=None,
     candidate_value_bias=(0.0, 0.0),
     candidate_value_q_zero=False,
+    seeds_per_pair=1,
+    forced_root_fast_path=False,
 ):
     """Play every pairing over the same openings with colour-swapped pairs."""
     from search.common import _mcts_params
@@ -534,32 +538,36 @@ def run_tournament(
     for candidate, baseline in pairings:
         for opening_idx, opening in enumerate(openings):
             for color_idx in (0, 1):
-                if color_idx == 0:
-                    white_name, black_name = candidate, baseline
-                else:
-                    white_name, black_name = baseline, candidate
-                seed_material = f"{candidate}:{baseline}:{opening_idx}:{color_idx}:{seed}"
-                game_seed = int(hashlib.sha256(seed_material.encode()).hexdigest()[:12], 16)
-                tasks.append(
-                    {
-                        "pairing": f"{candidate}:{baseline}",
-                        "candidate": candidate,
-                        "baseline": baseline,
-                        "opening": opening_idx,
-                        "white_name": white_name,
-                        "black_name": black_name,
-                        "white_path": models[white_name],
-                        "black_path": models[black_name],
-                        "fen": opening["fen"],
-                        "reads": reads,
-                        "white_reads": cand_reads if white_name == candidate else base_reads,
-                        "black_reads": cand_reads if black_name == candidate else base_reads,
-                        "white_params": engine_params[white_name],
-                        "black_params": engine_params[black_name],
-                        "max_fullmoves": max_fullmoves,
-                        "seed": game_seed,
-                    }
-                )
+                for seed_idx in range(max(1, int(seeds_per_pair))):
+                    if color_idx == 0:
+                        white_name, black_name = candidate, baseline
+                    else:
+                        white_name, black_name = baseline, candidate
+                    seed_material = (f"{candidate}:{baseline}:{opening_idx}:"
+                                     f"{color_idx}:{seed_idx}:{seed}")
+                    game_seed = int(hashlib.sha256(seed_material.encode()).hexdigest()[:12], 16)
+                    tasks.append(
+                        {
+                            "pairing": f"{candidate}:{baseline}",
+                            "candidate": candidate,
+                            "baseline": baseline,
+                            "opening": opening_idx,
+                            "white_name": white_name,
+                            "black_name": black_name,
+                            "white_path": models[white_name],
+                            "black_path": models[black_name],
+                            "fen": opening["fen"],
+                            "reads": reads,
+                            "white_reads": cand_reads if white_name == candidate else base_reads,
+                            "black_reads": cand_reads if black_name == candidate else base_reads,
+                            "white_params": engine_params[white_name],
+                            "black_params": engine_params[black_name],
+                            "max_fullmoves": max_fullmoves,
+                            "seed": game_seed,
+                            "seed_idx": seed_idx,
+                            "forced_root_fast_path": bool(forced_root_fast_path),
+                        }
+                    )
 
     started = time.time()
     records = []
@@ -670,6 +678,10 @@ def main(argv=None):
     parser.add_argument("--max-fullmoves", type=int, default=DEFAULT_MAX_FULLMOVES)
     parser.add_argument("--bootstrap", type=int, default=DEFAULT_BOOTSTRAP)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    parser.add_argument("--seeds-per-pair", type=int, default=1,
+                        help="games per opening per colour (2 => 600 games)")
+    parser.add_argument("--forced-root-fast-path", action="store_true",
+                        help="arena-only: play a 1-legal-move root with 0 reads")
     parser.add_argument("--validation", default=VALIDATION_DEFAULT)
     parser.add_argument("--combine", action="store_true", help="merge per-pairing outputs, no games")
     parser.add_argument("--input", action="append", default=[], metavar="JSON")
@@ -702,7 +714,9 @@ def main(argv=None):
             parser.error(f"flag target {name} is not a --model NAME")
 
     openings = sample_validation_openings(args.validation, args.openings, args.seed)
-    print(f"[arena] {len(openings)} distinct non-forced openings, {args.openings * 2} games per pairing", flush=True)
+    games_per_pairing = args.openings * 2 * max(1, int(args.seeds_per_pair))
+    print(f"[arena] {len(openings)} distinct non-forced openings, "
+          f"{games_per_pairing} games per pairing", flush=True)
     records, wall = run_tournament(
         models,
         args.pairing,
@@ -719,6 +733,8 @@ def main(argv=None):
         baseline_reads=args.baseline_reads,
         candidate_value_bias=tuple(float(x) for x in args.candidate_value_bias.split(",")),
         candidate_value_q_zero=args.candidate_value_q_zero,
+        seeds_per_pair=args.seeds_per_pair,
+        forced_root_fast_path=args.forced_root_fast_path,
     )
 
     pairing_rows = []

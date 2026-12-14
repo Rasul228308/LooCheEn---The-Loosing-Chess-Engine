@@ -43,6 +43,7 @@ HEALTH = V4W / "health.jsonl"
 ALERT = V4W / "ALERT.txt"
 WSTATE = V4W / "watchdog_state.json"
 LOOP_STATE = V4W / "loop_state.json"
+RESTART_ARGS = V4W / "restart_args.json"
 PYTHON = Path("/home/youpiter/work/venv/bin/python")
 DRIVER = ROOT / "diagnostics" / "v4w_loop.py"
 INTERVAL_S = 600
@@ -416,16 +417,21 @@ def check(args, prev: dict, wstate: dict) -> dict:
         if g["util"] is None:
             c3 = False
             reasons.append("C3 no GPU stats")
-        elif g["power"] < 45 or g["mem"] < 700:
-            c3 = False
-            reasons.append(
-                f"C3 train GPU util {g['util']}% power {g['power']}W mem {g['mem']}MB")
-        elif g["util"] < 40:
-            warn_reasons.append(
-                f"C3 low GPU util {g['util']}% but power {g['power']}W and steps advance")
-        io_bound = g["util"] < 15 and c2 and bool(warn_reasons)
-        if io_bound:
-            warn_reasons.append("C3 IO_BOUND: low GPU util but steps advance")
+        else:
+            # F11: GPU util/power/memory are WARN sources in train, never a
+            # permanent stop.  A frozen step counter is C2's job.
+            if g["util"] < 40:
+                warn_reasons.append(
+                    f"C3 low GPU util {g['util']}% (want >=40%)")
+            if g["power"] < 60:
+                warn_reasons.append(
+                    f"C3 low GPU power {g['power']}W (want >=60W)")
+            if g["mem"] < 3000:
+                warn_reasons.append(
+                    f"C3 low GPU mem {g['mem']}MB (want >=3000MB)")
+            io_bound = g["util"] < 15 and c2
+            if io_bound:
+                warn_reasons.append("C3 IO_BOUND: low GPU util but steps advance")
     else:
         pct = cpu_val
         if phase in ("checks", "arena") and (pct is None or pct < 50):
@@ -496,6 +502,8 @@ def check(args, prev: dict, wstate: dict) -> dict:
         "ts": now(),
         "phase": phase,
         "round": rnd,
+        "phase_started_utc": st.get("phase_started_utc"),
+        "stop_reason": st.get("stop_reason"),
         "pid_alive": alive,
         "proc_state": state,
         "step": cur,
@@ -515,6 +523,7 @@ def check(args, prev: dict, wstate: dict) -> dict:
         "loss_finite": finite,
         "verdict": verdict,
         "reasons": reasons,
+        "warnings": warn_reasons,
         "procs": procs,
         "failed_checks": sorted(failed),
         "fail_streak": streak,
@@ -528,12 +537,32 @@ def alert(text: str) -> None:
         f.write(f"=== {now()} ===\n{text}\n")
 
 
+def restart_args() -> str:
+    """Resume command for this loop (F4/F11): read, never hard-code.
+
+    ``restart_args.json`` is written next to the loop state at launch, e.g.
+    ``{"max_rounds": 40, "max_new_rounds": 3, "wall_hours": 48,
+    "no_control": true}``.  Without it the driver resumes at the first
+    unfinished round on its own (no ``--start-round``).
+    """
+    cfg = read_json(RESTART_ARGS, {}) or {}
+    parts = [f"--max-rounds {int(cfg.get('max_rounds', 40))}",
+             f"--wall-hours {float(cfg.get('wall_hours', 48.0))}"]
+    if cfg.get("start_round") is not None:
+        parts.append(f"--start-round {int(cfg['start_round'])}")
+    if cfg.get("max_new_rounds") is not None:
+        parts.append(f"--max-new-rounds {int(cfg['max_new_rounds'])}")
+    if cfg.get("no_control"):
+        parts.append("--no-control")
+    return " ".join(parts)
+
+
 def restart_driver() -> int | None:
     """Restart detached (setsid), so the restart survives the watchdog shell."""
     inner = (
         f"echo $$ > {shlex.quote(str(PIDFILE))}; "
         f"exec {shlex.quote(str(PYTHON))} {shlex.quote(str(DRIVER))} "
-        f"--max-rounds 33 --start-round 4 --wall-hours 48 "
+        f"{restart_args()} "
         f">> {shlex.quote(str(NOHUP_LOG))} 2>&1"
     )
     cmd = f"cd {shlex.quote(str(ROOT))} && setsid -f bash -c {shlex.quote(inner)}"
@@ -560,6 +589,10 @@ def act(line: dict, streak: dict, wstate: dict) -> bool:
     alert(f"round {rnd} verdict {line['verdict']} pid {line.get('pid_alive')}\n{reasons}")
     if line["verdict"] != "FAIL":
         return True
+    # F4: a permanent stop (stop_reason set) must not be restarted.
+    if line.get("stop_reason"):
+        alert(f"round {rnd}: loop stopped ({line['stop_reason']}), not restarting")
+        return False
     pid = find_driver_pid()
     if pid and "v4w_loop.py" in proc_cmdline(pid):
         with contextlib.suppress(OSError):

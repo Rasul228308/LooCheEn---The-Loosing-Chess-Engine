@@ -205,3 +205,37 @@ S7 | TODO | - | -
 - Watchdog restarts at 09:41:29Z and 09:51:37Z refused (`loop already stopped`); restart limit reached 10:01:46Z.
 - BEST remains `v4w_r5` `48ee23eaad3d24e2d85dc5e2e0b87c0d0af225a6a156365777635eb6c2c83ff1`; stall=1; control not run.
 - Final report: `docs/VALUE_V4W_LOOP_FINAL_REPORT.md`.
+
+## S2 preflight (2026-12-14, read-only)
+
+- `git status`: untracked `beta_chess/v4_mixture.py`, `docs/SKILL_STATE_V4.md`,
+  `docs/VALUE_V4W_LOOP_R2_REPORT.md`, `tests/test_v4_mixture.py`. HEAD `4dafff8`.
+- Commits present: `bd62ae5`, `56c8b2b`, `69b2b54`, `d7a36f1`, `b9b4760`,
+  `cbb2f8e`, `4dafff8`.
+- `ps`: no v4w/train/arena process of ours (only system python3 hooks). GPU idle.
+- `nvidia-smi`: RTX 2070, util 12%, mem 519/8192 MiB, 21.54 W, 31 C.
+- `df /mnt/c`: 89G avail (61% used); `/` 816G. `free -m`: 25044 total,
+  23495 available, swap used 912. `nproc` 4.
+- BEST `v4w_r5` sha256
+  `48ee23eaad3d24e2d85dc5e2e0b87c0d0af225a6a156365777635eb6c2c83ff1` at
+  `diagnostics/human_only_run/value_pilots/v4w/round_5/model_data/sfv_v4w_r5_seg05_iter1.pth.tar`.
+- Sidecar fields (V2b, r3, r5 same structure): `checkpoint_path`,
+  `format_version`, `global_step`, `optimizer_state_dict`, `optimizer_steps`,
+  `rng_state`, `sampler_position`, `scaler_state_dict`,
+  `scheduler_state_dict`. `optimizer_steps=5000` for all three; 98 Adam
+  entries with `exp_avg`+`exp_avg_sq`; scaler present.
+- `optimizer_steps` anomaly: `trainer.py:630` resets `_optimizer_steps=0` each
+  invocation, `:1252` increments per step, sidecar stores the local count;
+  `full_run5_driver.py:434`/`:491` require `==5000` per segment and the manifest
+  writes `"optimizer_steps": STEPS_PER_SEGMENT` (`:541`). So 5000 = steps of the
+  run that wrote it; V2b 15000 was an older 3-segment single run. Adam state
+  present -> next round starts from valid optimizer state; no STOP.
+- `loop_state.json`: `best=v4w_r5`, `round=7`, `phase=train`, `stall_count=1`,
+  `degrade_streak=0`, `control_done=false`, `stop_reason=BREAK_RUNTIME`
+  (round 7 seg 1 probe 1.427225 > 1.413790+0.01).
+- Loop log `diagnostics/human_only_run/value_pilots/v4w/loop.log`; step line
+  `[human] step=N loss=... policy=... value=... lr=... grad_norm=... kl=...
+  clip_frac=... amp_skips=N scale=... rss=... anon=... file=...`.
+- Launch `tools/start_v4w.sh`; resume `python diagnostics/v4w_loop.py
+  --start-round <next> --max-new-rounds 3`; PAUSE
+  `diagnostics/human_only_run/value_pilots/v4w/PAUSE`.

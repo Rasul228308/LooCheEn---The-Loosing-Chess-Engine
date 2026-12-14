@@ -66,6 +66,7 @@ def play_eval_game(
     white_reads=None,
     black_reads=None,
     stats_out=None,
+    forced_root_fast_path=False,
 ):
     """Play a single evaluation game.
 
@@ -93,12 +94,31 @@ def play_eval_game(
                 "reads_on_reused_root": 0,
                 "proven_wins": 0,
                 "proven_losses": 0,
+                "reads_saved": 0,
             }
 
     while _safe_outcome(board) is None and board.fullmove_number <= max_fullmoves:
         model = model_white if board.turn == chess.WHITE else model_black
         params = white_params if board.turn == chess.WHITE else black_params
         reads = (white_reads if board.turn == chess.WHITE else black_reads) or num_reads
+        if forced_root_fast_path:
+            _legal = list(board.legal_moves)
+            if len(_legal) == 1:
+                # Arena-only fast path (F6b): a single legal move needs no
+                # search and costs zero reads.
+                forced = _legal[0]
+                if stats_out is not None:
+                    side = "white" if board.turn == chess.WHITE else "black"
+                    dst = stats_out[side]
+                    dst["moves"] += 1
+                    dst["forced_root_shortcuts"] += 1
+                    dst["reads_saved"] += int(reads)
+                moves.append(forced.uci())
+                board.push(forced)
+                if verbose:
+                    print(board)
+                    print()
+                continue
         _t0 = time.perf_counter()
         best_move, root = UCT_search(
             board,
