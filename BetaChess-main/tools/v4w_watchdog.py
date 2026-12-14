@@ -416,10 +416,13 @@ def check(args, prev: dict, wstate: dict) -> dict:
         if g["util"] is None:
             c3 = False
             reasons.append("C3 no GPU stats")
-        elif g["util"] < 40 or g["power"] < 45 or g["mem"] < 700:
+        elif g["power"] < 45 or g["mem"] < 700:
             c3 = False
             reasons.append(
                 f"C3 train GPU util {g['util']}% power {g['power']}W mem {g['mem']}MB")
+        elif g["util"] < 40:
+            warn_reasons.append(
+                f"C3 low GPU util {g['util']}% but power {g['power']}W and steps advance")
         io_bound = g["util"] < 15 and c2 and bool(warn_reasons)
         if io_bound:
             warn_reasons.append("C3 IO_BOUND: low GPU util but steps advance")
