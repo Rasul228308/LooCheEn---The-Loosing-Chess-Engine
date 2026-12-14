@@ -116,3 +116,11 @@ def test_nonfinite_grad_skip_is_not_a_hard_break(tmp_path):
 
     log.write_text("[human] step=4850 loss=nan policy=0.5 value=0.2\n")
     assert "loss=nan" in loop_mod.fatal_log_hit(log)
+
+
+def test_resume_never_reruns_finished_round():
+    rounds = [{"round": 1}, {"round": 2}, {"round": 3}, {"round": 4}]
+    assert loop_mod.next_start_round(rounds, 4) == 5
+    assert loop_mod.next_start_round(rounds, None) == 5
+    assert loop_mod.next_start_round(rounds[:3], 4) == 4
+    assert loop_mod.next_start_round([], 4) == 4
