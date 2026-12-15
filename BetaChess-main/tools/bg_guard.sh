@@ -27,7 +27,7 @@ fi
 
 read_health() {
   python3 - "$HEALTH" "$1" <<'PY'
-import json, sys
+import json, sys, time
 from pathlib import Path
 p = Path(sys.argv[1])
 want = sys.argv[2]
@@ -45,7 +45,12 @@ if want == "gate":
     print("1" if ok else "0")
 else:
     last = rows[-1] if rows else {}
-    print(last.get("steps_per_s") or 0, last.get("mem_available_mb") or 0)
+    fresh = p.exists() and (time.time() - p.stat().st_mtime) < 120
+    training = bool(last.get("pid_alive")) and last.get("phase") == "train"
+    rate = last.get("steps_per_s") or 0
+    if not (fresh and training):
+        rate = 999
+    print(rate, last.get("mem_available_mb") or 0)
 PY
 }
 

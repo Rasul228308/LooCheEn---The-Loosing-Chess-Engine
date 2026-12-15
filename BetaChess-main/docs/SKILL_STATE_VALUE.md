@@ -314,3 +314,11 @@ S7 | TODO | - | -
   king 0.552772, human value CE 0.891221, oracle train 0.578803 / same
   0.557885 / f3d5 0.989650 / book 0.990559, steps/s 17.163.
   BEST stays `v4w_r5`; stall_count=2, degrade_streak=0.
+- v4w round 9 | steps/s 15.507 | Elo -23.196778791074692 [[-78.68582644023986, 32.29226885809053]] | king top-1 0.6166619757951027 (0.06698564593301437 vs BEST) | policy CE 1.405822473319953 | human value CE 0.894713 | oracle CE train 0.58597 / same 0.558702 / f3d5 1.011189 / book 1.011762 | control 0 oracle 1 | WARNs none | STALL | BEST v4w_r5 48ee23eaad3d24e2d85dc5e2e0b87c0d0af225a6a156365777635eb6c2c83ff1 | stall 3 | degrade 0
+
+## S7/S8 close (2026-12-15)
+
+- CPU diagnostics D4-D8: `docs/V4W_CPU_DIAGNOSIS.md`; bg_guard stale-health
+  fix (ignore stale/non-train health rate) tested with guarded run rc=0.
+- Diagnostics run: 48 passed. Report: `docs/VALUE_V4W_ROUNDS_7_9_REPORT.md`.
+- LCTB consistency and book repair classification not run (time); listed UNKNOWN.
