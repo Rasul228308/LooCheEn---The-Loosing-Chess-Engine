@@ -49,6 +49,7 @@ DRIVER = ROOT / "diagnostics" / "v4w_loop.py"
 INTERVAL_S = 600
 TRAIN_DELTA_MIN = 3000
 MAX_RESTARTS_PER_ROUND = 2
+GRACE_S = 120
 
 STEP_RE = re.compile(r"^\[human\] step=(\d+)\s+loss=(\S+)")
 SEG_RE = re.compile(r"^\[full5\] segment=(\d+)\b")
@@ -335,6 +336,14 @@ def check(args, prev: dict, wstate: dict) -> dict:
     reasons: list[str] = []
     warn_reasons: list[str] = []
     failed: set[str] = set()
+    grace = False
+    started = st.get("phase_started_utc")
+    if started:
+        try:
+            t0 = datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            grace = (datetime.now(timezone.utc) - t0).total_seconds() < GRACE_S
+        except ValueError:
+            pass
 
     alive = bool(pid and Path(f"/proc/{pid}").exists())
     state = proc_state(pid) if alive else None
@@ -345,8 +354,11 @@ def check(args, prev: dict, wstate: dict) -> dict:
     # --- C1 process ---
     c1 = True
     if not alive:
-        c1 = False
-        reasons.append("C1 pid missing")
+        if grace:
+            warn_reasons.append("C1 pid missing (grace)")
+        else:
+            c1 = False
+            reasons.append("C1 pid missing")
     elif not owner_ok:
         c1 = False
         reasons.append("C1 pid not ours (cmdline lacks v4w_loop.py)")
@@ -368,8 +380,11 @@ def check(args, prev: dict, wstate: dict) -> dict:
     c2 = True
     if phase == "train":
         if cur is None:
-            c2 = False
-            reasons.append("C2 no step line")
+            if grace:
+                warn_reasons.append("C2 no step line (grace)")
+            else:
+                c2 = False
+                reasons.append("C2 no step line")
         elif prev_step is None or cur < prev_step:
             reasons.append("C2 baseline (new round/segment)")
         else:
@@ -378,10 +393,13 @@ def check(args, prev: dict, wstate: dict) -> dict:
                        else max(1.0, ts - prev_ts) if prev_ts else 600.0)
             steps_s = round(delta / elapsed, 2)
             if delta < TRAIN_DELTA_MIN:
-                c2 = False
-                warn_reasons.append(f"C2 step delta {delta} < {TRAIN_DELTA_MIN}")
+                if grace:
+                    warn_reasons.append(f"C2 step delta {delta} < {TRAIN_DELTA_MIN} (grace)")
+                else:
+                    c2 = False
+                    warn_reasons.append(f"C2 step delta {delta} < {TRAIN_DELTA_MIN}")
     elif phase in ("data", "checks", "arena"):
-        if log_age > 600:
+        if log_age > 600 and not grace:
             c2 = False
             reasons.append(f"C2 no file growth for {log_age:.0f}s")
     elif phase == "decide":
@@ -448,7 +466,7 @@ def check(args, prev: dict, wstate: dict) -> dict:
     if finite is False or fatal_reasons:
         failed.add("C4")
     reasons.extend(fatal_reasons)
-    if phase == "train" and log_age > 300:
+    if phase == "train" and log_age > 300 and not grace:
         failed.add("C4")
         reasons.append(f"C4 last log line {log_age:.0f}s ago")
     if finite is False:
@@ -578,6 +596,19 @@ def restart_driver() -> int | None:
     return None
 
 
+def startup_state(wstate: dict, cur_pid) -> dict:
+    """Reset transient watchdog state on launch; drop stale restart counts."""
+    if wstate.get("driver_pid") != cur_pid:
+        wstate["restart_count"] = 0
+        wstate["restart_round"] = None
+    wstate["driver_pid"] = cur_pid
+    wstate["fail_streak"] = {}
+    wstate["last_step"] = None
+    wstate["last_ts"] = None
+    wstate["proc_state"] = None
+    return wstate
+
+
 def act(line: dict, streak: dict, wstate: dict) -> bool:
     """Returns False when the watchdog must exit."""
     rnd = line.get("round") or 0
@@ -609,6 +640,7 @@ def act(line: dict, streak: dict, wstate: dict) -> bool:
         return False
     newpid = restart_driver()
     wstate["restart_count"] = count + 1
+    wstate["driver_pid"] = newpid
     alert(f"WATCHDOG RESTART {count + 1} round {rnd}: new pid {newpid}")
     with (ROOT / "docs" / "SKILL_STATE_VALUE.md").open("a") as f:
         f.write(f"\n- WATCHDOG RESTART {count + 1} round {rnd} at {now()} (new pid {newpid})\n")
@@ -630,7 +662,8 @@ def main() -> int:
     args = ap.parse_args()
 
     wstate = read_json(WSTATE, {}) or {}
-    prev = {"proc_state": wstate.get("proc_state")}
+    wstate = startup_state(wstate, find_driver_pid())
+    prev = {"proc_state": None}
     while True:
         line, streak = check(args, prev, wstate)
         if args.dry_run:
@@ -643,6 +676,7 @@ def main() -> int:
             wstate["last_ts"] = time.time()
             wstate["proc_state"] = line["proc_state"]
             wstate["fail_streak"] = streak
+            wstate["driver_pid"] = find_driver_pid()
             write_json(WSTATE, wstate)
         if line["verdict"] == "FAIL" and not args.dry_run and not act(line, streak, wstate):
             return 1

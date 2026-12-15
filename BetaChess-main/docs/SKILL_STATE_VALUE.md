@@ -258,3 +258,35 @@ S7 | TODO | - | -
   oracle value grad norm 11.0x human, 55.0% share at 10% rows. D3 oracle share
   24.4% of total loss (value 0.0639, KL 0.0213).
 - Commit `78de428`. Launch of rounds 7-9 is paused pending explicit user approval.
+
+- 2026-12-15T08:30:58Z: S6 launch approved. stall_count set 1 -> 0 in loop_state.json; BEST=v4w_r5.
+
+## S6 launch rounds 7-9 (2026-12-15)
+
+- 08:31Z first launch killed by watchdog: stale `watchdog_state.json` had
+  `restart_count=2` round 7 from 2026-12-14 and first check saw old
+  `loop.log` mtime (C4 81564s) during driver startup; watchdog exited after
+  SIGTERM. Fix in `tools/v4w_watchdog.py`: reset transient state on launch
+  (`startup_state`), 120s startup grace for C1/C2/C4, `driver_pid` tracking;
+  regression test in `tests/test_v4w_fixes.py` (13 passed).
+- 08:36Z relaunch: driver PID `449488`, watchdog PID `449507`;
+  args `--max-rounds 9 --wall-hours 48.0 --start-round 7 --max-new-rounds 3
+  --no-control`; `restart_args.json` max_rounds 9 / start 7 / max_new 3 /
+  no_control true.
+- BEST `v4w_r5` sha `48ee23eaad3d...83ff1`; `stall_count` 1 -> 0; control off.
+- Recipe logs: oracle policy 0.1, KL weight 0.3 teacher `v4w_r5` (same as
+  rounds 4-7 loop history), value scale 28.571428571, lambda_h human 0.035 /
+  oracle 0.105, legal_mass 1.0, batch 256, lr 3e-4, clip 1.0; probe abort
+  delta 0.05 (env FULL5_PROBE_ABORT_DELTA via loop? see v4w_loop env).
+- Round 7 oracle pool: method B, 768,000 rows (unique 254,486, max repeat 4),
+  gates ok; dry run RSS 2.55GB.
+- First full-rate sample: step 1100 at 08:39:31Z, rolling 12.95 steps/s,
+  loss 0.87 (finite), GPU active. ETA rough: ~35 min train + checks + arena
+  per round, ~4-5 h for rounds 7-9 (~12:30-13:30Z).
+- PAUSE file: `diagnostics/human_only_run/value_pilots/v4w/PAUSE` (touch to
+  stop between segments).
+- Health: `diagnostics/human_only_run/value_pilots/v4w/health.jsonl` (one
+  JSON line per 10 min check). Alerts: `.../v4w/ALERT.txt`.
+- Log: `diagnostics/human_only_run/value_pilots/v4w/loop.log`;
+  driver stdout `loop_nohup.log`; watchdog `watchdog_nohup.log`.
+- Restart after WSL reboot: `bash tools/start_v4w.sh`.

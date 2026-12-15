@@ -263,6 +263,32 @@ def test_watchdog_healthy_and_frozen_and_zombie(tmp_path, monkeypatch):
     assert any("C1 process state Z" in r for r in line["reasons"])
 
 
+def test_watchdog_startup_reset_and_grace(tmp_path, monkeypatch):
+    wd = _load_watchdog()
+    ws = wd.startup_state({"driver_pid": 111, "restart_count": 2,
+                           "restart_round": 7, "fail_streak": {"C4": 5}}, 222)
+    assert ws["restart_count"] == 0
+    assert ws["restart_round"] is None
+    assert ws["fail_streak"] == {}
+    assert ws["driver_pid"] == 222
+    ws2 = wd.startup_state({"driver_pid": 222, "restart_count": 1,
+                            "restart_round": 7}, 222)
+    assert ws2["restart_count"] == 1
+
+    log = tmp_path / "loop.log"
+    log.write_text("[human] step=5000 loss=0.70 policy=0.5 value=0.2\n")
+    old = 1797242139
+    os.utime(log, (old, old))
+    state = tmp_path / "loop_state.json"
+    now = __import__("datetime").datetime.now(
+        __import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    state.write_text(json.dumps({"phase": "train", "round": 7,
+                                 "phase_started_utc": now}))
+    monkeypatch.setattr(wd, "LOOP_STATE", state)
+    line, _ = wd.check(_Args(log, 5000), {"proc_state": "R"}, {})
+    assert line["verdict"] != "FAIL", line["reasons"]
+
+
 def test_watchdog_restart_args_from_file(tmp_path, monkeypatch):
     wd = _load_watchdog()
     p = tmp_path / "restart_args.json"
