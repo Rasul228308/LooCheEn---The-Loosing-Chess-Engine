@@ -290,3 +290,27 @@ S7 | TODO | - | -
 - Log: `diagnostics/human_only_run/value_pilots/v4w/loop.log`;
   driver stdout `loop_nohup.log`; watchdog `watchdog_nohup.log`.
 - Restart after WSL reboot: `bash tools/start_v4w.sh`.
+- v4w round 7 | steps/s 13.692 | Elo -44.24616358316374 [[252.60707873845058, 418.20707702389745]] | king top-1 0.5842949620039404 (0.03461863214185201 vs BEST) | policy CE 1.4133104042251048 | human value CE 0.893995 | oracle CE train 0.581086 / same 0.558847 / f3d5 1.009092 / book 1.009939 | control 0 oracle 1 | WARNs none | STALL | BEST v4w_r5 48ee23eaad3d24e2d85dc5e2e0b87c0d0af225a6a156365777635eb6c2c83ff1 | stall 1 | degrade 0
+
+- WATCHDOG RESTART 1 round 8 at 2026-12-15T09:57:52Z (new pid 464636)
+- v4w round 8 | steps/s 17.163 | Elo -9.267146020810351 [[-64.65331422573115, 46.11902218411043]] | king top-1 0.5527723050942865 (0.003095975232198178 vs BEST) | policy CE 1.4157051070281674 | human value CE 0.891221 | oracle CE train 0.578803 / same 0.557885 / f3d5 0.98965 / book 0.990559 | control 0 oracle 1 | WARNs none | STALL | BEST v4w_r5 48ee23eaad3d24e2d85dc5e2e0b87c0d0af225a6a156365777635eb6c2c83ff1 | stall 2 | degrade 0
+
+## Round 8 resume at checks (2026-12-15)
+
+- Fixed wiring: `v4w_loop.build_env` now sets `FULL5_PROBE_ABORT_DELTA=0.05`;
+  driver prints `[full5] EFFECTIVE LIMITS: ...`; test
+  `test_build_env_probe_delta_reaches_driver` prints driver
+  `PROBE_ABORT_DELTA = 0.05` (commit `f5ff661`).
+- Watchdog data phase: kills only when round_data.log mtime, round dir bytes
+  and child-tree CPU time are all flat >=1800s (`DATA_FLAT_S`). Test with fake
+  data build in `tests/test_v4w_fixes.py`.
+- Arena pair CI bug: `summarize_pairing` divided per-opening score by 2
+  instead of games/opening; fixed. Round 7 CI corrected:
+  Elo -44.246 [-100.059, +11.566] (245W/34D/321L, 150 pairs). Still STALL.
+- Round 8 resumed at phase=checks (no retraining) from seg05 model+sidecar
+  probe 1.425020: checks + 600-game arena vs r5 + FSF extra (k%4==0).
+- Round 8 result: STALL, Elo -9.267 [-64.653, +46.119], 268W/48D/284L,
+  vs_random 100W/0D/0L, vs_fsf 100W/10D/190L 0.35, policy CE 1.415705,
+  king 0.552772, human value CE 0.891221, oracle train 0.578803 / same
+  0.557885 / f3d5 0.989650 / book 0.990559, steps/s 17.163.
+  BEST stays `v4w_r5`; stall_count=2, degrade_streak=0.
