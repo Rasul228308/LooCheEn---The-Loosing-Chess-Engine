@@ -50,6 +50,7 @@ INTERVAL_S = 600
 TRAIN_DELTA_MIN = 3000
 MAX_RESTARTS_PER_ROUND = 2
 GRACE_S = 120
+DATA_FLAT_S = 1800
 
 STEP_RE = re.compile(r"^\[human\] step=(\d+)\s+loss=(\S+)")
 SEG_RE = re.compile(r"^\[full5\] segment=(\d+)\b")
@@ -153,6 +154,34 @@ def proc_descendants(pid: int) -> list[int]:
             out.append(kid)
             stack.append(kid)
     return out
+
+
+def dir_bytes(path: Path) -> int:
+    total = 0
+    if not path.exists():
+        return 0
+    for p in path.rglob("*"):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def tree_cpu_s(pid: int | None) -> float:
+    total = 0.0
+    try:
+        hz = float(os.sysconf("SC_CLK_TCK"))
+    except (ValueError, OSError):
+        hz = 100.0
+    for p in ([pid] + proc_descendants(pid)) if pid else []:
+        try:
+            parts = Path(f"/proc/{p}/stat").read_text().split()
+            total += (float(parts[13]) + float(parts[14])) / hz
+        except (OSError, ValueError, IndexError):
+            pass
+    return round(total, 2)
 
 
 def proc_mem(pid: int) -> dict:
@@ -371,6 +400,29 @@ def check(args, prev: dict, wstate: dict) -> dict:
     if not c1:
         failed.add("C1")
 
+    # --- data-phase signature (round_data.log, dir bytes, child CPU) ---
+    data_sig = None
+    data_flat_fail = None
+    if phase == "data":
+        round_dir = V4W / f"round_{rnd}" if rnd else None
+        data_log = round_dir / "round_data.log" if round_dir else None
+        lm = data_log.stat().st_mtime if data_log and data_log.exists() else 0.0
+        db = dir_bytes(round_dir) if round_dir else 0
+        cs = tree_cpu_s(pid) if pid and alive else 0.0
+        prev_sig = wstate.get("data_sig") or {}
+        if prev_sig.get("round") != rnd:
+            flat_since = ts
+        else:
+            moved = (lm > float(prev_sig.get("log_mtime", 0))
+                     or db > int(prev_sig.get("dir_bytes", 0))
+                     or cs > float(prev_sig.get("cpu_s", 0.0)) + 0.5)
+            flat_since = ts if moved else float(prev_sig.get("flat_since", ts))
+        data_sig = {"round": rnd, "ts": ts, "log_mtime": lm,
+                    "dir_bytes": db, "cpu_s": cs, "flat_since": flat_since}
+        flat_for = ts - flat_since
+        if flat_for >= DATA_FLAT_S:
+            data_flat_fail = flat_for
+
     # --- C2 progress ---
     cur, segment, log_age = last_step(args.log)
     prev_step = args.prev_step if args.prev_step is not None else wstate.get("last_step")
@@ -398,7 +450,7 @@ def check(args, prev: dict, wstate: dict) -> dict:
                 else:
                     c2 = False
                     warn_reasons.append(f"C2 step delta {delta} < {TRAIN_DELTA_MIN}")
-    elif phase in ("data", "checks", "arena"):
+    elif phase in ("checks", "arena"):
         if log_age > 600 and not grace:
             c2 = False
             reasons.append(f"C2 no file growth for {log_age:.0f}s")
@@ -413,6 +465,11 @@ def check(args, prev: dict, wstate: dict) -> dict:
                     reasons.append(f"C2 decide phase {age:.0f}s > 300s")
             except ValueError:
                 pass
+    if data_flat_fail is not None:
+        c2 = False
+        reasons.append(
+            f"C2 data flat {data_flat_fail:.0f}s (round_data.log, dir size and "
+            f"child CPU time all unchanged)")
     if not c2:
         failed.add("C2")
 
@@ -455,7 +512,7 @@ def check(args, prev: dict, wstate: dict) -> dict:
         if phase in ("checks", "arena") and (pct is None or pct < 50):
             c3 = False
             reasons.append(f"C3 {phase} CPU {pct}% < 50%")
-        if phase in ("data", "decide", "unknown") and log_age > 600 and phase != "unknown":
+        if phase in ("decide", "unknown") and log_age > 600 and phase != "unknown":
             c3 = False
             reasons.append(f"C3 {phase} no progress")
     if not c3:
@@ -545,6 +602,7 @@ def check(args, prev: dict, wstate: dict) -> dict:
         "procs": procs,
         "failed_checks": sorted(failed),
         "fail_streak": streak,
+        "data_sig": data_sig,
     }
     return line, streak
 
@@ -606,6 +664,7 @@ def startup_state(wstate: dict, cur_pid) -> dict:
     wstate["last_step"] = None
     wstate["last_ts"] = None
     wstate["proc_state"] = None
+    wstate["data_sig"] = None
     return wstate
 
 
@@ -676,6 +735,7 @@ def main() -> int:
             wstate["last_ts"] = time.time()
             wstate["proc_state"] = line["proc_state"]
             wstate["fail_streak"] = streak
+            wstate["data_sig"] = line.get("data_sig")
             wstate["driver_pid"] = find_driver_pid()
             write_json(WSTATE, wstate)
         if line["verdict"] == "FAIL" and not args.dry_run and not act(line, streak, wstate):

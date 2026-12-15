@@ -229,7 +229,7 @@ def summarize_pairing(records, candidate, baseline):
     by_opening = {}
     for r in records:
         by_opening.setdefault(r["opening"], []).append(r["candidate_score"])
-    pair_scores = [sum(v) / 2.0 for v in by_opening.values()]
+    pair_scores = [sum(v) / len(v) for v in by_opening.values()]
     pair_rate = float(np.mean(pair_scores))
     wins = sum(1 for r in records if r["candidate_score"] == 1.0)
     draws = sum(1 for r in records if r["candidate_score"] == 0.5)

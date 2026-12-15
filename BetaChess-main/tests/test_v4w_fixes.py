@@ -300,3 +300,87 @@ def test_watchdog_restart_args_from_file(tmp_path, monkeypatch):
     assert "--max-new-rounds 3" in args
     assert "--no-control" in args
     assert "--start-round 4" not in args
+
+
+def test_build_env_probe_delta_reaches_driver():
+    import subprocess
+    env = loop_mod.build_env(kl_teacher="x")
+    assert env["FULL5_PROBE_ABORT_DELTA"] == "0.05"
+    out = subprocess.run(
+        [sys.executable, "-c",
+         "import sys; sys.path.insert(0, 'diagnostics'); "
+         "import full_run5_driver as d; print(d.PROBE_ABORT_DELTA)"],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "0.05"
+    print("driver PROBE_ABORT_DELTA =", out.stdout.strip())
+    src = (ROOT / "diagnostics" / "full_run5_driver.py").read_text()
+    assert "EFFECTIVE LIMITS" in src
+
+
+def _data_args(log, pid):
+    class A:
+        pass
+    a = A()
+    a.log = log
+    a.pid = pid
+    a.allow_any_pid = True
+    a.force_phase = None
+    a.fake_gpu = "80,100,4000,60"
+    a.fake_cpu = 60.0
+    a.prev_step = None
+    a.dry_run = True
+    return a
+
+
+def test_watchdog_data_phase_flat_vs_active(tmp_path, monkeypatch):
+    wd = _load_watchdog()
+    vdir = tmp_path / "v4w"
+    (vdir / "round_9").mkdir(parents=True)
+    dlog = vdir / "round_9" / "round_data.log"
+    dlog.write_text("building " * 50)
+    log = tmp_path / "loop.log"
+    log.write_text("[human] step=1 loss=0.5 policy=0.1 value=0.1\n")
+    state = tmp_path / "loop_state.json"
+    state.write_text(json.dumps({
+        "phase": "data", "round": 9,
+        "phase_started_utc": "2020-01-01T00:00:00Z"}))
+    monkeypatch.setattr(wd, "V4W", vdir)
+    monkeypatch.setattr(wd, "LOOP_STATE", state)
+    cpu = [10.0]
+    monkeypatch.setattr(wd, "tree_cpu_s", lambda pid: cpu[0])
+    args = _data_args(log, os.getpid())
+
+    line, _ = wd.check(args, {"proc_state": "R"}, {})
+    assert line["verdict"] != "FAIL", line["reasons"]
+    assert line["data_sig"]["dir_bytes"] > 0
+
+    flat = dict(line["data_sig"])
+    flat["flat_since"] -= 1900
+    line2, _ = wd.check(args, {"proc_state": "R"},
+                        {"data_sig": flat, "fail_streak": {"C2": 1}})
+    assert line2["verdict"] == "FAIL", line2["reasons"]
+    assert any("C2 data flat" in r for r in line2["reasons"])
+
+    # active build: dir bytes grow -> timer resets, no FAIL
+    dlog.write_text(dlog.read_text() + "more progress " * 100)
+    line3, _ = wd.check(args, {"proc_state": "R"}, {"data_sig": flat})
+    assert line3["verdict"] != "FAIL", line3["reasons"]
+
+
+def test_arena_pair_rate_uses_all_games_per_opening():
+    sys.path.insert(0, str(ROOT))
+    from evaluation.arena_tournament import summarize_pairing
+    records = []
+    for o in range(150):
+        for s, sc in enumerate([1.0, 0.0, 0.0, 0.0]):
+            records.append({
+                "opening": o, "candidate_score": sc,
+                "termination": "checkmate", "game_stats": {},
+                "king_promotion_played": False, "king_promotion_available": False,
+                "candidate_color": "white" if s % 2 == 0 else "black"})
+    out = summarize_pairing(records, "cand", "base")
+    assert out["pairs"] == 150
+    assert abs(out["pair_score_rate"] - 0.25) < 1e-9
+    lo, hi = out["elo_ci_95_pairs"]
+    assert lo < out["elo_estimate"] < hi
