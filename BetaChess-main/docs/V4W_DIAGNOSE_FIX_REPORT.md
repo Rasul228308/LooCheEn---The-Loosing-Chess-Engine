@@ -45,6 +45,29 @@
 ## Tests
 
 `/home/youpiter/work/venv/bin/python -m pytest -q` targeted:
-54 passed in 33.17s (test_v4w_b1_regression, test_v4w_fixes, test_watkins_pool,
-test_full5_segments, test_v4w_round4, test_v4w_loop_baseline,
-test_arena_tournament). Full-suite run recorded below after round 10.
+54 passed in 18.59s after final style fixes (test_v4w_b1_regression,
+test_v4w_fixes, test_watkins_pool, test_full5_segments, test_v4w_round4,
+test_v4w_loop_baseline, test_arena_tournament).
+Full suite after round 10: 686 passed, 10 skipped, 9 failed. Failures are
+outside changed modules: missing `datasets/watkins/book_positions.jsonl` (3
+p3a/regeneration tests via existing-suite wrapper), missing
+`datasets/shadow_sprt_validation.jsonl` (2 phase26 tests), plus
+`test_core.py::test_old_selfplay_rows_remain_dataset_compatible`,
+`test_finalize_experiment.py::test_keep_split`,
+`test_models.py::ExistingTestSuite::test_run_existing_tests`, and
+`test_storage_sync.py::test_sync_missing_destination_is_bounded`.
+
+## Round 10 (one training round, mixed batches, unchanged recipe)
+
+- Launched 2026-12-15T14:55:43Z; finished 2026-12-15T16:24:32Z; stop
+  `CAP_ROUNDS`; BEST unchanged `v4w_r5` sha `48ee23ea...83ff1`; stall 4,
+  degrade 0.
+- Every segment log: `[DataLoader] mixed batches: top=128000 replay=1152000
+  batch=256 batches=5000`; recipe log `kl_teacher=v2b:9514e07a7846`.
+- steps/s 14.632; 6 segments trained; no fatal/speed stops.
+- Arena vs BEST 600 games: 264W/50D/286L score 0.4817 Elo -12.745
+  CI [-68.149, 42.659]; decision STALL.
+- policy CE 1.399025, human value CE 0.898595, king top-1 0.644526
+  (+0.094849 vs BEST); oracle CE train 0.553053 / same 0.559062 /
+  f3d5 1.022624 / book 1.023316; vs random 98W/0D/2L; WARNs none.
+- loop_state round=10, phase=decide, stop_reason=CAP_ROUNDS.

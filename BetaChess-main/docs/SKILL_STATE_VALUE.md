@@ -357,3 +357,22 @@ S7 | TODO | - | -
 13. Arena decision: `diagnostics/v4w_loop.py` uses `summarize_pairing(...).elo_ci_95_pairs`; fixed formula `evaluation/arena_tournament.py:232` mean per-opening candidate score, `elo_interval_from_wilson(pair_rate, n_openings)`; recomputation in `docs/ARENA_CI_RECOMPUTED.md` shows 38 stored pairings, all old CIs equal fixed CIs, decisions unchanged.
 14. Watchdog watches `loop.log` step/segment lines, phase/data flat checks, pidfile, restarts via driver; config constants in `tools/v4w_watchdog.py:1-320` (`INTERVAL_S=600`, `GRACE_S=120`, `DATA_FLAT_S=1800`, `MAX_RESTARTS_PER_ROUND=2`); phase trust risk F5.
 15. Test harness: `/home/youpiter/work/venv/bin/python -m pytest -q` from `BetaChess-main`; existing V4W tests `tests/test_v4w_fixes.py`, `tests/test_v4w_round4.py`, `tests/test_human_pipeline.py`, `tests/test_checkpoint_sidecar.py`; untracked user files left untouched.
+
+## V4W_DIAGNOSE_FIX_PUSH fixes (2026-12-15)
+
+- Mixed batches root cause B2 fixed: stratified segment plan (250 oracle +
+  2250 replay chunks per segment) + `MixedSourceBatchSampler` proportional
+  per-batch quota. After proof: 500 batches `{25: 200, 26: 300}`, mean 25.6,
+  share 0.1, zero 0/256-oracle batches (`diagnostics/logs/v4w_batch_composition_after.json`).
+- KL teacher fixed to frozen V2b (`v4w_loop.py:train_round`); recipe log now
+  `kl_teacher=v2b:9514e07a7846`.
+- Disk check no longer hardcodes `/mnt/c` alone; driver derives omitted SHAs
+  and entry probe mismatch is WARN only (no rc=6 refusal).
+- best_metrics cache key includes sha+path+sidecar+probe; watchdog grace 0
+  and unknown phase staleness check.
+- B1 fixture + tests added; 54 targeted tests passed. Commit `becabc0` pushed
+  to origin/main; diagnostics v4w_loop.py/full_run5_driver.py force-added.
+- Round 10 launched 2026-12-15T14:55:43Z with unchanged recipe (mixed batches,
+  no control, frozen V2b KL, watchdog running); max_rounds=10 start_round=10
+  max_new_rounds=1.
+- v4w round 10 | steps/s 14.632 | Elo -12.745018508115832 [[-68.14859917400604, 42.65856215777437]] | king top-1 0.644525752884886 (0.09484942302279764 vs BEST) | policy CE 1.3990253953940563 | human value CE 0.898595 | oracle CE train 0.553053 / same 0.559062 / f3d5 1.022624 / book 1.023316 | control 0 oracle 1 | WARNs none | STALL | BEST v4w_r5 48ee23eaad3d24e2d85dc5e2e0b87c0d0af225a6a156365777635eb6c2c83ff1 | stall 4 | degrade 0
