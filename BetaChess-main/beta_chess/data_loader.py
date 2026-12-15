@@ -1644,6 +1644,98 @@ class BlockShuffleSampler(torch.utils.data.Sampler[int]):
         return self.num_rows
 
 
+class MixedSourceBatchSampler:
+    """Deterministic per-batch sampler that mixes top (oracle) and replay rows.
+
+    ``BlockShuffleSampler`` emits contiguous chunks; wrapping it with a plain
+    batched sampler gives 100% oracle or 100% human batches when sources are
+    chunk-contiguous. Here each 256-row batch takes a proportional share from
+    the top stream (rows ``< n_top``) and the replay stream. Both streams keep
+    block-shuffled chunk order for read locality, and every row in the segment
+    is emitted exactly once per pass (drop_last semantics).
+    """
+
+    def __init__(
+        self,
+        chunk_spans: list[tuple[int, int]],
+        *,
+        n_top: int,
+        batch_size: int,
+        base_seed: int,
+        buffer_chunks: int = 512,
+    ):
+        self.chunk_spans = [(int(a), int(b)) for a, b in chunk_spans if int(b) > int(a)]
+        if not self.chunk_spans:
+            raise ValueError("MixedSourceBatchSampler needs at least one non-empty chunk")
+        self.n_top = int(n_top)
+        if self.n_top < 0:
+            raise ValueError("n_top must be non-negative")
+        self.batch_size = int(batch_size)
+        if self.batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+        self.base_seed = int(base_seed)
+        self.buffer_chunks = int(buffer_chunks)
+        if self.buffer_chunks <= 0:
+            raise ValueError("buffer_chunks must be positive")
+        self.top_spans: list[tuple[int, int]] = []
+        self.replay_spans: list[tuple[int, int]] = []
+        for a, b in self.chunk_spans:
+            if a < self.n_top:
+                self.top_spans.append((a, min(b, self.n_top)))
+            if b > self.n_top:
+                self.replay_spans.append((max(a, self.n_top), b))
+        self.num_rows = sum(b - a for a, b in self.chunk_spans)
+        self.top_rows = sum(b - a for a, b in self.top_spans)
+        self.replay_rows = sum(b - a for a, b in self.replay_spans)
+        self.num_batches = self.num_rows // self.batch_size
+        self._pass_index = 0
+
+    @staticmethod
+    def _row_stream(spans, rng, buffer_chunks):
+        order = rng.permutation(len(spans))
+        for pos in range(0, len(order), buffer_chunks):
+            batch = order[pos : pos + buffer_chunks]
+            for j in batch:
+                a, b = spans[int(j)]
+                rows = np.arange(a, b, dtype=np.int64)
+                rng.shuffle(rows)
+                yield from rows.tolist()
+
+    def __iter__(self):
+        seed = self.base_seed + self._pass_index
+        self._pass_index += 1
+        rng = np.random.default_rng(seed)
+        top_iter = self._row_stream(self.top_spans, rng, self.buffer_chunks)
+        replay_iter = self._row_stream(self.replay_spans, rng, self.buffer_chunks)
+        taken_top = 0
+        taken_replay = 0
+        for b in range(self.num_batches):
+            # Cumulative proportional quota: floor increments give 25/26
+            # oracle rows per 256-row batch at the exact 10% share.
+            target_top = (
+                (b + 1) * self.batch_size * self.top_rows // self.num_rows
+            )
+            n_top = target_top - taken_top
+            n_top = min(n_top, self.batch_size, self.top_rows - taken_top)
+            n_replay = min(
+                self.batch_size - n_top, self.replay_rows - taken_replay
+            )
+            if n_top + n_replay < self.batch_size:
+                add_top = min(
+                    self.batch_size - n_top - n_replay,
+                    self.top_rows - taken_top - n_top,
+                )
+                n_top += add_top
+            taken_top += n_top
+            taken_replay += n_replay
+            batch = [next(top_iter) for _ in range(n_top)]
+            batch.extend(next(replay_iter) for _ in range(n_replay))
+            yield batch
+
+    def __len__(self):
+        return self.num_batches
+
+
 class BoardData:
     """PyTorch Dataset wrapping training positions as contiguous tensors.
 

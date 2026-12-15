@@ -384,3 +384,103 @@ def test_arena_pair_rate_uses_all_games_per_opening():
     assert abs(out["pair_score_rate"] - 0.25) < 1e-9
     lo, hi = out["elo_ci_95_pairs"]
     assert lo < out["elo_estimate"] < hi
+
+
+# ---------------------------------------------------- B6 review-risk fixes
+
+
+def test_train_round_uses_frozen_v2b_kl_teacher(tmp_path, monkeypatch):
+    class StopAfterEnvError(Exception):
+        pass
+
+    seen = {}
+
+    def fake_build_env(*a, **kw):
+        seen["kl_teacher"] = kw.get("kl_teacher")
+        raise StopAfterEnvError()
+
+    monkeypatch.setattr(loop_mod, "V4W", tmp_path)
+    monkeypatch.setattr(loop_mod, "validate_sidecar", lambda p: None)
+    monkeypatch.setattr(loop_mod, "build_env", fake_build_env)
+    st = _state()
+    with __import__("pytest").raises(StopAfterEnvError):
+        loop_mod.train_round(10, st, tmp_path / "log")
+    assert seen["kl_teacher"] == str(loop_mod.V2B_MODEL)
+    assert seen["kl_teacher"] != st["best"]["path"]
+
+
+def test_best_metrics_cache_key_includes_path_parts(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop_mod, "V4W", tmp_path)
+    monkeypatch.setattr(loop_mod, "STATE_PATH", tmp_path / "loop_state.json")
+    calls = {"n": 0}
+
+    def fake_val(*a, **k):
+        calls["n"] += 1
+        return {"value_ce": 0.9}
+
+    def fake_pilot(*a, **k):
+        return {"v4w": {"sets": {"validation": {"masks": {"all": {
+            "policy_ce_decision": 1.4, "king_top1": 0.5}}}}}}
+
+    monkeypatch.setattr(loop_mod, "_value_eval", fake_val)
+    monkeypatch.setattr(loop_mod, "_pilot_eval", fake_pilot)
+    st = _state()
+    loop_mod.best_metrics(st, tmp_path / "log")
+    first = calls["n"]
+    loop_mod.best_metrics(st, tmp_path / "log")
+    assert calls["n"] == first
+    # Same sha but a different BEST path must not reuse the stale cache.
+    st["best"] = dict(st["best"])
+    st["best"]["path"] = str(tmp_path / "other.pth")
+    loop_mod.best_metrics(st, tmp_path / "log")
+    assert calls["n"] > first
+
+
+def test_disk_free_gb_does_not_require_mnt_c(tmp_path):
+    calls = []
+
+    orig = loop_mod.shutil.disk_usage
+
+    def fake(path):
+        calls.append(str(path))
+        return orig(tmp_path)
+
+    loop_mod.shutil.disk_usage = fake
+    try:
+        free = loop_mod.disk_free_gb()
+        assert free > 0
+        assert any(str(ROOT) == p for p in calls)
+        calls.clear()
+        loop_mod.disk_free_gb(tmp_path)
+        assert calls == [str(tmp_path)]
+    finally:
+        loop_mod.shutil.disk_usage = orig
+
+
+def test_driver_has_no_stale_full4_sha_or_refusing_entry_gate():
+    import importlib
+    mod = importlib.import_module("full_run5_driver")
+    assert mod.BASE_SHA is None
+    assert mod.SIDECAR_SHA is None
+    assert mod.EXPECTED_ENTRY_CE is None
+    src = (ROOT / "diagnostics" / "full_run5_driver.py").read_text()
+    assert "REFUSING entry probe" not in src
+    assert "top_rows=TOP_ROWS" in src
+    assert 'shutil.disk_usage("/mnt/c")' not in src
+
+
+def test_watchdog_no_grace_for_missing_pid(tmp_path, monkeypatch):
+    wd = _load_watchdog()
+    log = tmp_path / "loop.log"
+    log.write_text("[human] step=5000 loss=0.70 policy=0.5 value=0.2\n")
+    now = __import__("datetime").datetime.now(
+        __import__("datetime").timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    state = tmp_path / "loop_state.json"
+    state.write_text(json.dumps({"phase": "train", "round": 7,
+                                 "phase_started_utc": now}))
+    monkeypatch.setattr(wd, "LOOP_STATE", state)
+    args = _Args(log, 5000)
+    args.pid = 9999999
+    line, _ = wd.check(args, {"proc_state": "R"}, {})
+    assert "C1" in line["failed_checks"]
+    assert any("C1 pid missing" in r for r in line["reasons"])

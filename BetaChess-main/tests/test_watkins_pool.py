@@ -83,6 +83,19 @@ def test_sample_oracle_method_b(tmp_path, want, seed):
     targets = sum(1 for r in rows if r["policy_weight"] > 0)
     assert targets > 0
     assert all(r["policy_weight"] <= 0.1 for r in rows)
+    # B1 parity regression: depth 1 after the first winning move is WON for
+    # STM; odd depth -> +1, even depth -> -1. Targets must be legal replies
+    # from the recorded side-to-move position, never opponent replies.
+    import chess.variant
+    for r in rows:
+        assert r["wdl_stm"] == (1.0 if r["depth"] % 2 == 1 else -1.0), r
+        if r["wdl_stm"] > 0:
+            assert r["policy_targets_uci"] and r["policy_weight"] > 0, r
+            legal = {m.uci() for m in
+                     chess.variant.AntichessBoard(fen=r["fen"]).legal_moves}
+            assert set(r["policy_targets_uci"]) <= legal, r
+        else:
+            assert r["policy_targets_uci"] == [] and r["policy_weight"] == 0.0, r
     assert (tmp_path / "oracle_used_digests_r7.npy").exists()
 
 

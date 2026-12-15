@@ -322,3 +322,38 @@ S7 | TODO | - | -
   fix (ignore stale/non-train health rate) tested with guarded run rc=0.
 - Diagnostics run: 48 passed. Report: `docs/VALUE_V4W_ROUNDS_7_9_REPORT.md`.
 - LCTB consistency and book repair classification not run (time); listed UNKNOWN.
+
+## V4W_DIAGNOSE_FIX_PUSH preflight (2026-12-15, read-only)
+
+- rtk: `/home/youpiter/.local/bin/rtk` present.
+- git root `/home/youpiter/work/betachess`; branch `main`; origin `https://github.com/Rasul228308/BetaChess-main.git` (fetch/push present); fetched OK (`ok fetched`); `main...origin/main [ahead 60]`.
+- git status: untracked `BetaChess-main/beta_chess/v4_mixture.py`, `BetaChess-main/docs/SKILL_STATE_V4.md`, `BetaChess-main/docs/VALUE_V4W_LOOP_R2_REPORT.md`, `BetaChess-main/tests/test_v4_mixture.py`; no modified tracked files. Untouched.
+- HEAD `5d8162e`; last 12: 5d8162e, 3c8cb05, f5ff661, e96a222, f4d5cdb, 78de428, c390065, 4dafff8, b9b4760, c547f18, d7a36f1, 8514736.
+- ps: no v4w/arena/watchdog/trainer process of ours (only system `/usr/bin/python3` networkd-dispatcher + unattended-upgrades).
+- GPU: RTX 2070, 799 MiB / 8192 MiB, util 13%, 19.07 W. `/mnt/c`: 81G avail (65% used). `free -m`: 25044 total, 23403 avail, swap used 1091 MB.
+- BEST r5 sha256 `48ee23eaad3d24e2d85dc5e2e0b87c0d0af225a6a156365777635eb6c2c83ff1` MATCH. Sidecar `f4998735bd18b3522dcbdd0c0df9ffbf6f5b4af8122e44542b737f2ab17b9096` MATCH.
+- r5 sidecar fields: `format_version=1`, `optimizer_state_dict` (98 Adam state entries all with `exp_avg`+`exp_avg_sq`, 1 param group lr 3e-4 wd 0.01), `scaler_state_dict` (scale 262144.0), `scheduler_state_dict`, `global_step=0`, `optimizer_steps=5000`, `sampler_position=0`, `rng_state=None`, `checkpoint_path='model_data/sfv_v4w_r5_seg05_iter1.pth.tar'`. `optimizer_steps` = optimizer steps in that segment run (boundary value 5,000 each segment), not lifetime.
+- loop_state: round 9, phase `decide`, phase_started_utc `2026-12-15T14:07:34Z`, stall_count 3, degrade_streak 0, control_done false, stop_reason `CAP_ROUNDS`, best r5.
+- Launch: `cd /home/youpiter/work/betachess/BetaChess-main && nohup /home/youpiter/work/venv/bin/python diagnostics/v4w_loop.py --max-rounds <N> --start-round <K> --wall-hours 48 >> diagnostics/human_only_run/value_pilots/v4w/loop_nohup.log 2>&1 & echo $! > diagnostics/human_only_run/value_pilots/v4w/loop.pid` (args also via `restart_args.json`).
+- Resume: `bash tools/start_v4w.sh`; if `stop_reason` set: `CLEAR_STOP=1 bash tools/start_v4w.sh`. Wrapper read restart_args.json: `{"max_rounds": 9, "start_round": 7, "max_new_rounds": 3, "wall_hours": 48, "no_control": true}`.
+- PAUSE file: `BetaChess-main/diagnostics/human_only_run/value_pilots/v4w/PAUSE` (absent now), checked at segment boundary.
+- Loop log: `BetaChess-main/diagnostics/human_only_run/value_pilots/v4w/loop.log`. Step line (1 per 10 steps): `[human] step=<int> loss=<float> policy=<float> value=<float> lr=<float> grad_norm=<float> clip_frac=<float> amp_skips=<int> scale=<float> rss=<float>G anon=<float>G file=<float>G`. Segment line: `[full5] segment=<int> trained wall=<f>s steps_s=<f> majflt=<i> majflt_s=<f>`.
+- Watchdog start: `bash tools/start_v4w.sh` starts driver + `tools/v4w_watchdog.py` (setsid, pidfile `watchdog.pid`, log `watchdog_nohup.log`); every 10 min, health `health.jsonl`, alerts `ALERT.txt`.
+
+## V4W_DIAGNOSE_FIX_PUSH code notes (2026-12-15)
+
+1. Pool layout: `beta_chess/mixed_pool.py:66-190` `ReplayMixtureDataset` puts TOP rows (oracle shard) first at global rows `0..767999`, human replay rows after; top shape is 3000 contiguous 512-row chunks (`1500` oracle? r7 data shows 768000/512=1500 top chunks).
+2. Segment plan: `beta_chess/mixed_pool.py:34-64` `plan_segment_spans(7,680,000, chunk_rows=512, segments=6, chunks_per_segment=2500, seed=235)` permutes 15000 chunks once, cuts into 6 slices of 2500 chunks.
+3. Driver config: `diagnostics/full_run5_driver.py:205-235` passes `segment_chunk_spans=plan[segment]`, `shuffle_seed=235+segment`, `rng_seed=235+segment`, `global_step_offset=segment*5000`; top/replay rows loaded via `_load_mixture` (`full_run5_driver.py` ~180-200).
+4. Sampler: `beta_chess/trainer.py:819-843` builds `BlockShuffleSampler(_chunk_spans, base_seed=hr.shuffle_seed, buffer_chunks=512)` then `BatchSampler(batch_size=256, drop_last=True)`. Before fix each 512-row chunk = two 256-row batches, never mixed across source.
+5. Sampler implementation: `beta_chess/data_loader.py:1600-1645` seeds `base_seed+pass_index`, shuffles chunk order in 512-chunk buffer windows, shuffles rows within each 512-row chunk; yields 512 rows -> BatchSampler splits 2x256.
+6. Consequence (before): oracle rows contiguous in chunks; every batch 100% oracle or 100% human (diagnostics/logs/v4w_batch_composition_before.json: 468/500 batches 0 oracle, 32/500 batches 256 oracle, mean 16.384, all-or-none).
+7. Source ids: oracle `9`, human `6` (`beta_chess/data_loader.py:71-85`); forbidden-source assert in trainer `beta_chess/trainer.py:430-448`; KL mask `trainer.py:1123-1138` uses rows with source id 9.
+8. Resume: `beta_chess/trainer.py:932-1032` loads crash checkpoint; lazy pool sets `start_epoch=sampler_position`, `_train_sampler._pass_index=start_epoch`, `_skip_remaining=batches_consumed`; skips already-consumed batches (`1031-1032`).
+9. Position save: `beta_chess/trainer.py` calls `save_resume_sidecar(..., sampler_position=_sampler_pass_position(), ...)` at boundaries/saves (lines 1405, 1634, 1684, 1714, 2051, 2094, 2138); sidecar fields in `beta_chess/checkpoint.py:472-503`.
+10. Resume semantics verified in preflight: r5 sidecar `optimizer_steps=5000`, `sampler_position=0`, `global_step=0` (per-segment resume sidecar; boundary checkpoint saved at segment end).
+11. Recipe wiring in `diagnostics/v4w_loop.py:382-448`: `TOP_ROWS=768000`, `REPLAY_ROWS=6912000`, `SEGMENTS=6`, `CHUNKS_PER_SEGMENT=2500`, `STEPS_PER_SEGMENT=5000`, constant LR (decay start 1e9), `KL_WEIGHT=0.3`, `PROBE_ABORT_DELTA=0.05`; `build_env` currently receives `kl_teacher=best['path']` (F1 bug).
+12. Oracle data build: `diagnostics/v4w_round_data.py` writes `round_<k>/full5_replay_index.npy` (6,912,000 human sorted indices), `oracle_shard` (768,000 rows, WON policy weight 0.1/LOST 0) and `oracle_rows.jsonl.gz`; method B balanced buckets and key repeat cap 4.
+13. Arena decision: `diagnostics/v4w_loop.py` uses `summarize_pairing(...).elo_ci_95_pairs`; fixed formula `evaluation/arena_tournament.py:232` mean per-opening candidate score, `elo_interval_from_wilson(pair_rate, n_openings)`; recomputation in `docs/ARENA_CI_RECOMPUTED.md` shows 38 stored pairings, all old CIs equal fixed CIs, decisions unchanged.
+14. Watchdog watches `loop.log` step/segment lines, phase/data flat checks, pidfile, restarts via driver; config constants in `tools/v4w_watchdog.py:1-320` (`INTERVAL_S=600`, `GRACE_S=120`, `DATA_FLAT_S=1800`, `MAX_RESTARTS_PER_ROUND=2`); phase trust risk F5.
+15. Test harness: `/home/youpiter/work/venv/bin/python -m pytest -q` from `BetaChess-main`; existing V4W tests `tests/test_v4w_fixes.py`, `tests/test_v4w_round4.py`, `tests/test_human_pipeline.py`, `tests/test_checkpoint_sidecar.py`; untracked user files left untouched.

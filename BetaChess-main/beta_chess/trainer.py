@@ -44,6 +44,7 @@ from beta_chess.data_loader import (
     BlockShuffleSampler,
     BoardData,
     ColumnarData,
+    MixedSourceBatchSampler,
     SourceQuotaBatchSampler,
     _cap_columnar,
     _cap_rows,
@@ -826,12 +827,31 @@ def train(net, dataset, iteration=0, cfg=None):
             )
         else:
             _chunk_spans = train_set.chunk_spans(512)
-        _train_sampler = BlockShuffleSampler(
-            _chunk_spans,
-            base_seed=int(hr.shuffle_seed),
-            buffer_chunks=512,
-        )
-        _batch_sampler = BatchSampler(_train_sampler, batch_size, drop_last=True)
+        _n_top = getattr(train_set, "n_top", None)
+        if _n_top is not None and 0 < int(_n_top) < len(train_set):
+            # Mixed batches: every batch carries the proportional top (oracle)
+            # share instead of chunk-pure 0/256 batches.
+            _train_sampler = MixedSourceBatchSampler(
+                _chunk_spans,
+                n_top=int(_n_top),
+                batch_size=int(batch_size),
+                base_seed=int(hr.shuffle_seed),
+                buffer_chunks=512,
+            )
+            _batch_sampler = _train_sampler
+            print(
+                f"[DataLoader] mixed batches: top={_train_sampler.top_rows} "
+                f"replay={_train_sampler.replay_rows} "
+                f"batch={batch_size} batches={len(_train_sampler)}",
+                flush=True,
+            )
+        else:
+            _train_sampler = BlockShuffleSampler(
+                _chunk_spans,
+                base_seed=int(hr.shuffle_seed),
+                buffer_chunks=512,
+            )
+            _batch_sampler = BatchSampler(_train_sampler, batch_size, drop_last=True)
         train_loader = DataLoader(
             train_set,
             batch_sampler=_batch_sampler,

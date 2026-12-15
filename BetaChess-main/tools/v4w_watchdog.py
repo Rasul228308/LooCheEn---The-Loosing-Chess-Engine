@@ -49,8 +49,9 @@ DRIVER = ROOT / "diagnostics" / "v4w_loop.py"
 INTERVAL_S = 600
 TRAIN_DELTA_MIN = 3000
 MAX_RESTARTS_PER_ROUND = 2
-GRACE_S = 120
+GRACE_S = 0  # no startup grace: a dead/frozen loop is visible immediately
 DATA_FLAT_S = 1800
+VALID_PHASES = ("data", "train", "checks", "arena", "decide")
 
 STEP_RE = re.compile(r"^\[human\] step=(\d+)\s+loss=(\S+)")
 SEG_RE = re.compile(r"^\[full5\] segment=(\d+)\b")
@@ -360,6 +361,8 @@ def check(args, prev: dict, wstate: dict) -> dict:
     ts = time.time()
     st = read_json(LOOP_STATE, {}) or {}
     phase = args.force_phase or st.get("phase") or "unknown"
+    if phase not in VALID_PHASES:
+        phase = "unknown"
     rnd = st.get("round")
     pid = args.pid or find_driver_pid()
     reasons: list[str] = []
@@ -465,6 +468,9 @@ def check(args, prev: dict, wstate: dict) -> dict:
                     reasons.append(f"C2 decide phase {age:.0f}s > 300s")
             except ValueError:
                 pass
+    elif phase == "unknown" and log_age > 600:
+        c2 = False
+        reasons.append(f"C2 unknown phase no file growth for {log_age:.0f}s")
     if data_flat_fail is not None:
         c2 = False
         reasons.append(

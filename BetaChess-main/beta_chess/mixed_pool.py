@@ -38,6 +38,7 @@ def plan_segment_spans(
     segments: int = 10,
     chunks_per_segment: int = 2_500,
     seed: int = 235,
+    top_rows: int | None = None,
 ) -> list[list[tuple[int, int]]]:
     """One seeded chunk permutation, cut into sequential segment slices.
 
@@ -45,6 +46,11 @@ def plan_segment_spans(
     ``segments * chunks_per_segment`` ids of ``default_rng(seed).permutation``
     are taken and split in order. The discarded chunks include the tail rows
     that do not fill a chunk. Spans are global row ranges into the mixture.
+
+    When ``top_rows`` is given (the first rows are the oracle/top shard), the
+    plan requires full coverage (``need == n_chunks``) and stratifies chunks
+    so every segment receives the same number of top and replay chunks. This
+    keeps the oracle share uniform across segments for mixed batches.
     """
     chunk_rows = int(chunk_rows)
     n_chunks = int(n_rows) // chunk_rows
@@ -53,10 +59,42 @@ def plan_segment_spans(
         raise ValueError(
             f"cannot plan {segments}x{chunks_per_segment} chunks from {n_chunks}"
         )
-    perm = np.random.default_rng(int(seed)).permutation(n_chunks)[:need]
-    out: list[list[tuple[int, int]]] = []
+    rng = np.random.default_rng(int(seed))
+    if top_rows is None:
+        perm = rng.permutation(n_chunks)[:need]
+        out: list[list[tuple[int, int]]] = []
+        for s in range(int(segments)):
+            part = perm[s * int(chunks_per_segment) : (s + 1) * int(chunks_per_segment)]
+            out.append(
+                [(int(c) * chunk_rows, (int(c) + 1) * chunk_rows) for c in part]
+            )
+        return out
+    top_chunks = int(top_rows) // chunk_rows
+    rest_chunks = n_chunks - top_chunks
+    if (
+        top_chunks <= 0
+        or rest_chunks <= 0
+        or need != n_chunks
+        or int(top_rows) % chunk_rows != 0
+        or top_chunks % int(segments) != 0
+        or rest_chunks % int(segments) != 0
+    ):
+        raise ValueError(
+            "stratified plan needs full chunk coverage, chunk-aligned top_rows "
+            f"and equal top/replay chunks per segment: top={top_chunks} "
+            f"rest={rest_chunks} segments={segments} need={need}/{n_chunks}"
+        )
+    top_perm = rng.permutation(top_chunks)
+    rest_perm = top_chunks + rng.permutation(rest_chunks)
+    per_top = top_chunks // int(segments)
+    per_rest = rest_chunks // int(segments)
+    out = []
     for s in range(int(segments)):
-        part = perm[s * int(chunks_per_segment) : (s + 1) * int(chunks_per_segment)]
+        part = np.concatenate([
+            top_perm[s * per_top : (s + 1) * per_top],
+            rest_perm[s * per_rest : (s + 1) * per_rest],
+        ])
+        np.random.default_rng(int(seed) + 7919 * (s + 1)).shuffle(part)
         out.append(
             [(int(c) * chunk_rows, (int(c) + 1) * chunk_rows) for c in part]
         )

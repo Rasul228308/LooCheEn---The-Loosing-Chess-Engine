@@ -65,6 +65,43 @@ def test_segment_plan_uses_each_chunk_once():
     assert max(hi for _, hi in chunks) <= 25_330 * 512
 
 
+def test_stratified_segment_plan_keeps_oracle_share_even():
+    plan = plan_segment_spans(
+        7_680_000, chunk_rows=512, segments=6, chunks_per_segment=2_500,
+        seed=235, top_rows=768_000,
+    )
+    assert len(plan) == 6
+    chunks = [span for segment in plan for span in segment]
+    assert len(chunks) == len(set(chunks)) == 15_000
+    for segment in plan:
+        assert len(segment) == 2_500
+        top = sum(1 for lo, hi in segment if hi <= 768_000)
+        rest = sum(1 for lo, hi in segment if lo >= 768_000)
+        assert (top, rest) == (250, 2_250)
+
+
+def test_mixed_source_batch_sampler_oracle_every_batch():
+    from beta_chess.data_loader import MixedSourceBatchSampler
+
+    n_chunks = 100
+    spans = [(c * 512, (c + 1) * 512) for c in range(n_chunks)]
+    n_top = 10 * 512  # 10%
+    sampler = MixedSourceBatchSampler(
+        spans, n_top=n_top, batch_size=256, base_seed=235)
+    batches = list(sampler)
+    assert len(batches) == 200
+    counts = [sum(1 for i in b if i < n_top) for b in batches]
+    assert set(counts) == {25, 26}, sorted(set(counts))
+    assert abs(sum(counts) / len(counts) - 25.6) < 1e-9
+    flat = [i for b in batches for i in b]
+    assert len(flat) == len(set(flat)) == n_chunks * 512
+    assert sorted(flat) == list(range(n_chunks * 512))
+    # Deterministic for a fresh sampler with the same seed/pass.
+    again = list(MixedSourceBatchSampler(
+        spans, n_top=n_top, batch_size=256, base_seed=235))
+    assert again == batches
+
+
 def test_replay_mixture_maps_seeded_subset(tmp_path):
     top = _write_shard(tmp_path / "top", 1_024)
     replay_a = _write_shard(tmp_path / "ra", 700)
